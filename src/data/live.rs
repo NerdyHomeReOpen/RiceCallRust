@@ -116,7 +116,7 @@ impl Store {
 
     /// What stays after signing out of a service.
     pub fn signed_out(old: Self) -> Self {
-        Self { staff: old.staff, accounts: old.accounts, input_devices: old.input_devices, output_devices: old.output_devices, ..Default::default() }
+        Self { staff: old.staff, input_devices: old.input_devices, output_devices: old.output_devices, ..Default::default() }
     }
 
     pub fn is_live(&self) -> bool {

@@ -113,8 +113,15 @@ impl Link {
     pub fn run<T: Send + 'static>(&self, work: impl FnOnce(&Service) -> T + Send + 'static, then: impl FnOnce(&mut App, T) + Send + 'static) {
         let (service, outbox) = (self.service.clone(), self.outbox.clone());
         thread::spawn(move || {
+            let token = service.token();
             let result = work(&service);
-            outbox.send(Incoming::Then(Box::new(move |app| then(app, result))));
+            let is_renewed = service.token() != token;
+            outbox.send(Incoming::Then(Box::new(move |app| {
+                if is_renewed {
+                    app.save_soon();
+                }
+                then(app, result);
+            })));
         });
     }
 

@@ -320,7 +320,6 @@ pub fn store() -> Store {
 
     Store {
         user: person(1),
-        accounts: vec!["ricecall_demo".into(), "rice_test".into()],
         friend_groups: vec![FriendGroup { id: 1, name: "遊戲夥伴".into() }, FriendGroup { id: 2, name: "唱歌的朋友".into() }],
         activities,
         friend_applications: vec![

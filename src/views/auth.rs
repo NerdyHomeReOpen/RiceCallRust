@@ -102,22 +102,21 @@ fn login(app: &App, window: &Window, is_loading: bool) -> El {
 }
 
 fn account_field(app: &App, window: &Window) -> El {
-    let list = div("absolute top-[30px] left-0 z-1 flex flex-col w-full h-[200px] overflow-y-auto bg-background border border-border").children(app.store.accounts.iter().map(|account| {
-        let (chosen, deleted) = (account.clone(), account.clone());
+    let list = div("absolute top-[30px] left-0 z-1 flex flex-col w-full h-[200px] overflow-y-auto bg-background border border-border").children(app.remembered.accounts.iter().map(|account| {
+        let (chosen, deleted) = (account.name.clone(), account.name.clone());
         div("relative flex shrink-0 items-center justify-between w-full h-[25px] px-[3px] hover:bg-hover")
-            .text(account.clone())
+            .text(account.name.clone())
             .child(
                 div("min-w-[18px] min-h-[18px] cursor-pointer bg-[url('/loading_close.svg')] bg-[position:0_0] bg-cover hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
-                    .click(move |app, _| app.store.accounts.retain(|account| *account != deleted)),
+                    .click(move |app, _| app.delete_account(&deleted)),
             )
             .click(move |app, _| {
-                app.inputs.set("login/account", chosen);
-                app.inputs.set("login/password", if app.address.is_some() { "" } else { "password" });
+                app.choose_account(&chosen);
                 app.win().set("accounts", 0);
             })
     }));
     div("group relative flex border border-border shadow-input-inset hover:border-border-secondary")
-        .child(input("login/account", "relative flex-1 h-[29px] p-[8px]").placeholder(t("please-input-account")))
+        .child(input("login/account", "relative flex-1 h-[29px] p-[8px]").placeholder(t("please-input-account")).change(|app, text| app.type_account(text)))
         .child(
             div("group relative flex items-center justify-center w-[25px] h-[29px] group-hover:gradient-select active:gradient-select-active")
                 .child(div("w-[2px] h-[20px] mr-[3px] bg-[url('/channel/icon_v_split.svg')] bg-no-repeat"))

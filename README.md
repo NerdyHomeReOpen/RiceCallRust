@@ -27,6 +27,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `RICECALL_LOGINS=… cargo test a_voice_reaches -- --ignored --nocapture` | 一個帳號說話、另一個聽，比對聲音；不使用真的麥克風與喇叭 |
 | `RICECALL_LOGINS=… cargo test a_lost_voice -- --ignored --nocapture` | 語音斷線、全部斷線超過 30 秒，再恢復 |
 | `RICECALL_LOGINS=… cargo test over_https -- --ignored --nocapture` | 經過本機的 HTTPS 反向代理登入、聊天、語音、重連 |
+| `RICECALL_LOGINS=… cargo test closed_and_opened -- --ignored --nocapture` | 關掉再開，確認自動登入 |
 | `RICECALL_LOGINS=… cargo test seldom_said -- --ignored --nocapture` | 頻道位元率、換發憑證、附圖的公告 |
 | `RICECALL_LOGINS=<三個帳號> cargo test three_people -- --ignored --nocapture` | 排麥順序、兩人同時說話、拒絕申請 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
@@ -47,6 +48,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `src/popups/` | 彈窗，每一種是一個獨立的系統視窗 |
 | `src/text/` | 訊息與公告的 HTML、Markdown，以及輸入框裡每個字的樣子 |
 | `src/actions.rs`、`audio.rs`、`tray.rs`、`storage.rs` | 快捷鍵、音效、系統匣、設定檔 |
+| `src/accounts.rs`、`keys.rs` | 記住的帳號與登入頁；各系統怎麼加密密碼 |
 | `src/dom/` | 很薄的排版層：元素樹、Tailwind 樣式名稱、Flexbox、捲軸、滑鼠與輸入框 |
 | `src/app.rs` | 開了哪些視窗、每一格的流程 |
 
@@ -80,13 +82,15 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | nanomp3 | 解開 MP3 音效 | MIT 或 Apache-2.0 |
 | wry（可選） | 播影片用的系統網頁元件（macOS、Windows） | MIT 或 Apache-2.0 |
 | objc2 系列（可選，macOS） | 把網頁元件放進視窗、裁切與挖洞 | MIT；其中部分是 Zlib、Apache-2.0 或 MIT |
-| windows（可選，Windows） | 同上 | MIT 或 Apache-2.0 |
+| windows（Windows） | 影片元件的裁切與挖洞、加密記住的密碼 | MIT 或 Apache-2.0 |
 | tray-icon（含 muda） | 系統匣圖示與選單（macOS、Windows） | MIT 或 Apache-2.0 |
 | sys-locale | 系統語言 | MIT 或 Apache-2.0 |
 | ureq | HTTP | MIT 或 Apache-2.0 |
 | tungstenite | WebSocket；上面的 Socket.IO 協定是自己寫的 | MIT 或 Apache-2.0 |
 | rustls、rustls-platform-verifier | HTTPS 與 WSS；憑證由作業系統檢查 | MIT 或 Apache-2.0 |
-| ring | rustls 用的加密 | Apache-2.0 和 ISC |
+| ring | rustls 用的加密；Linux 上加密記住的密碼 | Apache-2.0 和 ISC |
+| secret-service（Linux） | 讀寫桌面的鑰匙圈 | MIT 或 Apache-2.0 |
+| base64 | 把加密後的密碼寫成文字、讀登入憑證 | MIT 或 Apache-2.0 |
 | rcgen（只用在測試） | 產生測試用的憑證 | MIT 或 Apache-2.0 |
 | miniz_oxide | 壓縮內嵌的語言檔 | MIT、Zlib 或 Apache-2.0 |
 

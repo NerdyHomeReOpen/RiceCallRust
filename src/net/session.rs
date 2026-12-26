@@ -5,13 +5,14 @@ use std::sync::mpsc::TryRecvError;
 use eframe::egui::Context;
 use serde_json::{Value, json};
 
-use super::{APP_VERSION, Incoming, Link, Signal, http::{Address, Failure}};
+use super::{APP_VERSION, Incoming, Link, Signal, http::{Address, Failure, user_id_of}};
 use crate::{
     app::{App, Screen},
     assets,
     audio::Sound,
     data::{History, Id, Relation, SharedServers, Store, live::List, permission, wire},
     i18n,
+    keys::Keys,
     popups::{DialogKind, Popup},
     text::rich,
 };
@@ -40,32 +41,30 @@ impl App {
     /// From now on the App signs in to this service instead of showing made-up data.
     pub fn use_service(&mut self, address: Address) {
         self.address = Some(address);
-        self.store.accounts = std::mem::take(&mut self.accounts);
+        self.remembered = std::mem::take(&mut self.from_file);
+        self.keys = Keys::of_system();
         self.store = Store::signed_out(std::mem::take(&mut self.store));
-        for field in ["login/account", "login/password", "signature"] {
-            self.inputs.set(field, "");
-        }
-        if let Some(last) = self.store.accounts.first().cloned() {
-            self.inputs.set("login/account", last);
-            self.main_window_mut().set("remember", 1);
-        }
+        self.inputs.set("signature", "");
+        self.fill_login();
     }
 
     // Signing in and out
 
     pub fn log_in(&mut self, ctx: &Context) {
         let Some(address) = self.address.clone() else { return };
-        let account = self.inputs.get("login/account").trim().to_owned();
-        let body = json!({ "account": account, "password": self.inputs.get("login/password"), "version": APP_VERSION });
+        let (account, password) = (self.inputs.get("login/account").trim().to_owned(), self.inputs.get("login/password").to_owned());
+        let body = json!({ "account": account, "password": password, "version": APP_VERSION });
         let (link, inbox) = Link::new(address, ctx);
         link.post("/account/login", body, move |app, answer| match answer {
             Ok(data) => {
-                app.inputs.set("login/password", "");
-                // Only the name is kept: a password belongs into the key store of the system.
-                app.store.accounts.retain(|known| *known != account);
+                let (keys, is_auto_login) = (app.keys, app.main_window().is("auto-login"));
                 if app.main_window().is("remember") {
-                    app.store.accounts.insert(0, account);
+                    app.remembered.keep(&account, &password, is_auto_login, keys);
+                } else {
+                    app.remembered.forget(&account);
                 }
+                app.remembered.last = account;
+                app.inputs.set("login/password", "");
                 app.start_session(&data);
             }
             Err(failure) => app.end_session(Some(&failure)),
@@ -75,16 +74,58 @@ impl App {
         self.screen = Screen::LoggingIn;
     }
 
-    fn start_session(&mut self, data: &Value) {
-        self.store.set_user(json!({ "userId": data["userId"] }));
-        if let Some(live) = &mut self.store.live {
-            *live.link.service.token.lock().unwrap() = data["token"].as_str().unwrap_or_default().to_owned();
-            live.link.connect();
+    /// Goes on with the login of the last time, if there is one. The login page can be used in the meantime.
+    pub fn log_in_again(&mut self, ctx: &Context) {
+        let Some(address) = self.address.clone() else { return };
+        let Some((_, token)) = self.remembered.session.clone().filter(|(server, _)| *server == address.to_string()) else {
+            self.remembered.session = None;
+            return;
+        };
+        let (link, inbox) = Link::new(address, ctx);
+        link.post("/token/verify", json!({ "token": token, "version": APP_VERSION }), |app, answer| match answer {
+            Ok(data) => {
+                app.screen = Screen::LoggingIn;
+                app.start_session(&data);
+            }
+            Err(failure) => {
+                if failure.ends_login() {
+                    app.remembered.session = None;
+                }
+                app.end_session(Some(&failure).filter(|failure| !failure.is_session()));
+            }
+        });
+        self.store = Store::for_service(link, std::mem::take(&mut self.store));
+        self.inbox = Some(inbox);
+    }
+
+    /// Writes down the token that is valid now; the service may have changed it.
+    pub fn note_session(&mut self) {
+        let Some(live) = &self.store.live else { return };
+        let token = live.link.service.token();
+        if !token.is_empty() {
+            self.remembered.session = Some((live.link.service.base.clone(), token));
         }
     }
 
+    fn start_session(&mut self, data: &Value) {
+        let token = data["token"].as_str().unwrap_or_default();
+        self.store.set_user(json!({ "userId": user_id_of(token) }));
+        if let Some(live) = &mut self.store.live {
+            *live.link.service.token.lock().unwrap() = token.to_owned();
+            live.link.connect();
+        }
+        self.save_soon();
+    }
+
     pub fn log_out(&mut self, ctx: &Context, why: Option<&Failure>) {
+        self.note_session();
         if let Some(live) = self.store.live.take() {
+            // A login that was refused was no session, and the one of the last time is still good.
+            if !live.link.service.token().is_empty() {
+                self.remembered.session = None;
+                self.fill_login();
+                self.save_soon();
+            }
             live.link.leave(false);
             self.voice.leave();
             self.inbox = None;
@@ -183,6 +224,7 @@ impl App {
             "tokenUpdate" => {
                 if let (Some(live), Some(token)) = (&self.store.live, first["token"].as_str()) {
                     *live.link.service.token.lock().unwrap() = token.to_owned();
+                    self.save_soon();
                 }
             }
             "error" => {
@@ -589,9 +631,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        accounts::tests::KEYS,
         data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time},
         net::{
-            http::Service,
+            http::{Service, tests::answer_with},
             middle::{Detour, Middleman},
             tls::{self, tests::Identity},
         },
@@ -727,6 +770,170 @@ mod tests {
         b.wait("the invitation", |app| !app.store.invitations.is_empty());
         b.app.store.answer_invitations(&[b.app.store.invitations[0].server], true);
         b.wait("being a member", |app| app.store.current_server().permission == MEMBER && app.store.invitations.is_empty());
+    }
+
+    // A login that is kept
+
+    /// What the service answers with: tokens whose middle part says that the user has the id "1".
+    const NEW_TOKEN: &str = r#"{"message":"","data":{"token":"h.eyJ1c2VySWQiOiIxIn0.new"}}"#;
+
+    impl Person {
+        /// On the login page of this service, with a login from the last time.
+        fn come_back(address: &Address, token: Option<&str>) -> Self {
+            let ctx = Context::default();
+            let mut app = App::new(&ctx);
+            app.from_file.session = token.map(|token| (address.to_string(), token.to_owned()));
+            app.use_service(address.clone());
+            app.keys = KEYS;
+            app.log_in_again(&ctx);
+            Self { app, start: Instant::now() }
+        }
+
+        fn log_in_as(&mut self, account: &str, password: &str) {
+            self.app.inputs.set("login/account", account);
+            self.app.inputs.set("login/password", password);
+            self.app.log_in(&Context::default());
+        }
+
+        fn token(&mut self) -> Option<String> {
+            self.app.note_session();
+            self.app.remembered.session.as_ref().map(|(_, token)| token.clone())
+        }
+
+        fn dialogs(&self) -> usize {
+            self.app.popups().filter(|(_, popup)| popup.dialog_text().is_some()).count()
+        }
+    }
+
+    /// A port of this computer where nobody answers.
+    fn nobody() -> Address {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        Address::parse(&format!("http://127.0.0.1:{port}")).unwrap()
+    }
+
+    #[test]
+    fn a_kept_login_goes_on_by_itself() {
+        let (address, server) = answer_with(vec![(200, NEW_TOKEN)]);
+        let mut person = Person::come_back(&address, Some("h.old.s"));
+        assert!(person.app.screen == Screen::Login, "the login page can be used in the meantime");
+        person.wait("the login", |app| app.screen == Screen::LoggingIn);
+        assert_eq!(person.app.own_id(), "1");
+        assert_eq!(person.token().as_deref(), Some("h.eyJ1c2VySWQiOiIxIn0.new"));
+        let asked = server.join().unwrap();
+        assert!(asked[0].starts_with("POST /token/verify ") && asked[0].contains(r#""token":"h.old.s""#) && asked[0].contains(r#""version":"0.5.1""#), "{asked:?}");
+    }
+
+    #[test]
+    fn a_kept_login_that_ended_is_forgotten_without_a_word() {
+        let (address, server) = answer_with(vec![(401, r#"{"message":"message:login-required"}"#)]);
+        let mut person = Person::come_back(&address, Some("h.old.s"));
+        person.wait("the refusal", |app| !app.store.is_live());
+        server.join().unwrap();
+        assert!(person.app.screen == Screen::Login && person.token().is_none() && person.dialogs() == 0);
+    }
+
+    #[test]
+    fn a_suspended_user_is_told_and_their_login_forgotten() {
+        let (address, server) = answer_with(vec![(403, r#"{"message":"message:account-suspended","data":{"suspendedUntil":-1}}"#)]);
+        let mut person = Person::come_back(&address, Some("h.old.s"));
+        person.wait("the refusal", |app| !app.store.is_live());
+        server.join().unwrap();
+        assert!(person.token().is_none() && person.dialogs() == 1);
+    }
+
+    #[test]
+    fn a_kept_login_stays_when_nobody_answers() {
+        let mut person = Person::come_back(&nobody(), Some("h.old.s"));
+        person.wait("the failure", |app| !app.store.is_live());
+        assert_eq!((person.token().as_deref(), person.dialogs()), (Some("h.old.s"), 1));
+    }
+
+    #[test]
+    fn a_kept_login_is_only_for_the_service_that_gave_it() {
+        let mut person = Person::come_back(&nobody(), Some("h.old.s"));
+        person.app.from_file = person.app.remembered.clone();
+        person.app.use_service(nobody());
+        person.app.log_in_again(&Context::default());
+        assert!(!person.app.store.is_live() && person.token().is_none());
+    }
+
+    #[test]
+    fn signing_in_remembers_what_was_ticked() {
+        let (address, server) = answer_with(vec![(200, NEW_TOKEN), (200, NEW_TOKEN)]);
+        let mut person = Person::come_back(&address, None);
+        person.app.main_window_mut().set("remember", 1);
+        person.app.main_window_mut().set("auto-login", 1);
+        person.log_in_as("amy", "secret-1");
+        person.wait("the login", |app| app.store.is_live() && !app.own_id().is_empty());
+        assert_eq!(person.app.remembered.password("amy", KEYS), "secret-1");
+        assert!(person.app.remembered.account("amy").unwrap().is_auto_login && person.app.remembered.last == "amy");
+        assert!(person.token().is_some());
+
+        // Signing out ends the login, but the account is filled in again.
+        person.app.log_out(&Context::default(), None);
+        assert!(person.token().is_none());
+        assert_eq!((person.app.inputs.get("login/account"), person.app.inputs.get("login/password")), ("amy", "secret-1"));
+
+        // Without the tick the entry goes.
+        person.app.main_window_mut().set("remember", 0);
+        person.log_in_as("amy", "secret-1");
+        person.wait("the login", |app| app.store.is_live() && !app.own_id().is_empty());
+        assert!(person.app.remembered.accounts.is_empty());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_wrong_password_changes_nothing_that_is_kept() {
+        let (address, server) = answer_with(vec![(401, r#"{"message":"message:password-incorrect"}"#)]);
+        let mut person = Person::come_back(&address, None);
+        person.app.remembered.session = Some((address.to_string(), "h.old.s".into()));
+        person.app.main_window_mut().set("remember", 1);
+        person.log_in_as("amy", "wrong");
+        person.wait("the refusal", |app| app.screen == Screen::Login);
+        server.join().unwrap();
+        assert!(person.app.remembered.accounts.is_empty() && person.app.inputs.get("login/password") == "wrong");
+        assert_eq!(person.token().as_deref(), Some("h.old.s"));
+    }
+
+    /// `cargo test closed_and_opened -- --ignored --nocapture`, with accounts in `RICECALL_LOGINS`.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn the_program_is_closed_and_opened_again() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (account, password) = logins.split(',').next().unwrap().split_once(':').expect("account:password");
+        let folder = std::env::temp_dir().join(format!("ricecall-rust-again-{}", std::process::id()));
+        crate::storage::TEST_FOLDER.set(Some(folder.clone()));
+        let open = || {
+            let ctx = Context::default();
+            let mut app = App::new(&ctx);
+            app.restore(&ctx);
+            app.use_service(Address::parse("http://localhost:4500").unwrap());
+            app.log_in_again(&ctx);
+            Person { app, start: Instant::now() }
+        };
+        let mut person = open();
+        assert!(!person.app.store.is_live());
+        person.app.main_window_mut().set("remember", 1);
+        person.log_in_as(account, password);
+        person.wait("the home page", |app| app.screen == Screen::Home);
+        let name = person.app.store.user.name.clone();
+        person.app.save();
+        drop(person);
+        let file = std::fs::read_to_string(folder.join("settings.json")).unwrap();
+        assert!(file.contains(account) && !file.contains(password), "the password must not be in the file");
+
+        let mut person = open();
+        person.wait("the home page without signing in", |app| app.screen == Screen::Home);
+        assert_eq!(person.app.store.user.name, name);
+        person.app.log_out(&Context::default(), None);
+        assert_eq!(person.app.inputs.get("login/account"), account);
+        person.app.save();
+        drop(person);
+
+        // Whoever signs out has to sign in again.
+        let person = open();
+        assert!(!person.app.store.is_live() && person.app.screen == Screen::Login);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

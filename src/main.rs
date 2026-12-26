@@ -1,6 +1,7 @@
 //! RiceCall's desktop screens in pure Rust, with made-up data or with a Main Service on this computer.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod actions;
 mod app;
 mod assets;
@@ -9,6 +10,7 @@ mod data;
 mod dom;
 mod fonts;
 mod i18n;
+mod keys;
 #[cfg(all(feature = "video", target_os = "macos"))]
 mod native;
 mod net;
@@ -68,6 +70,7 @@ fn main() -> eframe::Result {
         app.connect_system(&cc.egui_ctx);
         if let Some(address) = address {
             app.use_service(address);
+            app.log_in_again(&cc.egui_ctx);
         }
         // `--start home systemSetting` opens that page and that popup.
         if let [command, scenes @ ..] = arguments.as_slice()

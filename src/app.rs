@@ -6,12 +6,14 @@ use eframe::egui::{self, Context, Rect, Ui, Vec2, ViewportBuilder, ViewportClass
 use serde_json::{Value, json};
 
 use crate::{
+    accounts::Remembered,
     actions, assets,
     audio::{Player, Sound},
     data::{self, Store, time},
     dom::{self, Dom, El, Event, Inputs},
     fonts,
     i18n::{self, t},
+    keys::Keys,
     net::{Incoming, http::Address},
     popups::{DialogKind, Popup},
     storage, theme,
@@ -165,8 +167,13 @@ pub struct App {
     pub address: Option<Address>,
     /// What the threads of the session have to say.
     pub inbox: Option<Receiver<Incoming>>,
-    /// The remembered account names, until a service is used.
-    pub accounts: Vec<String>,
+    /// The accounts on the login page.
+    pub remembered: Remembered,
+    /// Those of the settings file, until a service is used.
+    pub from_file: Remembered,
+    pub keys: Keys,
+    /// The password that was filled in for a remembered account.
+    pub filled_password: String,
     /// A picture that an editor showed as missing has come.
     pub has_new_pictures: bool,
     /// When the connection was lost.
@@ -222,14 +229,16 @@ impl App {
             save_at: 0.0,
             address: None,
             inbox: None,
-            accounts: Vec::new(),
+            remembered: Remembered::made_up(),
+            from_file: Remembered::default(),
+            keys: Keys::NONE,
+            filled_password: String::new(),
             has_new_pictures: false,
             offline_since: None,
             search_at: None,
             main_size: MAIN_SIZE,
         };
-        app.inputs.set("login/account", app.store.accounts[0].clone());
-        app.inputs.set("login/password", "password");
+        app.fill_login();
         app.inputs.set_rich("message", &[], Some(views::MESSAGE_LOOK));
         app.inputs.set("signature", app.store.user.signature.clone());
         app
@@ -370,7 +379,7 @@ impl App {
         }
         self.is_disclaimer_hidden = saved["isDisclaimerHidden"] == true;
         self.recent_colors = saved["recentTextColors"].as_array().into_iter().flatten().filter_map(|color| theme::hex(color.as_str()?)).collect();
-        self.accounts = saved["accounts"].as_array().into_iter().flatten().filter_map(|name| Some(name.as_str()?.to_owned())).collect();
+        self.from_file = Remembered::from_json(&saved);
         self.saved = Some(self.to_json());
         if !self.is_disclaimer_hidden {
             self.open(Popup::AboutUs);
@@ -421,19 +430,22 @@ impl App {
     }
 
     fn to_json(&self) -> Value {
-        json!({
+        let mut saved = if self.address.is_some() { &self.remembered } else { &self.from_file }.to_json();
+        let others = json!({
             "locale": i18n::locale(),
             "settings": self.settings.to_json(),
             "theme": storage::theme_to_json(&theme::current()),
             "themes": self.themes.iter().map(storage::theme_to_json).collect::<Vec<_>>(),
             "isDisclaimerHidden": self.is_disclaimer_hidden,
-            "accounts": if self.address.is_some() { &self.store.accounts } else { &self.accounts },
             "recentTextColors": self.recent_colors.iter().map(|color| storage::color_text(*color)).collect::<Vec<_>>(),
-        })
+        });
+        saved.as_object_mut().unwrap().extend(others.as_object().unwrap().clone());
+        saved
     }
 
     /// Writes the file when something in it changed. Without [`Self::restore`] nothing is ever written.
-    fn save(&mut self) {
+    pub fn save(&mut self) {
+        self.note_session();
         let now = self.to_json();
         if self.saved.as_ref().is_some_and(|saved| *saved != now) {
             if let Err(error) = storage::save(&now) {

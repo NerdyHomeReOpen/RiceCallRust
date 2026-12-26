@@ -2,7 +2,7 @@
 //!
 //! The folder is the program's own (`RiceCallRust`); it never touches the files of the RiceCall App.
 
-use std::{env, fs, io, path::PathBuf};
+use std::{env, fs, io::{self, Write}, path::PathBuf};
 
 use serde_json::{Map, Value, json};
 
@@ -47,7 +47,12 @@ pub fn save(value: &Value) -> io::Result<()> {
     let folder = folder().ok_or(io::ErrorKind::NotFound)?;
     fs::create_dir_all(&folder)?;
     let new = folder.join("settings.json.new");
-    fs::write(&new, serde_json::to_vec_pretty(value)?)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    // The login is in this file, so on a shared computer it is only for its user. Windows does this by the folder.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&new)?.write_all(&serde_json::to_vec_pretty(value)?)?;
     fs::rename(new, folder.join("settings.json"))
 }
 
@@ -118,6 +123,19 @@ mod tests {
         }
         assert!(theme_from_json(&json!({ "main": "#123456", "secondary": "#ffffff", "header": "own/12ab" })).is_none());
         assert!(theme_from_json(&Value::Null).is_none());
+    }
+
+    /// The login is in the file.
+    #[test]
+    #[cfg(unix)]
+    fn other_users_cannot_read_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("ricecall-rust-mode-{}", std::process::id()));
+        TEST_FOLDER.set(Some(folder.clone()));
+        save(&json!({})).unwrap();
+        let mode = fs::metadata(folder.join("settings.json")).unwrap().permissions().mode();
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

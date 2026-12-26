@@ -378,7 +378,6 @@ pub struct Store {
     /// The session with Main Service; `None` with made-up data.
     pub live: Option<live::Live>,
     pub user: User,
-    pub accounts: Vec<String>,
     pub friends: Vec<Friend>,
     pub friend_groups: Vec<FriendGroup>,
     pub activities: Vec<Activity>,
