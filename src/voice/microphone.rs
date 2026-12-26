@@ -1,6 +1,7 @@
 //! What the user says, on its way from the microphone to the channel.
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc,
         atomic::Ordering::Relaxed,
@@ -14,6 +15,7 @@ use super::{
     clean::Cleaner,
     devices::{self, BLOCK, Line},
     level::Meter,
+    mixer::catch_up,
 };
 
 /// Every how many blocks of 10 ms the loudness is shown.
@@ -23,6 +25,8 @@ pub enum Piece {
     Heard(Vec<Frame>),
     /// What the speaker played at the same time.
     Played(Vec<Frame>),
+    /// What the computer plays, to be sent as well.
+    Mixed(Vec<Frame>),
     End,
 }
 
@@ -42,14 +46,14 @@ impl Microphone {
         let (has_echo_cancellation, has_noise_cancellation) = (wanted.has_echo_cancellation, wanted.has_noise_cancellation);
         let work = move || {
             let cleaner = Cleaner::new(has_echo_cancellation, has_noise_cancellation);
-            Worker { shared, outlet, cleaner, meter: Meter::default(), count: 0 }.run(&inbox);
+            Worker { shared, outlet, cleaner, mixed: VecDeque::new(), meter: Meter::default(), count: 0 }.run(&inbox);
         };
         thread::Builder::new().name("microphone".into()).spawn(work).map_err(|error| error.to_string())?;
         Ok(Self { _line: line, pieces })
     }
 
-    /// Takes what the speaker plays.
-    pub fn echo(&self) -> Sender<Piece> {
+    /// Takes what the speaker plays, and what the computer plays.
+    pub fn inlet(&self) -> Sender<Piece> {
         self.pieces.clone()
     }
 }
@@ -64,6 +68,8 @@ struct Worker {
     shared: Arc<Shared>,
     outlet: Outlet,
     cleaner: Cleaner,
+    /// The sound of the computer that is not sent yet.
+    mixed: VecDeque<Frame>,
     meter: Meter,
     count: u32,
 }
@@ -75,6 +81,10 @@ impl Worker {
             match pieces.recv() {
                 Ok(Piece::Heard(frames)) => in_blocks(&mut heard, &frames, |block| self.process(block)),
                 Ok(Piece::Played(frames)) => in_blocks(&mut played, &frames, |block| self.cleaner.played(block)),
+                Ok(Piece::Mixed(frames)) => {
+                    self.mixed.extend(frames);
+                    catch_up(&mut self.mixed);
+                }
                 Ok(Piece::End) | Err(_) => break,
             }
         }
@@ -85,7 +95,8 @@ impl Worker {
         self.cleaner.clean(block);
         let volume = if self.shared.is_open.load(Relaxed) { f32::from_bits(self.shared.microphone_volume.load(Relaxed)) } else { 0.0 };
         for frame in block.iter_mut() {
-            *frame = frame.map(|side| (side * volume).clamp(-1.0, 1.0));
+            let mixed = self.mixed.pop_front().unwrap_or_default();
+            *frame = [0, 1].map(|side| (frame[side] * volume + mixed[side]).clamp(-1.0, 1.0));
         }
         self.meter.add(block);
         let percent = self.meter.percent();
@@ -138,7 +149,7 @@ mod tests {
             let taken = taken.clone();
             move |block: &[Frame; BLOCK]| taken.lock().unwrap().extend_from_slice(block)
         }))));
-        let mut worker = Worker { shared: shared.clone(), outlet, cleaner: Cleaner::new(false, false), meter: Meter::default(), count: 0 };
+        let mut worker = Worker { shared: shared.clone(), outlet, cleaner: Cleaner::new(false, false), mixed: VecDeque::new(), meter: Meter::default(), count: 0 };
         let tone: Vec<Frame> = (0..48_000).map(|index| [(index as f32 * 0.05).sin() * loudness; 2]).collect();
         let mut waiting = Vec::new();
         for piece in tone.chunks(700) {
@@ -175,5 +186,42 @@ mod tests {
         assert!((0.49..=0.51).contains(&top(&frames)), "{}", top(&frames));
         let (frames, _) = sent(0.9, |shared| shared.microphone_volume.store(5.0_f32.to_bits(), Relaxed));
         assert_eq!(top(&frames), 1.0);
+    }
+    /// What reaches the channel in each block while the computer plays a steady sound of 0.25 and the microphone hears another one.
+    fn sent_with_mixed(voice: f32, is_open: bool, mixed_blocks: usize) -> Vec<f32> {
+        let shared = Arc::new(Shared::new(&Context::default()));
+        shared.is_open.store(is_open, Relaxed);
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let outlet: Outlet = Arc::new(Mutex::new(Some(Box::new({
+            let taken = taken.clone();
+            move |block: &[Frame; BLOCK]| taken.lock().unwrap().push(block[BLOCK / 2][1])
+        }))));
+        let (pieces, inbox) = channel();
+        for _ in 0..mixed_blocks {
+            pieces.send(Piece::Mixed(vec![[0.0, 0.25]; BLOCK])).unwrap();
+        }
+        for _ in 0..20 {
+            pieces.send(Piece::Heard(vec![[voice; 2]; BLOCK])).unwrap();
+        }
+        pieces.send(Piece::End).unwrap();
+        Worker { shared, outlet, cleaner: Cleaner::new(false, false), mixed: VecDeque::new(), meter: Meter::default(), count: 0 }.run(&inbox);
+        std::mem::take(&mut *taken.lock().unwrap())
+    }
+
+    #[test]
+    fn the_sound_of_the_computer_is_added_to_the_voice() {
+        assert_eq!(sent_with_mixed(0.5, true, 2)[..3], [0.75, 0.75, 0.5]);
+        assert_eq!(sent_with_mixed(0.9, true, 2)[..3], [1.0, 1.0, 0.9]);
+    }
+
+    #[test]
+    fn the_sound_of_the_computer_needs_no_key() {
+        assert_eq!(sent_with_mixed(0.5, false, 2)[..3], [0.25, 0.25, 0.0]);
+    }
+
+    #[test]
+    fn sound_of_the_computer_that_comes_too_fast_is_left_out() {
+        let sent = sent_with_mixed(0.0, true, 100);
+        assert!(sent.iter().filter(|value| **value > 0.0).count() <= 6, "{sent:?}");
     }
 }

@@ -103,6 +103,7 @@ impl App {
 
     /// Tells the sound's threads how things should be.
     pub fn tell_voice(&mut self) {
+        self.mixing_in = self.mixing_in.filter(|channel| *channel == self.store.channel && self.store.has_microphone());
         let settings = &self.settings;
         // The sound goes on while the user looks at another page.
         let has_channel = !self.screen.is_auth() && self.store.server.is_some();
@@ -112,6 +113,7 @@ impl App {
             speaker: settings.text("outputAudioDevice").to_owned(),
             has_echo_cancellation: settings.is("isEchoCancellationEnabled"),
             has_noise_cancellation: settings.is("isNoiseCancellationEnabled"),
+            is_mixing: self.mixing_in.is_some(),
             bitrate: if has_channel { self.store.current_channel().bitrate } else { 64_000 },
         });
         // Amplified, the microphone is five times as loud.
@@ -126,6 +128,11 @@ impl App {
         if !has_channel && self.recording_since.is_some() {
             self.toggle_recording();
         }
+    }
+
+    /// Sends the sound of the computer, too, as long as the user has the microphone in this channel.
+    pub fn toggle_mixing(&mut self) {
+        self.mixing_in = if self.mixing_in.is_none() && self.store.has_microphone() { Some(self.store.channel) } else { None };
     }
 
     /// Begins a recording of the channel in the folder of the settings, or ends it.
@@ -232,5 +239,43 @@ mod tests {
         app.settings.set("isVoiceActivated", 1);
         app.press_speaking_key(false);
         assert!(!app.is_speaking_key_pressed);
+    }
+    /// Takes the microphone of the made-up channel, which nobody else has.
+    fn with_microphone() -> App {
+        let mut app = App::new(&Context::default());
+        app.screen = Screen::Server;
+        app.store.queue.clear();
+        app.store.toggle_mic();
+        assert!(app.store.has_microphone());
+        app
+    }
+
+    #[test]
+    fn mixing_needs_the_microphone() {
+        let mut app = App::new(&Context::default());
+        app.store.queue.clear();
+        app.toggle_mixing();
+        assert!(app.mixing_in.is_none());
+        let mut app = with_microphone();
+        app.toggle_mixing();
+        app.tell_voice();
+        assert!(app.mixing_in.is_some());
+        app.toggle_mixing();
+        assert!(app.mixing_in.is_none());
+    }
+
+    #[test]
+    fn mixing_ends_with_the_microphone_or_the_channel() {
+        let mut app = with_microphone();
+        app.toggle_mixing();
+        app.store.toggle_mic();
+        app.tell_voice();
+        assert!(app.mixing_in.is_none());
+
+        let mut app = with_microphone();
+        app.toggle_mixing();
+        app.store.channel += 1;
+        app.tell_voice();
+        assert!(app.mixing_in.is_none());
     }
 }

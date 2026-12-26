@@ -34,7 +34,7 @@ use eframe::egui::Context;
 pub use self::devices::{Frame, Pretend};
 use self::{
     devices::{BLOCK, Line},
-    microphone::Microphone,
+    microphone::{Microphone, Piece},
     mixer::Mixer,
     recorder::{Source, Tape},
 };
@@ -62,6 +62,8 @@ pub struct Wanted {
     pub speaker: String,
     pub has_echo_cancellation: bool,
     pub has_noise_cancellation: bool,
+    /// What the computer plays is sent, too.
+    pub is_mixing: bool,
     pub bitrate: u32,
 }
 
@@ -245,6 +247,8 @@ struct Engine {
     hardware: Hardware,
     wanted: Wanted,
     microphone: Option<Microphone>,
+    /// What the computer plays, while it is mixed in.
+    computer: Option<Line>,
     outlet: Outlet,
     mixer: Arc<Mixer>,
     speaker: Option<Line>,
@@ -260,6 +264,7 @@ impl Engine {
             hardware,
             wanted: Wanted::default(),
             microphone: None,
+            computer: None,
             outlet: Default::default(),
             speaker: None,
             #[cfg(feature = "voice")]
@@ -280,13 +285,15 @@ impl Engine {
 
     fn want(&mut self, new: Wanted) {
         let old = std::mem::replace(&mut self.wanted, new.clone());
-        if (Wanted { speaker: old.speaker.clone(), bitrate: old.bitrate, ..new.clone() }) != old {
+        if (Wanted { speaker: old.speaker.clone(), bitrate: old.bitrate, is_mixing: old.is_mixing, ..new.clone() }) != old {
             self.mixer.set_echo(None);
+            self.computer = None;
             self.microphone = None;
             if new.is_taken {
                 self.open_microphone();
             }
         }
+        self.mix(new.is_mixing);
         if old.speaker != new.speaker {
             self.speaker = None;
         }
@@ -296,10 +303,25 @@ impl Engine {
     fn open_microphone(&mut self) {
         match Microphone::open(&self.hardware, &self.wanted, self.shared.clone(), self.outlet.clone()) {
             Ok(microphone) => {
-                self.mixer.set_echo(self.wanted.has_echo_cancellation.then(|| microphone.echo()));
+                self.mixer.set_echo(self.wanted.has_echo_cancellation.then(|| microphone.inlet()));
                 self.microphone = Some(microphone);
             }
             Err(error) => eprintln!("the microphone cannot be used: {error}"),
+        }
+    }
+
+    /// The sound of the computer goes the way of the microphone.
+    fn mix(&mut self, is_mixing: bool) {
+        let Some(microphone) = self.microphone.as_ref().filter(|_| is_mixing) else {
+            self.computer = None;
+            return;
+        };
+        if self.computer.is_none() {
+            let inlet = microphone.inlet();
+            match devices::overhear(&self.hardware, move |frames| drop(inlet.send(Piece::Mixed(frames.to_vec())))) {
+                Ok(computer) => self.computer = Some(computer),
+                Err(error) => eprintln!("the sound of the computer cannot be mixed in: {error}"),
+            }
         }
     }
 
@@ -329,5 +351,48 @@ impl Engine {
     fn check(&mut self) {}
     fn is_connected(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[track_caller]
+    fn wait(what: &str, is_so: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !is_so() {
+            assert!(start.elapsed() < Duration::from_secs(3), "waited for {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_sound_of_the_computer_is_sent_only_while_mixing() {
+        let sound = Arc::new(Pretend::default());
+        let mut voice = Voice::start(&Context::default(), Hardware::Pretend(sound.clone()));
+        let mut wanted = Wanted { is_taken: true, ..Default::default() };
+        voice.want(wanted.clone());
+        *sound.plays.lock().unwrap() = devices::melody(30.0);
+        thread::sleep(Duration::from_millis(100));
+        assert!(!voice.is_talking());
+        for _ in 0..2 {
+            wanted.is_mixing = true;
+            voice.want(wanted.clone());
+            wait("the sound of the computer", || voice.is_talking());
+            wanted.is_mixing = false;
+            voice.want(wanted.clone());
+            wait("silence", || !voice.is_talking());
+        }
+        // Another microphone does not end the mixing.
+        wanted.is_mixing = true;
+        wanted.has_noise_cancellation = true;
+        voice.want(wanted.clone());
+        wait("the sound with another microphone", || voice.is_talking());
+        wanted.is_taken = false;
+        voice.want(wanted);
+        wait("silence", || !voice.is_talking());
     }
 }

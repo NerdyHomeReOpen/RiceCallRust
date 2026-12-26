@@ -31,6 +31,13 @@ pub struct Talker {
     meter: Meter,
 }
 
+/// Leaves out the oldest sound when too much waits.
+pub fn catch_up(waiting: &mut VecDeque<Frame>) {
+    if waiting.len() > MOST {
+        waiting.drain(..waiting.len() - ENOUGH);
+    }
+}
+
 impl Talker {
     pub fn new(user: &str, producer: &str, place: String, source: Box<dyn FnMut(&mut VecDeque<Frame>) + Send>) -> Self {
         Self { user: user.to_owned(), producer: producer.to_owned(), place, source, waiting: VecDeque::new(), meter: Meter::default() }
@@ -51,9 +58,7 @@ impl Mixer {
         let mut has_changed = false;
         for talker in self.talkers.lock().unwrap().iter_mut() {
             (talker.source)(&mut talker.waiting);
-            if talker.waiting.len() > MOST {
-                talker.waiting.drain(..talker.waiting.len() - ENOUGH);
-            }
+            catch_up(&mut talker.waiting);
             let is_muted = self.shared.muted.lock().unwrap().contains(&talker.user);
             for frame in out.iter_mut() {
                 // Too late for the speaker: a gap.

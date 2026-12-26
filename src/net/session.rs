@@ -717,7 +717,7 @@ mod tests {
 
         /// Gives the person a pretended microphone and speaker; what they hear is kept.
         fn talk(&mut self, says: &[Frame]) -> Arc<Pretend> {
-            let sound = Arc::new(Pretend { says: Mutex::new(says.to_vec()), heard: Some(Mutex::default()) });
+            let sound = Arc::new(Pretend { says: Mutex::new(says.to_vec()), heard: Some(Mutex::default()), ..Default::default() });
             self.app.voice = Voice::start(&Context::default(), Hardware::Pretend(sound.clone()));
             sound
         }
@@ -1462,6 +1462,41 @@ mod tests {
         b.wait("silence without the other", |app| !app.is_talking(speaker));
         b.app.store.leave_server();
         b.wait("being out", |app| app.store.server.is_none());
+    }
+
+    /// `cargo test mixed_in -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn what_is_mixed_in_reaches_the_others() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
+        let (sound, hears) = (a.talk(&[]), b.talk(&[]));
+        for person in [&mut a, &mut b] {
+            person.enter("80000001");
+            let channel = person.app.channel_named("聊天");
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        }
+        a.app.store.toggle_mic();
+        a.wait("the connection for speaking", |app| app.voice.round_trip() > 0);
+        b.wait("the connection for hearing", |app| app.voice.round_trip() > 0);
+        // The key for speaking is not pressed, so only the mixed sound is on the way.
+        a.app.settings.set("isVoiceActivated", 0);
+        a.app.toggle_mixing();
+        a.settle();
+        let melody = devices::melody(4.0);
+        *sound.plays.lock().unwrap() = melody.clone();
+        a.wait("the mixed sound", |app| app.voice.is_talking());
+        a.wait("its end", |app| !app.voice.is_talking());
+        a.settle();
+        let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
+        let (_, alike, same) = compare(&melody, &heard);
+        println!("melody: {:.1} % alike, {same} of 32 notes", alike * 100.0);
+        assert!(same >= 30, "{same} of 32 notes");
+        a.app.toggle_mixing();
+        a.app.store.toggle_mic();
+        a.wait("being without the microphone", |app| !app.store.has_microphone());
     }
 
     /// `cargo test a_lost_voice -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`.

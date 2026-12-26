@@ -619,7 +619,7 @@ fn message_box(app: &App) -> El {
 fn toolbar(app: &App, window: &Window) -> El {
     let channel = app.store.current_channel();
     let is_moderator = app.store.current_server().permission >= CHANNEL_MOD;
-    let is_mixing = window.is("mixing");
+    let is_mixing = app.mixing_in.is_some();
     let is_recording = app.recording_since.is_some();
     div("flex shrink-0 items-center justify-between w-full h-[55px] px-[10px] py-[4px] bg-[url('/channel/chn_toolbar_bg.svg')]")
         .child(div("flex gap-[10px] items-center justify-between").when(is_moderator, |el| {
@@ -633,7 +633,7 @@ fn toolbar(app: &App, window: &Window) -> El {
                     }),
             )
         }))
-        .child(mic_button(app, window))
+        .child(mic_button(app))
         .child(
             div("flex gap-[10px] items-center justify-between")
                 .child(
@@ -641,7 +641,7 @@ fn toolbar(app: &App, window: &Window) -> El {
                         .child(div("w-[18px] h-[18px] bg-[url('/channel/music_bkg.svg')] bg-no-repeat").class(if is_mixing { "bg-[position:-18px_0]" } else { "bg-[position:0_0]" }))
                         .text(t("mixing"))
                         .title(t(if is_mixing { "mixing-on" } else { "mixing-off" }))
-                        .click(|app, _| app.win().toggle("mixing")),
+                        .click(|app, _| app.toggle_mixing()),
                 )
                 .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.svg')] bg-no-repeat"))
                 .child(
@@ -685,7 +685,7 @@ fn voice_mode_menu(app: &App) -> Vec<menu::Item> {
     vec![choice(VoiceMode::Free), choice(VoiceMode::Admin), queue]
 }
 
-fn mic_button(app: &App, window: &Window) -> El {
+fn mic_button(app: &App) -> El {
     let channel = app.store.current_channel();
     let place = app.store.queue_position();
     let is_taken = place == Some(0);
@@ -716,7 +716,7 @@ fn mic_button(app: &App, window: &Window) -> El {
         _ if is_forbidden => t("mic-forbidden"),
         _ if is_held_back => t("mic-controlled"),
         _ if !app.settings.is("isVoiceActivated") && !app.is_speaking_key_pressed => tf("press-key-to-speak", &[app.settings.text("defaultSpeakingKey")]),
-        _ if window.is("mixing") => t("speaking-with-mix"),
+        _ if app.mixing_in.is_some() => t("speaking-with-mix"),
         _ if app.settings.get("micVolume") == 0 => t("mic-muted"),
         _ => t("speaking"),
     };

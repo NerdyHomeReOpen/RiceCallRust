@@ -7,7 +7,7 @@ use std::{
 };
 
 use cpal::{
-    FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
+    FromSample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 
@@ -38,6 +38,8 @@ pub enum Line {
 pub struct Pretend {
     /// What the microphone hears, once.
     pub says: Mutex<Vec<Frame>>,
+    /// What other programs play, once.
+    pub plays: Mutex<Vec<Frame>>,
     /// What the speaker played, if someone wants to know it.
     pub heard: Option<Mutex<Vec<Frame>>>,
 }
@@ -71,6 +73,16 @@ fn pretend(mut act: impl FnMut() + Send + 'static) -> Line {
     Line::Pretend { _token: token }
 }
 
+/// Takes the next 10 ms, silent when there is nothing left.
+fn next_of(sound: &Mutex<Vec<Frame>>) -> [Frame; BLOCK] {
+    let mut block = [[0.0; 2]; BLOCK];
+    let mut sound = sound.lock().unwrap();
+    let count = sound.len().min(BLOCK);
+    block[..count].copy_from_slice(&sound[..count]);
+    sound.drain(..count);
+    block
+}
+
 /// The usual one comes first.
 pub fn microphones() -> Vec<Device> {
     let host = cpal::default_host();
@@ -98,29 +110,33 @@ fn list(usual: Option<cpal::Device>, all: impl Iterator<Item = cpal::Device>) ->
 pub fn listen(hardware: &Hardware, id: &str, mut take: impl FnMut(&[Frame]) + Send + 'static) -> Result<Line, String> {
     if let Hardware::Pretend(pretended) = hardware {
         let pretended = pretended.clone();
-        return Ok(pretend(move || {
-            let mut block = [[0.0; 2]; BLOCK];
-            let mut says = pretended.says.lock().unwrap();
-            let count = says.len().min(BLOCK);
-            block[..count].copy_from_slice(&says[..count]);
-            says.drain(..count);
-            drop(says);
-            take(&block);
-        }));
+        return Ok(pretend(move || take(&next_of(&pretended.says))));
     }
     let open = || {
         let host = cpal::default_host();
         let device = chosen(&host, id).or_else(|| host.default_input_device()).ok_or(cpal::ErrorKind::DeviceNotAvailable)?;
         let config = device.default_input_config()?;
-        let stream = match config.sample_format() {
-            SampleFormat::I16 => record::<i16>(&device, config.into(), take),
-            SampleFormat::I32 => record::<i32>(&device, config.into(), take),
-            SampleFormat::U16 => record::<u16>(&device, config.into(), take),
-            SampleFormat::F32 => record::<f32>(&device, config.into(), take),
-            _ => Err(cpal::ErrorKind::UnsupportedConfig.into()),
-        }?;
-        stream.play()?;
-        Ok(stream)
+        start_recording(&device, config, take)
+    };
+    open().map(|stream| Line::Device { _stream: stream }).map_err(|error: cpal::Error| error.to_string())
+}
+
+/// Hands what all programs play on the usual speaker to `take` until the line is dropped. That includes this program.
+///
+/// Windows allows it without asking. macOS (14.6 and later) asks the user once, and gives silence until they agree.
+pub fn overhear(hardware: &Hardware, mut take: impl FnMut(&[Frame]) + Send + 'static) -> Result<Line, String> {
+    if let Hardware::Pretend(pretended) = hardware {
+        let pretended = pretended.clone();
+        return Ok(pretend(move || take(&next_of(&pretended.plays))));
+    }
+    let open = || {
+        let device = cpal::default_host().default_output_device().ok_or(cpal::ErrorKind::DeviceNotAvailable)?;
+        // cpal would open the microphone of a headset instead of what it plays.
+        if cfg!(target_os = "macos") && device.supports_input() {
+            return Err(cpal::ErrorKind::UnsupportedConfig.into());
+        }
+        let config = device.default_output_config()?;
+        start_recording(&device, config, take)
     };
     open().map(|stream| Line::Device { _stream: stream }).map_err(|error: cpal::Error| error.to_string())
 }
@@ -158,6 +174,18 @@ fn chosen(host: &cpal::Host, id: &str) -> Option<cpal::Device> {
     id.parse().ok().and_then(|id| host.device_by_id(&id))
 }
 
+fn start_recording(device: &cpal::Device, config: SupportedStreamConfig, take: impl FnMut(&[Frame]) + Send + 'static) -> Result<Stream, cpal::Error> {
+    let stream = match config.sample_format() {
+        SampleFormat::I16 => record::<i16>(device, config.into(), take),
+        SampleFormat::I32 => record::<i32>(device, config.into(), take),
+        SampleFormat::U16 => record::<u16>(device, config.into(), take),
+        SampleFormat::F32 => record::<f32>(device, config.into(), take),
+        _ => Err(cpal::ErrorKind::UnsupportedConfig.into()),
+    }?;
+    stream.play()?;
+    Ok(stream)
+}
+
 fn record<T: SizedSample>(device: &cpal::Device, config: StreamConfig, mut take: impl FnMut(&[Frame]) + Send + 'static) -> Result<Stream, cpal::Error>
 where
     f32: FromSample<T>,
@@ -174,7 +202,7 @@ where
             }
             take(&frames);
         },
-        |error| eprintln!("the microphone broke off: {error}"),
+        |error| eprintln!("the sound that comes in broke off: {error}"),
         None,
     )
 }

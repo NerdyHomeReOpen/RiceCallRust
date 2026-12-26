@@ -9,7 +9,7 @@ use crate::{
     accounts::Remembered,
     actions, assets,
     audio::{Player, Sound},
-    data::{self, Store, time},
+    data::{self, Id, Store, time},
     dom::{self, Dom, El, Event, Inputs},
     fonts,
     i18n::{self, t},
@@ -148,6 +148,8 @@ pub struct App {
     pub voice: Voice,
     /// When the recording of the channel began.
     pub recording_since: Option<f64>,
+    /// The channel in which the sound of the computer is sent, too.
+    pub mixing_in: Option<Id>,
     pub videos: Videos,
     /// The devices of this computer are shown, not made-up ones.
     pub has_devices: bool,
@@ -218,6 +220,7 @@ impl App {
             player: Player::default(),
             voice: Voice::default(),
             recording_since: None,
+            mixing_in: None,
             videos: Videos::default(),
             has_devices: false,
             tray: None,
