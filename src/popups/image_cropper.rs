@@ -76,10 +76,24 @@ impl Crop {
 
 /// Lets the user choose a picture file and cut it; `on_submit` gets the name of the result.
 pub fn choose(app: &mut App, on_submit: impl Fn(&mut App, String) + 'static) {
-    let Some(path) = rfd::FileDialog::new().add_filter("PNG, JPG, WEBP, GIF", &["png", "jpg", "jpeg", "webp", "gif"]).pick_file() else { return };
+    let Some(path) = ask() else { return };
     match std::fs::read(path).ok().and_then(|data| assets::decode(&data)) {
         Some(pixels) => app.open(Popup::ImageCropper(Source { picture: assets::add(pixels), on_submit: Rc::new(on_submit) })),
         None => app.open(Popup::dialog(DialogKind::Error, t("cannot-read-image"))),
+    }
+}
+
+fn ask() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new().add_filter("PNG, JPG, WEBP, GIF", &["png", "jpg", "jpeg", "webp", "gif"]).pick_file()
+}
+
+/// Asks for a picture file and puts it into an editor.
+pub fn choose_for_text(app: &mut App, key: &str) {
+    let Some(path) = ask() else { return };
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    match std::fs::read(path) {
+        Ok(data) if assets::decode(&data).is_some() => app.send_picture(key, name, data),
+        _ => app.open(Popup::dialog(DialogKind::Error, t("cannot-read-image"))),
     }
 }
 

@@ -40,6 +40,8 @@ pub struct Inputs {
     caret: Option<(String, Range<usize>)>,
     /// The looks of the characters in fields that have them.
     looks: HashMap<String, Looks>,
+    /// A picture that was pasted into a field with looks, and the key of the field.
+    pub pasted: Option<(String, std::sync::Arc<egui::ColorImage>)>,
 }
 
 #[derive(Default)]
@@ -132,6 +134,13 @@ impl Inputs {
         self.replace(key, selection.clone(), text);
         let end = selection.start + text.chars().count();
         self.caret = Some((key.to_owned(), end..end));
+    }
+
+    /// Puts a picture on a line of its own where the caret is.
+    pub fn insert_picture(&mut self, key: &str, address: &str, alt: &str) {
+        let is_at_start = self.get(key).chars().take(self.selection(key).start).last().is_none_or(|c| c == '\n');
+        let picture = rich::picture(address, alt);
+        self.insert(key, &if is_at_start { format!("{picture}\n") } else { format!("\n{picture}\n") });
     }
 
     fn selection(&self, key: &str) -> Range<usize> {
@@ -304,6 +313,10 @@ impl Dom {
         let mut style = Computed { text: inherited.text.clone(), ..Default::default() };
         apply(&mut style, Target::Own, &rules);
         apply_inline(&mut style, &el);
+        if matches!(el.kind, Kind::Image(_)) {
+            // Otherwise a list around a picture that is shown smaller scrolls as far as the full picture reaches.
+            style.layout.overflow = taffy::Point { x: Overflow::Clip, y: Overflow::Clip };
+        }
 
         let bars = self.bars.get(&id).copied().unwrap_or_default();
         apply_scrollbars(&mut style, bars);
@@ -907,6 +920,9 @@ fn look_keys(ui: &Ui, key: &str, inputs: &mut Inputs) {
         for event in &mut i.events {
             if let egui::Event::Paste(text) = event {
                 *text = rich::with_emoji(&text.replace("\r\n", "\n"));
+            }
+            if let egui::Event::PasteImage(picture) = event {
+                inputs.pasted = Some((key.to_owned(), picture.clone()));
             }
         }
     });

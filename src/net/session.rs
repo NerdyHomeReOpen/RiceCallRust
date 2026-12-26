@@ -13,6 +13,7 @@ use crate::{
     data::{History, Id, Relation, SharedServers, Store, live::List, permission, wire},
     i18n,
     popups::{DialogKind, Popup},
+    text::rich,
 };
 
 /// How long the service may take to let the user into a voice group.
@@ -139,7 +140,10 @@ impl App {
         self.load_history();
         if let Some(live) = &self.store.live {
             for address in assets::wanted() {
-                live.link.run({ let address = address.clone(); move |service| service.file(&address) }, move |_, data| assets::put(address, data));
+                live.link.run({ let address = address.clone(); move |service| service.file(&address) }, move |app, data| {
+                    app.has_new_pictures |= rich::is_in_editor(&address);
+                    assets::put(address, data);
+                });
             }
         }
     }
@@ -841,6 +845,15 @@ mod tests {
         a.wait("the picture of the own voice group", |app| app.store.current_server().avatar.starts_with("http://localhost"));
         b.wait("the picture of the voice group", |app| app.store.current_server().avatar.starts_with("http://localhost"));
 
+        // A picture in a message.
+        let blue = image::RgbaImage::from_pixel(300, 200, image::Rgba([20, 60, 220, 255]));
+        a.app.send_picture("test", "blue.png".to_owned(), assets::png(&blue));
+        a.wait("the picture in the editor", |app| !app.inputs.get("test").is_empty());
+        let html = rich::to_html(&a.app.inputs.rich("test"));
+        assert!(html.starts_with("<img src=\"http://localhost:4500/"), "{html}");
+        a.app.store.send_direct_message(b_id, &html);
+        b.wait("the message with the picture", |app| app.store.direct_messages.iter().any(|(_, message)| message.content.contains("<img")));
+
         // Clean up
         a.app.store.delete_friend_group(group);
         a.wait("no friend group", |app| app.store.friend_groups.iter().all(|other| other.id != group));
@@ -877,6 +890,13 @@ mod tests {
                 person.app.store.send_channel_message("<p>第二句</p>");
                 person.app.store.broadcast(None, "五分鐘後開始".into());
                 person.app.store.send_direct_message(id, "<p>在嗎？</p>");
+                let picture = image::RgbaImage::from_fn(420, 260, |x, y| image::Rgba([(x / 2) as u8, 120, (y / 2) as u8 + 80, 255]));
+                person.app.send_picture("test", "sample.png".to_owned(), assets::png(&picture));
+                person.wait("the uploaded picture", |app| !app.inputs.get("test").is_empty());
+                let html = rich::to_html(&person.app.inputs.rich("test"));
+                person.app.inputs.set("test", "");
+                person.app.store.send_direct_message(id, &html);
+                person.app.store.send_channel_message(&html);
                 greeted.push(id);
                 last = Instant::now();
             }

@@ -206,7 +206,7 @@ impl Painter {
             "table" => self.table(element, style),
             "img" => {
                 // Only pictures of the service on this computer are read; of others this version shows the address.
-                if let Some(address) = element.attribute("src").filter(|url| crate::net::http::is_here(url)) {
+                if let Some(address) = element.attribute("src").filter(|url| crate::assets::is_readable(url)) {
                     let shown = address.to_owned();
                     let picture = super::web_picture(address, vec2(if style.is_official { 860.0 } else { 256.0 }, f32::INFINITY));
                     self.block(picture.class("cursor-pointer").click(move |app, _| app.win().picture = Some(shown)));
@@ -349,7 +349,7 @@ fn parse(text: &str, options: Options, is_official: bool) -> Vec<Node> {
     let plain = |name: &'static str| (name, Vec::new());
     for event in Parser::new_ext(text, options) {
         match event {
-            Event::Start(Tag::Image { dest_url, .. }) if crate::net::http::is_here(&dest_url) => {
+            Event::Start(Tag::Image { dest_url, .. }) if crate::assets::is_readable(&dest_url) => {
                 builder.open("img", vec![("src".into(), dest_url.into_string())]);
                 builder.close("img");
                 // What stands in brackets is only for those who do not see the picture.
@@ -493,6 +493,24 @@ mod tests {
                 .collect()
         }
         write(&parse(&html::sanitize(&with_tags(text)), Options::empty(), false))
+    }
+
+    #[test]
+    fn a_smaller_picture_does_not_make_a_list_longer() {
+        use std::{cell::Cell, rc::Rc};
+        let address = crate::assets::add(image::RgbaImage::new(512, 400));
+        for html in [format!("<img src=\"{address}\">"), format!("<p><img src=\"{address}\"></p>")] {
+            let end = Rc::new(Cell::new(0.0));
+            let ctx = eframe::egui::Context::default();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let end = end.clone();
+                let mark = div("shrink-0 w-full h-[10px]").paint(move |_, rect| end.set(rect.bottom()));
+                let list = div("flex flex-col w-[600px] h-[100px] overflow-y-scroll").stick_to_bottom().child(view(&html)).child(mark);
+                crate::dom::Dom::default().show(ui, vec![div("flex flex-col w-full h-full").child(list.class("shrink-0"))], &mut crate::dom::Inputs::default());
+            });
+            output.textures_delta.clear();
+            assert_eq!(end.get(), 100.0, "{html}");
+        }
     }
 
     #[test]

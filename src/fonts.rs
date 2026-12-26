@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use eframe::egui::{
     ColorImage, Context, FontData, FontFamily,
     epaint::text::{FallbackRequest, FontInsert, FontPriority, FontProvider, GlyphBitmap, GlyphRasterizer, InsertFontFamily, RasterizedGlyph},
-    vec2,
+    Vec2, vec2,
 };
 use fontique::{
     Attributes, Collection, CollectionOptions, FallbackKey, FontStyle, FontWeight, FontWidth, GenericFamily, Language, QueryFamily,
@@ -16,7 +16,7 @@ use skrifa::MetadataProvider as _;
 
 use crate::{
     assets,
-    text::rich::{FONTS, emoji_code},
+    text::rich::{FONTS, emoji_code, picture_of},
 };
 
 const LATIN: &[&str] = &["Arial", "Liberation Sans", "Arimo", "Helvetica"];
@@ -115,7 +115,7 @@ pub fn install(ctx: &Context) {
     let collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
     let cache = SourceCache::new(SourceCacheOptions::default());
     ctx.set_font_providers(vec![Arc::new(SystemFonts(Mutex::new((collection, cache))))]);
-    ctx.set_glyph_rasterizers(vec![GlyphRasterizer::new("ricecall::emoji", |request| draw_emoji(request.cluster)).with_priority(FontPriority::Highest)]);
+    ctx.set_glyph_rasterizers(vec![GlyphRasterizer::new("ricecall::emoji", |request| draw_emoji(request.cluster).or_else(|| draw_picture(request.cluster))).with_priority(FontPriority::Highest)]);
 }
 
 /// The App's emoji as characters of an editor, see [`crate::text::rich::emoji`].
@@ -134,6 +134,31 @@ fn draw_emoji(cluster: &str) -> Option<RasterizedGlyph> {
         is_color: true,
     };
     Some(RasterizedGlyph { bitmap, advance_px: side as f32 })
+}
+
+/// Width and height of a picture within an editor.
+pub fn picture_size(address: &str) -> Vec2 {
+    const MOST: Vec2 = vec2(240.0, 160.0);
+    let size = assets::pixels(address).map_or(Vec2::splat(24.0), |pixels| vec2(pixels.width() as f32, pixels.height() as f32));
+    size * (MOST / size).min_elem().min(1.0)
+}
+
+fn draw_picture(cluster: &str) -> Option<RasterizedGlyph> {
+    let address = picture_of(cluster.chars().next()?)?.address;
+    let scale = crate::dom::scale();
+    let size = picture_size(&address) * scale;
+    let [width, height] = [size.x, size.y].map(|side| side.round().max(1.0) as u32);
+    let pixels = match assets::pixels(&address) {
+        Some(pixels) => image::imageops::thumbnail(&pixels, width, height),
+        // Until it is here, or when it cannot be read.
+        None => image::RgbaImage::from_pixel(width, height, image::Rgba([128, 128, 128, 80])),
+    };
+    let bitmap = GlyphBitmap {
+        image: ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels.as_raw()),
+        offset_px: vec2(0.0, (-12.0 * scale).round()),
+        is_color: true,
+    };
+    Some(RasterizedGlyph { bitmap, advance_px: width as f32 })
 }
 
 /// Uses `family` for all texts; an empty name goes back to the usual fonts.

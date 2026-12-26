@@ -329,7 +329,7 @@ impl Store {
         let (Some(live), Some(pixels)) = (&self.live, crate::assets::pixels(&picture)) else { return };
         let name = if of == 0 { time::now().to_string() } else { live.ids.name(of).to_owned() };
         live.link.run(
-            move |service| service.upload(folder, &name, &pixels),
+            move |service| service.upload(folder, &name, &crate::assets::png(&pixels)),
             move |app, answer| match answer {
                 Ok(data) => then(&mut app.store, json!({ "avatar": data["imageName"], "avatarUrl": data["imageUrl"] })),
                 Err(failure) => app.show_failure(&failure),

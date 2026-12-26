@@ -4,6 +4,8 @@
 //! `<br>` between lines and a new `<p>` after a blank line. Lists, headings, quotes and code are written with their
 //! Markdown marks and become tags when the text is sent.
 
+use std::sync::Mutex;
+
 use eframe::egui::Color32;
 
 use super::{
@@ -71,15 +73,55 @@ pub fn emoji_code(c: char) -> Option<u32> {
     (c as u32).checked_sub(EMOJI).filter(|code| (1..1000).contains(code))
 }
 
-/// Text with emoji written as `:1:`, for the clipboard and for fields without looks.
+/// A picture in an editor is one character too, of the next private range; it counts up through this list.
+const PICTURE: u32 = 0x10_0000;
+static PICTURES: Mutex<Vec<Picture>> = Mutex::new(Vec::new());
+
+#[derive(Clone, PartialEq)]
+pub struct Picture {
+    pub address: String,
+    pub alt: String,
+}
+
+/// The character for a picture.
+pub fn picture(address: &str, alt: &str) -> char {
+    let mut pictures = PICTURES.lock().unwrap();
+    let wanted = Picture { address: address.to_owned(), alt: alt.to_owned() };
+    let index = pictures.iter().position(|picture| *picture == wanted).unwrap_or_else(|| {
+        pictures.push(wanted);
+        pictures.len() - 1
+    });
+    char::from_u32(PICTURE + index as u32).unwrap_or(' ')
+}
+
+pub fn picture_of(c: char) -> Option<Picture> {
+    let index = (c as u32).checked_sub(PICTURE)?;
+    PICTURES.lock().unwrap().get(index as usize).cloned()
+}
+
+pub fn is_in_editor(address: &str) -> bool {
+    PICTURES.lock().unwrap().iter().any(|picture| picture.address == address)
+}
+
+/// Text with emoji written as `:1:` and pictures as their address, for the clipboard and for fields without looks.
 pub fn plain(text: &str) -> String {
+    written(text, |picture| picture.address)
+}
+
+fn written(text: &str, picture: impl Fn(Picture) -> String) -> String {
     text.chars().fold(String::with_capacity(text.len()), |mut result, c| {
-        match emoji_code(c) {
-            Some(code) => result.push_str(&format!(":{code}:")),
-            None => result.push(c),
+        match (emoji_code(c), picture_of(c)) {
+            (Some(code), _) => result.push_str(&format!(":{code}:")),
+            (_, Some(found)) => result.push_str(&picture(found)),
+            _ => result.push(c),
         }
         result
     })
+}
+
+fn picture_tag(picture: Picture) -> String {
+    let (address, alt) = (escape(&picture.address), escape(&picture.alt));
+    format!("<img src=\"{address}\" data-image=\"{address}\" alt=\"{alt}\">")
 }
 
 /// The other way round.
@@ -96,9 +138,9 @@ pub fn with_emoji(text: &str) -> String {
     result + rest
 }
 
-/// How many characters Main Service counts: line breaks and emoji add nothing.
+/// How many characters Main Service counts: line breaks, emoji and pictures add nothing.
 pub fn length(text: &str) -> usize {
-    text.chars().filter(|c| *c != '\n' && emoji_code(*c).is_none()).count()
+    text.chars().filter(|c| *c != '\n' && emoji_code(*c).is_none() && picture_of(*c).is_none()).count()
 }
 
 /// The colour of a CSS value, as far as editors write them.
@@ -208,7 +250,7 @@ impl Reader {
             }
             "img" => {
                 if let Some(address) = element.attribute("src") {
-                    self.push(address, look);
+                    self.chars.push((picture(address, element.attribute("alt").unwrap_or_default()), look));
                 }
             }
             // A link whose text is not its address is written the Markdown way, so that the address is not lost.
@@ -343,8 +385,15 @@ fn blocks(lines: &[&[Char]]) -> String {
             at += 1;
             continue;
         }
+        // A picture on a line of its own is a block of its own, as in the App.
+        let alone = |line: &[Char]| if let [(c, _)] = line { picture_of(*c) } else { None };
+        if let Some(picture) = alone(line) {
+            result.push_str(&picture_tag(picture));
+            at += 1;
+            continue;
+        }
         let Some((found, length)) = mark(line) else {
-            let count = lines[at..].iter().take_while(|line| !is_blank(line) && mark(line).is_none()).count();
+            let count = lines[at..].iter().take_while(|line| !is_blank(line) && mark(line).is_none() && alone(line).is_none()).count();
             let paragraph = &lines[at..at + count];
             let texts: Vec<String> = paragraph.iter().map(|line| inline(line)).collect();
             result.push_str(&format!("<p{}>{}</p>", side_style(line), texts.join("<br>")));
@@ -489,7 +538,7 @@ fn span(text: &str, look: Look) -> String {
     if let Some(size) = look.size {
         styles.push(format!("font-size: {size}px"));
     }
-    let mut result = plain(&escape(text));
+    let mut result = written(&escape(text), picture_tag);
     for (is_on, name) in [(look.underline, "u"), (look.strike, "s"), (look.italic, "em"), (look.code, "code"), (look.bold, "strong")] {
         if is_on {
             result = format!("<{name}>{result}</{name}>");
@@ -510,6 +559,15 @@ mod tests {
     fn a_blank_line_starts_a_paragraph() {
         assert_eq!(html_of("a\nb\n\n\nc\n"), "<p>a<br>b</p><p>c</p>");
         assert_eq!(html_of("  \n"), "");
+    }
+
+    #[test]
+    fn pictures_keep_their_address() {
+        let html = "<p>a</p><img src=\"http://localhost:4500/a.webp\" data-image=\"http://localhost:4500/a.webp\" alt=\"cat &amp; dog\"><p>b</p>";
+        let chars = from_html(html);
+        assert_eq!(chars.iter().filter(|(c, _)| picture_of(*c).is_some()).count(), 1);
+        assert_eq!(to_html(&chars), html);
+        assert_eq!(plain(&chars.iter().map(|(c, _)| *c).collect::<String>()).trim(), "a\n\nhttp://localhost:4500/a.webp\n\nb");
     }
 
     #[test]

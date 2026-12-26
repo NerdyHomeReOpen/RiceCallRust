@@ -163,7 +163,8 @@ pub fn shape_for_edit(ctx: &Context, text: &str, style: &TextStyle, width: f32) 
 /// The text of an editor, each character with its look.
 pub fn shape_rich(ctx: &Context, chars: &[(char, Look)], base: &TextStyle, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob { wrap: TextWrapping { max_width: width, break_anywhere: base.break_all, ..Default::default() }, ..Default::default() };
-    for run in chars.chunk_by(|a, b| Look { side: None, ..a.1 } == Look { side: None, ..b.1 }) {
+    let picture = |c: char| crate::text::rich::picture_of(c).map(|picture| crate::fonts::picture_size(&picture.address).y + 4.0);
+    for run in chars.chunk_by(|a, b| Look { side: None, ..a.1 } == Look { side: None, ..b.1 } && picture(a.0).is_none() && picture(b.0).is_none()) {
         let look = run[0].1;
         let style = TextStyle {
             size: if look.code { 11.0 } else { look.size.unwrap_or(base.size) },
@@ -179,7 +180,7 @@ pub fn shape_rich(ctx: &Context, chars: &[(char, Look)], base: &TextStyle, width
         let format = TextFormat {
             font_id: font_id(&style),
             color: style.color,
-            line_height: Some(line_height(&text, &style)),
+            line_height: Some(picture(run[0].0).unwrap_or_else(|| line_height(&text, &style))),
             italics: style.italic,
             underline: line(look.underline),
             strikethrough: line(look.strike),

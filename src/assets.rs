@@ -68,6 +68,11 @@ pub fn put(address: String, data: Option<Vec<u8>>) {
     WEB.with_borrow_mut(|web| web.insert(address, state));
 }
 
+/// Whether a message may show this picture instead of its address.
+pub fn is_readable(address: &str) -> bool {
+    crate::net::http::is_here(address) || address.starts_with(OWN_PREFIX)
+}
+
 /// Pictures that did not come before the session ended are asked for again in the next one.
 pub fn forget_missing() {
     WEB.with_borrow_mut(|web| web.retain(|_, state| matches!(state, Web::Here(_))));
@@ -75,6 +80,9 @@ pub fn forget_missing() {
 
 /// Width and height of a picture of the service, once it is here.
 pub fn web_size(address: &str) -> Option<Vec2> {
+    if address.starts_with(OWN_PREFIX) {
+        return OWN.with_borrow(|own| own.get(address).map(|pixels| vec2(pixels.width() as f32, pixels.height() as f32)));
+    }
     WEB.with_borrow_mut(|web| match web.entry(address.to_owned()).or_insert(Web::Wanted) {
         Web::Here(pixels) => Some(vec2(pixels.width() as f32, pixels.height() as f32)),
         _ => None,
@@ -101,6 +109,13 @@ pub fn decode(data: &[u8]) -> Option<RgbaImage> {
     let image = image::load_from_memory(data).ok()?;
     let image = if image.width().max(image.height()) > MAX_SIDE { image.thumbnail(MAX_SIDE, MAX_SIDE) } else { image };
     Some(image.into_rgba8())
+}
+
+pub fn png(pixels: &RgbaImage) -> Vec<u8> {
+    let mut file = Cursor::new(Vec::new());
+    // Writing to memory does not fail.
+    let _ = pixels.write_to(&mut file, image::ImageFormat::Png);
+    file.into_inner()
 }
 
 /// Every pixel of a still picture.

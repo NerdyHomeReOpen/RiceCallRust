@@ -93,7 +93,10 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
                     let picker = emoji::Picker::new(Tools::Font, app.win().key("message"));
                     app.win().menu = Some(views::menu::Menu::emoji(event, true, picker));
                 }))
-                .child(button("bg-[url('/ScreenShot.svg')]").title(t("soon")))
+                .child(button("bg-[url('/ScreenShot.svg')]").click(|app, _| {
+                    let key = app.win().key("message");
+                    super::image_cropper::choose_for_text(app, &key);
+                }))
                 .child(button("bg-[url('/im/Nudge.svg')]").class_if(!is_friend || is_resting, "disabled").click(move |app, _| {
                     let again = app.now + SHAKE_COOLDOWN;
                     app.win().set("shake-again", again.ceil() as i64);

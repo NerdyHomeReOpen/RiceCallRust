@@ -6,13 +6,14 @@ use eframe::egui::{self, Context, Rect, Ui, Vec2, ViewportBuilder, ViewportClass
 use serde_json::{Value, json};
 
 use crate::{
-    actions,
+    actions, assets,
     audio::{Player, Sound},
-    data::{self, Store},
+    data::{self, Store, time},
     dom::{self, Dom, El, Event, Inputs},
-    fonts, i18n,
+    fonts,
+    i18n::{self, t},
     net::{Incoming, http::Address},
-    popups::Popup,
+    popups::{DialogKind, Popup},
     storage, theme,
     tray::{Request, Tray},
     views::{
@@ -157,6 +158,8 @@ pub struct App {
     /// What the threads of the session have to say.
     pub inbox: Option<Receiver<Incoming>>,
     /// When the connection was lost.
+    /// A picture that an editor showed as missing has come.
+    pub has_new_pictures: bool,
     pub offline_since: Option<f64>,
     /// When to look for voice groups with the typed text.
     pub search_at: Option<f64>,
@@ -205,6 +208,7 @@ impl App {
             save_at: 0.0,
             address: None,
             inbox: None,
+            has_new_pictures: false,
             offline_since: None,
             search_at: None,
             main_size: MAIN_SIZE,
@@ -474,7 +478,38 @@ impl App {
     }
 
     /// Lays out and draws window `index` and runs the handlers of what happened in it.
+    /// Puts a picture into an editor; with a service it goes there first.
+    pub fn send_picture(&mut self, key: &str, name: String, file: Vec<u8>) {
+        const MOST: usize = 5 * 1024 * 1024;
+        if file.len() > MOST {
+            return self.open(Popup::dialog(DialogKind::Alert, t("image-too-large")));
+        }
+        let key = key.to_owned();
+        let Some(live) = &self.store.live else {
+            if let Some(pixels) = assets::decode(&file) {
+                self.inputs.insert_picture(&key, &assets::add(pixels), &name);
+            }
+            return;
+        };
+        let folder = if key.contains("announcement") { "announcement" } else { "message" };
+        live.link.run(
+            move |service| service.upload(folder, &time::now_ms().to_string(), &file).map(|data| (data, file)),
+            move |app, answer| match answer {
+                Ok((data, file)) => {
+                    let address = data["imageUrl"].as_str().unwrap_or_default().to_owned();
+                    assets::put(address.clone(), Some(file));
+                    app.inputs.insert_picture(&key, &address, &name);
+                }
+                Err(failure) => app.show_failure(&failure),
+            },
+        );
+    }
+
     pub fn show(&mut self, ui: &mut Ui, index: usize) {
+        if std::mem::take(&mut self.has_new_pictures) {
+            // Editors keep the drawn characters, a picture that was missing among them.
+            fonts::install(ui.ctx());
+        }
         let roots = self.view(index);
         let id = self.windows[index].0.id;
         let mut dom = std::mem::take(&mut self.windows[index].0.dom);
@@ -490,6 +525,12 @@ impl App {
         };
         self.windows[index].0.dom = dom;
         self.current = index;
+        if let Some((key, picture)) = self.inputs.pasted.take() {
+            let [width, height] = picture.resolution().map(|side| side as u32);
+            if let Some(pixels) = image::RgbaImage::from_raw(width, height, picture.pixels().iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect()) {
+                self.send_picture(&key, "image.png".to_owned(), assets::png(&pixels));
+            }
+        }
         if let Some(card) = &mut self.windows[index].0.card {
             card.is_hovered = false;
         }
