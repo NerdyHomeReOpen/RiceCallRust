@@ -1,0 +1,23 @@
+# Builds the program for Windows. Has not run yet: this project has no repository on GitHub.
+# It only starts by hand: Actions → Windows → Run workflow. The program is then at the bottom of the page of the run.
+name: Windows
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ricecall-rust-windows
+          path: target/release/ricecall-rust.exe
+          retention-days: 5

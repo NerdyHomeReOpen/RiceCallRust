@@ -1,2 +1,6 @@
 [build]
 jobs = 4
+
+# The ready-made WebRTC library for Windows contains the C runtime, so the program has to as well. LiveKit builds it the same way.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

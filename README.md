@@ -9,7 +9,9 @@ cargo run --release                 # 假資料
 cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Service
 ```
 
-`--server` 後面可以接別的網址，但只接受這台電腦（`localhost`、`127.0.0.1`）。程式不含加密連線（TLS），所以也連不到外面的服務。
+`--server` 後面可以接別的網址，但只接受這台電腦（`localhost`、`127.0.0.1`）。`https` 網址會走加密連線，憑證由系統檢查。
+
+在 Windows 上怎麼得到這個程式，看 [docs/windows.md](docs/windows.md)。
 
 需要 Rust 1.92 以上和 C++ 編譯器（macOS 是 Xcode，Windows 是 Visual Studio）。Linux 還需要 `libxkbcommon` 與 OpenGL。
 
@@ -30,6 +32,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `RICECALL_LOGINS=… cargo test closed_and_opened -- --ignored --nocapture` | 關掉再開，確認自動登入 |
 | `RICECALL_LOGINS=… cargo test seldom_said -- --ignored --nocapture` | 頻道位元率、換發憑證、附圖的公告 |
 | `RICECALL_LOGINS=<三個帳號> cargo test three_people -- --ignored --nocapture` | 排麥順序、兩人同時說話、拒絕申請 |
+| `tools/make_app.sh` | 把 release 版包成 `target/RiceCall Rust.app`，讓 macOS 用這個名字詢問麥克風與系統聲音的權限；沒有簽章，只給這台 Mac 試 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖轉成 `assets/img` |
 | `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 9 種語言的文字 |
