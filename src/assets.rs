@@ -214,7 +214,10 @@ pub fn texture(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
             index += 1;
         }
         let shown = loaded.frames[index].1;
-        ctx.request_repaint_after(Duration::from_secs_f64(until_next(ctx.input(|i| i.time), shown.into(), (shown - time).into())));
+        // While another program is used, animations only move on when the window is painted for something else.
+        if ctx.input(|i| i.focused) {
+            ctx.request_repaint_after(Duration::from_secs_f64(until_next(ctx.input(|i| i.time), shown.into(), (shown - time).into())));
+        }
     }
     Some(Texture { id: loaded.frames[index].0.id(), size: loaded.size })
 }
@@ -241,6 +244,26 @@ mod tests {
             count += 1;
         }
         count
+    }
+
+    /// How long the window sleeps while it shows an animation.
+    fn sleep(is_focused: bool) -> Duration {
+        let ctx = Context::default();
+        let mut delay = Duration::ZERO;
+        for step in 1..5 {
+            let input = eframe::egui::RawInput { focused: is_focused, time: Some(f64::from(step)), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| assert!(texture(ui.ctx(), "loading.gif", false).is_some()));
+            delay = output.viewport_output[&eframe::egui::ViewportId::ROOT].repaint_delay;
+            output.textures_delta.clear();
+        }
+        CACHE.with_borrow_mut(|cache| cache.clear());
+        delay
+    }
+
+    #[test]
+    fn animations_rest_while_another_program_is_used() {
+        assert!(sleep(true) < Duration::from_secs(1));
+        assert_eq!(sleep(false), Duration::MAX);
     }
 
     #[test]

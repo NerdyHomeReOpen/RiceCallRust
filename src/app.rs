@@ -194,6 +194,10 @@ impl App {
     pub fn new(ctx: &Context) -> Self {
         ctx.set_theme(egui::Theme::Light);
         ctx.all_styles_mut(|style| {
+            // Chrome draws text on macOS stronger than its outlines. With this, a line of text has as much ink as there.
+            if cfg!(target_os = "macos") {
+                style.visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Gamma(0.55);
+            }
             style.visuals.selection.bg_fill = crate::theme::rgb(0xb3d7ff);
             style.visuals.selection.stroke.color = egui::Color32::BLACK;
             style.visuals.text_cursor.stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
