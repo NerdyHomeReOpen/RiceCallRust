@@ -12,7 +12,7 @@ pub mod server;
 pub mod settings;
 pub mod widgets;
 
-use eframe::egui::{Context, Rect, Stroke, ViewportCommand, vec2};
+use eframe::egui::{Color32, Context, Rect, Stroke, ViewportCommand, vec2};
 
 pub use server::channel_name;
 
@@ -21,9 +21,14 @@ use crate::{
     dom::{El, Event, div, image},
     i18n::{self, t},
     popups::Popup,
+    text::rich::Look,
     theme::{self, Header},
 };
 use menu::{Items, Menu, item, submenu};
+
+/// How messages look until the user chooses something else.
+pub const MESSAGE_LOOK: Look =
+    Look { size: Some(13.0), color: Some(Color32::BLACK), font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
 
 pub const MINIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Minsize.svg')]";
 pub const MAXIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Maxsize.svg')]";

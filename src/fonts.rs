@@ -1,11 +1,12 @@
 //! Text uses the fonts of the operating system, in the order the App's `font-family: arial, sans-serif`
 //! resolves to: Arial for Latin, then the system's Traditional Chinese font. Files are memory-mapped, not copied.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use eframe::egui::{
-    Context, FontData, FontFamily,
-    epaint::text::{FallbackRequest, FontInsert, FontPriority, FontProvider, InsertFontFamily},
+    ColorImage, Context, FontData, FontFamily,
+    epaint::text::{FallbackRequest, FontInsert, FontPriority, FontProvider, GlyphBitmap, GlyphRasterizer, InsertFontFamily, RasterizedGlyph},
+    vec2,
 };
 use fontique::{
     Attributes, Collection, CollectionOptions, FallbackKey, FontStyle, FontWeight, FontWidth, GenericFamily, Language, QueryFamily,
@@ -13,12 +14,41 @@ use fontique::{
 };
 use skrifa::MetadataProvider as _;
 
+use crate::{
+    assets,
+    text::rich::{FONTS, emoji_code},
+};
+
 const LATIN: &[&str] = &["Arial", "Liberation Sans", "Arimo", "Helvetica"];
 const MONOSPACE: &[&str] = &["SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Liberation Mono"];
 const CHINESE: &[&str] = &["PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", "Heiti TC"];
 
-pub fn bold() -> FontFamily {
-    FontFamily::Name("bold".into())
+/// The family for a look. Its name says what [`SystemFonts`] has to search.
+pub fn family(is_mono: bool, choice: Option<u8>, is_bold: bool) -> FontFamily {
+    static NAMES: LazyLock<Vec<[Arc<str>; 2]>> = LazyLock::new(|| (0..FONTS.len()).map(|index| [format!("choice-{index}").into(), format!("choice-{index}-bold").into()]).collect());
+    static BOLD: LazyLock<[Arc<str>; 2]> = LazyLock::new(|| ["bold".into(), "mono-bold".into()]);
+    match choice.and_then(|index| NAMES.get(usize::from(index))) {
+        Some(names) => FontFamily::Name(names[usize::from(is_bold)].clone()),
+        None if is_bold => FontFamily::Name(BOLD[usize::from(is_mono)].clone()),
+        None if is_mono => FontFamily::Monospace,
+        None => FontFamily::Proportional,
+    }
+}
+
+/// What a family of [`family`] means: whether it is bold, and the fonts that come first.
+fn wishes(family: &FontFamily) -> (bool, Vec<&'static str>) {
+    let name = match family {
+        FontFamily::Name(name) => name.as_ref(),
+        FontFamily::Monospace => "mono",
+        FontFamily::Proportional => "",
+    };
+    let choice = name.strip_prefix("choice-").and_then(|rest| rest.trim_end_matches("-bold").parse::<usize>().ok());
+    let fonts = match choice.and_then(|index| FONTS.get(index)) {
+        Some((_, list)) => list.split(',').map(|name| name.trim().trim_matches('"')).collect(),
+        None if name.starts_with("mono") => MONOSPACE.to_vec(),
+        None => Vec::new(),
+    };
+    (name.ends_with("bold"), fonts)
 }
 
 /// The font of the settings, empty for the usual ones.
@@ -38,14 +68,15 @@ impl SystemFonts {
     fn find(&self, c: char, family: &FontFamily, names: &[&str]) -> Option<FontInsert> {
         let mut fonts = self.0.lock().unwrap();
         let (collection, cache) = &mut *fonts;
-        let weight = if *family == bold() { FontWeight::BOLD } else { FontWeight::NORMAL };
+        let (is_bold, first) = wishes(family);
+        let weight = if is_bold { FontWeight::BOLD } else { FontWeight::NORMAL };
 
         let mut found = None;
         let mut query = collection.query(cache);
         let generic = [GenericFamily::SansSerif, GenericFamily::SystemUi, GenericFamily::Emoji, GenericFamily::Serif];
         let chosen = CHOSEN.lock().unwrap().clone();
-        let chosen = Some(chosen.as_str()).filter(|name| !name.is_empty() && *family != FontFamily::Monospace);
-        query.set_families(chosen.iter().chain(names).map(|n| QueryFamily::Named(n)).chain(generic.map(QueryFamily::Generic)));
+        let chosen = Some(chosen.as_str()).filter(|name| !name.is_empty() && first.is_empty());
+        query.set_families(chosen.iter().chain(&first).chain(names).map(|n| QueryFamily::Named(n)).chain(generic.map(QueryFamily::Generic)));
         query.set_attributes(Attributes::new(FontWidth::NORMAL, FontStyle::Normal, weight));
         query.set_fallbacks(FallbackKey::new(Script::from_bytes(*b"Hani"), Language::parse("zh-TW").ok().as_ref()));
         query.matches_with(|font| {
@@ -70,7 +101,7 @@ impl SystemFonts {
 
 impl FontProvider for SystemFonts {
     fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
-        let latin = self.find('a', family, if *family == FontFamily::Monospace { MONOSPACE } else { LATIN });
+        let latin = self.find('a', family, LATIN);
         let chinese = self.find('語', family, CHINESE);
         latin.into_iter().chain(chinese).collect()
     }
@@ -84,6 +115,25 @@ pub fn install(ctx: &Context) {
     let collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
     let cache = SourceCache::new(SourceCacheOptions::default());
     ctx.set_font_providers(vec![Arc::new(SystemFonts(Mutex::new((collection, cache))))]);
+    ctx.set_glyph_rasterizers(vec![GlyphRasterizer::new("ricecall::emoji", |request| draw_emoji(request.cluster)).with_priority(FontPriority::Highest)]);
+}
+
+/// The App's emoji as characters of an editor, see [`crate::text::rich::emoji`].
+fn draw_emoji(cluster: &str) -> Option<RasterizedGlyph> {
+    const SIZE: f32 = 19.0;
+    /// From the baseline to the top, so that the picture stands in the middle of a line of 13 px.
+    const TOP: f32 = -14.0;
+    let code = emoji_code(cluster.chars().next()?)?;
+    let scale = crate::dom::scale();
+    let side = (SIZE * scale).round() as u32;
+    let pixels = assets::pixels(&format!("smiles/{code}.gif"))?;
+    let pixels = image::imageops::resize(&pixels, side, side, image::imageops::FilterType::Triangle);
+    let bitmap = GlyphBitmap {
+        image: ColorImage::from_rgba_unmultiplied([side as usize; 2], pixels.as_raw()),
+        offset_px: vec2(0.0, (TOP * scale).round()),
+        is_color: true,
+    };
+    Some(RasterizedGlyph { bitmap, advance_px: side as f32 })
 }
 
 /// Uses `family` for all texts; an empty name goes back to the usual fonts.

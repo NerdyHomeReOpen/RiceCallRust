@@ -131,7 +131,7 @@ impl Shooter {
             None if self.app.screen.is_auth() => app::AUTH_SIZE,
             None => app::MAIN_SIZE,
         };
-        self.current = Some((scene.replace([':', '@', ','], "_"), steps.split(',').filter(|step| !step.is_empty()).map(str::to_owned).collect()));
+        self.current = Some((scene.replace([':', '@', ',', '/', ' ', '*'], "_"), steps.split(',').filter(|step| !step.is_empty()).map(str::to_owned).collect()));
         self.pointer = pos2(-1.0, -1.0);
         self.events.push(Event::PointerGone);
         self.frames = 0;
@@ -168,9 +168,12 @@ impl Shooter {
             "key" => {
                 if let Some(key) = Key::from_name(parts[1]) {
                     let shift = parts.get(2) == Some(&"shift");
+                    let modifiers = Modifiers { shift, ..Modifiers::NONE };
+                    self.events.push(Event::ModifiersChanged(modifiers));
                     for pressed in [true, false] {
-                        self.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers { shift, ..Modifiers::NONE } });
+                        self.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
                     }
+                    self.events.push(Event::ModifiersChanged(Modifiers::NONE));
                 }
             }
             "wait" => self.wait_until = now + f64::from(number(1)),

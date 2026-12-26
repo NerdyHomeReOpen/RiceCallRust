@@ -1,39 +1,57 @@
-//! Shows Markdown the way `.markdown-content` of the App does: messages, announcements, notices.
+//! Shows messages and announcements the way `.markdown-content` of the App does: Markdown with a few HTML tags.
 
-use std::ops::Range;
+use eframe::egui::{Color32, vec2};
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 
-use eframe::egui::vec2;
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-
-use super::{emoji, open_url};
+use super::open_url;
 use crate::{
+    data::time,
     dom::{El, Run, div, rich},
     i18n::t,
+    text::{
+        Emoji, find_emoji, find_url,
+        html::{self, Builder, Element, Node},
+        rich::{Look, Side, look_of},
+    },
 };
 
-/// Inline state while walking through a paragraph.
+/// What stands around a text.
 #[derive(Default, Clone)]
 struct Style {
-    bold: u32,
-    italic: u32,
-    strike: u32,
+    look: Look,
     link: Option<String>,
+    /// Line breaks of the text stay.
+    is_pre: bool,
+    /// Bare addresses become links, and `:1:` stays as it is.
+    is_official: bool,
 }
 
 impl Style {
-    fn run(&self, text: String, is_code: bool) -> Run {
+    fn run(&self, text: String) -> Run {
+        let look = self.look;
         let mut classes = String::new();
-        if self.bold > 0 {
+        if look.code {
+            classes += "font-[monospace] text-[11px] font-bold bg-background-secondary ";
+        } else if look.bold {
             classes += "font-bold ";
         }
-        if self.italic > 0 {
+        if look.italic {
             classes += "italic ";
         }
-        if self.strike > 0 {
+        if look.strike {
             classes += "line-through ";
         }
-        if is_code {
-            classes += "font-mono text-[12px] bg-hover ";
+        if look.underline {
+            classes += "underline ";
+        }
+        if let Some(font) = look.font {
+            classes += &format!("font-choice-{font} ");
+        }
+        if let Some(size) = look.size {
+            classes += &format!("text-[{size}px] ");
+        }
+        if let (Some(color), None) = (look.color, &self.link) {
+            classes += &color_class(color);
         }
         match self.link.clone() {
             Some(url) => {
@@ -43,183 +61,260 @@ impl Style {
             None => Run::text(text, classes),
         }
     }
+
+    fn inside(&self, element: &Element) -> Self {
+        let mut style = self.clone();
+        style.look = look_of(element, self.look);
+        match element.name.as_str() {
+            "a" => style.link = element.attribute("href").filter(|url| is_web_url(url)).map(str::to_owned),
+            "p" | "pre" => style.is_pre = true,
+            _ => {}
+        }
+        style
+    }
 }
 
-/// Splits `:1:` emoji and bare web addresses out of a text.
+fn color_class(color: Color32) -> String {
+    let [r, g, b, _] = color.to_array();
+    format!("text-[#{r:02x}{g:02x}{b:02x}] ")
+}
+
+fn is_web_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Splits emoji and, in official announcements, bare addresses out of a text.
 fn push_text(runs: &mut Vec<Run>, style: &Style, text: &str) {
+    let spaced;
     let mut rest = text;
-    while !rest.is_empty() {
-        let emoji = find_emoji(rest);
-        let url = if style.link.is_none() { find_url(rest) } else { None };
-        let first = match (&emoji, &url) {
-            (Some((range, _)), Some(link)) if link.start < range.start => None,
-            (Some(found), _) => Some(found.clone()),
-            _ => None,
-        };
-        if let Some((range, code)) = first {
-            if range.start > 0 {
-                runs.push(style.run(rest[..range.start].to_owned(), false));
-            }
-            runs.push(Run::image(format!("smiles/{code}.gif"), vec2(19.0, 19.0)));
+    if !style.is_pre {
+        spaced = text.replace('\n', " ");
+        rest = if runs.is_empty() { spaced.trim_start() } else { &spaced };
+    }
+    if style.is_official {
+        while style.link.is_none()
+            && let Some(range) = find_url(rest)
+        {
+            push_run(runs, style, &rest[..range.start]);
+            let address = &rest[range.clone()];
+            runs.push(Style { link: Some(address.to_owned()), ..style.clone() }.run(address.to_owned()));
             rest = &rest[range.end..];
-        } else if let Some(range) = url {
-            if range.start > 0 {
-                runs.push(style.run(rest[..range.start].to_owned(), false));
+        }
+    } else {
+        while let Some((range, emoji)) = find_emoji(rest) {
+            push_run(runs, style, &rest[..range.start]);
+            match emoji {
+                Emoji::Own(code) => runs.push(Run::image(format!("smiles/{code}.gif"), vec2(19.0, 19.0))),
+                Emoji::Face(face) => runs.push(style.run(face.to_string())),
             }
-            let address = rest[range.clone()].to_owned();
-            runs.push(Style { link: Some(address.clone()), ..style.clone() }.run(address, false));
             rest = &rest[range.end..];
-        } else {
-            runs.push(style.run(rest.to_owned(), false));
-            break;
+        }
+    }
+    push_run(runs, style, rest);
+}
+
+fn push_run(runs: &mut Vec<Run>, style: &Style, text: &str) {
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            runs.push(Run::Break);
+        }
+        if !line.is_empty() {
+            runs.push(style.run(line.to_owned()));
         }
     }
 }
 
-/// `:code:` of a known emoji that no letter or digit touches.
-fn find_emoji(text: &str) -> Option<(Range<usize>, String)> {
-    let mut from = 0;
-    while let Some(start) = text[from..].find(':').map(|at| at + from) {
-        let after = &text[start + 1..];
-        if let Some(length) = after.find(':') {
-            let code = &after[..length];
-            let end = start + 1 + length + 1;
-            let is_free = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric());
-            if emoji::is_emoji(code) && is_free(text[..start].chars().next_back()) && is_free(text[end..].chars().next()) {
-                return Some((start..end, code.to_owned()));
-            }
-        }
-        from = start + 1;
-    }
-    None
-}
-
-fn find_url(text: &str) -> Option<Range<usize>> {
-    let start = ["https://", "http://"].iter().filter_map(|scheme| text.find(scheme)).min()?;
-    let end = text[start..].find(|c: char| c.is_whitespace() || !c.is_ascii()).map_or(text.len(), |length| start + length);
-    let end = start + text[start..end].trim_end_matches(['.', ',', ')', '!', '?']).len();
-    Some(start..end)
-}
-
-/// Collects blocks; every open quote, list or item is a level of the stack.
-struct Builder {
-    blocks: Vec<Vec<El>>,
+/// Turns the tree into blocks; text and tags within a line gather in `runs`.
+#[derive(Default)]
+struct Painter {
+    blocks: Vec<El>,
     runs: Vec<Run>,
-    style: Style,
-    lists: Vec<Option<u64>>,
-    code: Option<String>,
-    alignments: Vec<Alignment>,
-    cells: Vec<El>,
-    rows: Vec<El>,
-    is_header: bool,
 }
 
-const PARAGRAPH: &str = "my-[10px]";
+fn blocks(nodes: &[Node], style: &Style) -> Vec<El> {
+    let mut painter = Painter::default();
+    painter.nodes(nodes, style, 0);
+    painter.flush("");
+    painter.blocks
+}
 
-impl Builder {
-    fn block(&mut self, block: El) {
-        self.blocks.last_mut().unwrap().push(block);
-    }
+/// The text of one block, whose tags are all within lines.
+fn text(element: &Element, style: &Style, classes: &str) -> El {
+    let mut painter = Painter::default();
+    painter.nodes(&element.children, &style.inside(element), 0);
+    let side = match style.inside(element).look.side {
+        Some(Side::Center) => " text-center",
+        Some(Side::Right) => " text-right",
+        _ => "",
+    };
+    rich(painter.runs, format!("{classes}{side}"))
+}
 
-    /// Ends the current run of text and puts it into a block with `classes`.
+impl Painter {
+    /// Ends the current lines and makes them a block.
     fn flush(&mut self, classes: &'static str) {
-        if !self.runs.is_empty() {
-            let runs = std::mem::take(&mut self.runs);
-            self.block(rich(runs, classes));
+        let has_text = self.runs.iter().any(|run| !matches!(run, Run::Text { text, .. } if text.trim().is_empty()));
+        let runs = std::mem::take(&mut self.runs);
+        if has_text {
+            self.blocks.push(rich(runs, classes));
         }
     }
 
-    fn start(&mut self, tag: Tag) {
-        match tag {
-            Tag::BlockQuote(_) | Tag::Item => {
-                self.flush("");
-                self.blocks.push(Vec::new());
+    fn block(&mut self, block: El) {
+        self.flush("");
+        self.blocks.push(block);
+    }
+
+    /// `depth` counts the lists around.
+    fn nodes(&mut self, nodes: &[Node], style: &Style, depth: usize) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => push_text(&mut self.runs, style, text),
+                Node::Element(element) => self.element(element, style, depth),
             }
-            Tag::List(first) => {
-                self.flush("");
-                self.lists.push(first);
-                self.blocks.push(Vec::new());
-            }
-            Tag::CodeBlock(CodeBlockKind::Fenced(_) | CodeBlockKind::Indented) => self.code = Some(String::new()),
-            Tag::Strong => self.style.bold += 1,
-            Tag::Emphasis => self.style.italic += 1,
-            Tag::Strikethrough => self.style.strike += 1,
-            Tag::Link { dest_url, .. } => self.style.link = Some(dest_url.into_string()),
-            // Pictures come from the web; this version shows their address.
-            Tag::Image { dest_url, .. } => self.style.link = Some(dest_url.into_string()),
-            Tag::Table(alignments) => self.alignments = alignments,
-            Tag::TableHead => self.is_header = true,
-            _ => {}
         }
     }
 
-    fn end(&mut self, tag: TagEnd) {
-        match tag {
-            TagEnd::Paragraph => self.flush(PARAGRAPH),
-            TagEnd::Heading(level) => self.flush(match level as u8 {
-                1 => "mt-[16px] mb-[8px] text-[20px]",
-                2 => "mt-[16px] mb-[8px] text-[16px]",
-                _ => "mt-[16px] mb-[8px] text-[14px]",
-            }),
-            TagEnd::BlockQuote(_) => {
-                self.flush("");
-                let inside = self.blocks.pop().unwrap();
-                self.block(div("flex flex-col my-[10px] pr-[8px] pl-[12px] text-text-color-quaternary border-l-4 border-l-border rounded-r-[4px]").children(trimmed(inside)));
+    fn element(&mut self, element: &Element, style: &Style, depth: usize) {
+        match element.name.as_str() {
+            "br" => self.runs.push(Run::Break),
+            "hr" => self.block(div("my-[5px] h-[1px] border-t border-dashed border-t-border")),
+            "p" => {
+                if !element.children.is_empty() {
+                    self.block(text(element, style, "my-[10px]"));
+                }
             }
-            TagEnd::Item => {
-                self.flush("");
-                let inside = self.blocks.pop().unwrap();
-                let depth = self.lists.len();
-                let marker = match self.lists.last_mut() {
-                    Some(Some(number)) => {
-                        *number += 1;
-                        format!("{}.", *number - 1)
-                    }
-                    _ if depth > 1 => "◦".into(),
-                    _ => "•".into(),
+            "h1" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[20px]")),
+            "h2" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[16px]")),
+            "h3" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[14px]")),
+            "h4" | "h5" | "h6" => self.block(text(element, style, "")),
+            "blockquote" => {
+                let inside = trimmed(blocks(&element.children, &style.inside(element)));
+                self.block(div("my-[10px] pr-[8px] pl-[12px] text-text-color-quaternary border-l-4 border-l-border rounded-r-[4px]").children(inside));
+            }
+            "ul" | "ol" => self.list(element, style, depth),
+            "pre" => {
+                let code = text_of(&element.children);
+                let lines = div("font-[monospace] text-[11px] leading-[20px] whitespace-pre-wrap").text(code.trim_end().to_owned());
+                self.block(div("my-[10px] p-[8px] bg-background-secondary border border-border rounded-[4px]").child(lines));
+            }
+            "table" => self.table(element, style),
+            "img" => {
+                // Pictures come from the web; this version shows their address.
+                if let Some(address) = element.attribute("src").filter(|url| is_web_url(url)) {
+                    let label = element.attribute("alt").filter(|alt| !alt.is_empty()).unwrap_or(address);
+                    self.runs.push(Style { link: Some(address.to_owned()), ..style.clone() }.run(label.to_owned()));
+                }
+            }
+            "yt" | "tw" | "kick" => {
+                let (site, id) = match element.name.as_str() {
+                    "yt" => ("https://www.youtube.com/watch?v=", element.attribute("data-yt")),
+                    "tw" => ("https://www.twitch.tv/", element.attribute("data-tw")),
+                    _ => ("https://kick.com/", element.attribute("data-kick")),
                 };
-                self.block(
-                    div("relative flex flex-col mb-[4px]")
-                        .child(div("absolute top-0 left-[-24px] w-[19px] text-right").text(marker))
-                        .children(trimmed(inside)),
-                );
+                let is_plain = |id: &&str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+                if let Some(id) = id.filter(is_plain) {
+                    let address = format!("{site}{id}");
+                    self.runs.push(Style { link: Some(address.clone()), ..style.clone() }.run(address));
+                }
             }
-            TagEnd::List(_) => {
-                self.lists.pop();
-                let items = self.blocks.pop().unwrap();
-                let place = if self.lists.is_empty() { "flex flex-col my-[10px] pl-[24px]" } else { "flex flex-col mt-[4px] pl-[24px]" };
-                self.block(div(place).children(items));
+            "tag" => {
+                if let Some(tag) = element.attribute("data-tag") {
+                    self.user(tag, style);
+                }
             }
-            TagEnd::CodeBlock => {
-                let code = self.code.take().unwrap_or_default();
-                self.block(div("my-[10px] p-[8px] bg-background-secondary border border-border rounded-[5px]").child(div("font-mono text-[12px] whitespace-pre-wrap").text(code.trim_end())));
+            "time" => {
+                if let Some(seconds) = element.attribute("data-timestamp").and_then(|seconds| seconds.parse().ok()) {
+                    self.runs.push(style.run(time::local(seconds)));
+                }
             }
-            TagEnd::Strong => self.style.bold -= 1,
-            TagEnd::Emphasis => self.style.italic -= 1,
-            TagEnd::Strikethrough => self.style.strike -= 1,
-            TagEnd::Link | TagEnd::Image => self.style.link = None,
-            TagEnd::TableCell => {
-                let runs = std::mem::take(&mut self.runs);
-                let cell = div("flex flex-1 min-w-[96px] p-[5px] border-r border-b border-r-border border-b-border").class_if(self.is_header, "bg-background-secondary");
-                let align = match self.alignments.get(self.cells.len()) {
-                    Some(Alignment::Center) => "flex-1 text-center",
-                    Some(Alignment::Right) => "flex-1 text-right",
-                    _ => "flex-1",
-                };
-                self.cells.push(cell.child(rich(runs, align)));
-            }
-            TagEnd::TableHead | TagEnd::TableRow => {
-                self.is_header = false;
-                let cells = std::mem::take(&mut self.cells);
-                self.rows.push(div("flex flex-row min-w-fit").children(cells));
-            }
-            TagEnd::Table => {
-                let rows = std::mem::take(&mut self.rows);
-                self.block(div("flex flex-col my-[10px] max-w-full overflow-x-auto bg-background border border-border").children(rows));
-            }
-            _ => {}
+            // `span`, `strong` and the like, and what is out of place.
+            _ => self.nodes(&element.children, &style.inside(element), depth),
         }
     }
+
+    /// `name-level-gender`; the last two may be missing.
+    fn user(&mut self, tag: &str, style: &Style) {
+        let mut parts = tag.rsplitn(3, '-');
+        let (last, middle, first) = (parts.next(), parts.next(), parts.next());
+        let (name, level, gender) = match (first, middle.and_then(|level| level.parse::<u8>().ok()), last) {
+            (Some(name), Some(level), Some(gender)) => (name, level, gender),
+            _ => (tag, 2, "male"),
+        };
+        let picture = if gender == "female" { "channel/UserIconsFemale.svg" } else { "channel/UserIconsMale.svg" };
+        self.runs.push(Run::cell(picture, 14.0 * f32::from(level.clamp(1, 8) - 1), vec2(14.0, 16.0)));
+        let look = Look { color: None, ..style.look };
+        let Run::Text { text, classes, .. } = (Style { look, ..style.clone() }).run(name.to_owned()) else { return };
+        self.runs.push(Run::text(text, format!("{classes} text-text-username")));
+    }
+
+    fn list(&mut self, list: &Element, style: &Style, depth: usize) {
+        let mut number: i64 = list.attribute("start").and_then(|start| start.parse().ok()).unwrap_or(1);
+        let mut items = Vec::new();
+        for child in &list.children {
+            let Node::Element(item) = child else { continue };
+            let marker = match (list.name.as_str(), depth) {
+                ("ol", _) => format!("{number}."),
+                (_, 0) => "•".into(),
+                (_, 1) => "◦".into(),
+                _ => "▪".into(),
+            };
+            number += 1;
+            let mut inside = Self::default();
+            inside.nodes(&item.children, &style.inside(item), depth + 1);
+            inside.flush("");
+            // Items with paragraphs stand as far apart as paragraphs.
+            let has_paragraphs = item.children.iter().any(|node| matches!(node, Node::Element(element) if element.name == "p"));
+            items.push(
+                div(if has_paragraphs { "relative mb-[10px]" } else { "relative mb-[4px]" })
+                    .child(div("absolute top-0 left-[-24px] w-[19px] text-right").text(marker))
+                    .children(trimmed(inside.blocks)),
+            );
+        }
+        self.block(div(if depth == 0 { "my-[10px] pl-[24px]" } else { "mt-[4px] pl-[24px]" }).children(items));
+    }
+
+    fn table(&mut self, table: &Element, style: &Style) {
+        let mut rows = Vec::new();
+        let sections = table.children.iter().filter_map(|node| match node {
+            Node::Element(element) => Some(element),
+            Node::Text(_) => None,
+        });
+        for section in sections {
+            let direct = std::slice::from_ref(section);
+            let inside: Vec<&Element> = section.children.iter().filter_map(|node| if let Node::Element(row) = node { Some(row) } else { None }).collect();
+            let section_rows: Vec<&Element> = if section.name == "tr" { direct.iter().collect() } else { inside };
+            for row in section_rows {
+                let cells = row.children.iter().filter_map(|node| match node {
+                    Node::Element(cell) if cell.name == "th" || cell.name == "td" => Some(cell),
+                    _ => None,
+                });
+                rows.push(div("flex flex-row min-w-fit hover:bg-hover").children(cells.map(|cell| {
+                    let classes = if cell.name == "th" { "bg-background-secondary" } else { "" };
+                    let style = style.inside(cell);
+                    let side = match style.look.side {
+                        Some(Side::Center) => "flex-1 text-center",
+                        Some(Side::Right) => "flex-1 text-right",
+                        _ => "flex-1",
+                    };
+                    let cell = Element { attributes: Vec::new(), ..cell.clone() };
+                    div("flex flex-1 min-w-[96px] p-[5px] border-r border-b border-r-border border-b-border").class(classes).child(text(&cell, &style, side))
+                })));
+            }
+        }
+        self.block(div("flex flex-col my-[10px] max-w-full overflow-x-auto bg-background border border-border").children(rows));
+    }
+}
+
+fn text_of(nodes: &[Node]) -> String {
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::Text(text) => text.clone(),
+            Node::Element(element) if element.name == "br" => "\n".into(),
+            Node::Element(element) => text_of(&element.children),
+        })
+        .collect()
 }
 
 /// The first block has no space above and the last none below.
@@ -233,60 +328,178 @@ fn trimmed(mut blocks: Vec<El>) -> Vec<El> {
     blocks
 }
 
-pub fn view(text: &str) -> El {
-    let mut builder = Builder {
-        blocks: vec![Vec::new()],
-        runs: Vec::new(),
-        style: Style::default(),
-        lists: Vec::new(),
-        code: None,
-        alignments: Vec::new(),
-        cells: Vec::new(),
-        rows: Vec::new(),
-        is_header: false,
-    };
-    // `message:key` is a text that every App translates itself.
-    let text = if text.starts_with("message:") { t(text) } else { text.to_owned() };
-    for event in Parser::new_ext(&text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
+// ---------------------------------------------------------------------------------------------------------------------
+// Markdown
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Reads Markdown into the same tree as HTML. With `is_official`, tags are shown as text.
+fn parse(text: &str, options: Options, is_official: bool) -> Vec<Node> {
+    let mut builder = Builder::default();
+    let mut alignments = Vec::new();
+    let (mut is_header, mut column) = (false, 0);
+    let plain = |name: &'static str| (name, Vec::new());
+    for event in Parser::new_ext(text, options) {
         match event {
-            Event::Start(tag) => builder.start(tag),
-            Event::End(tag) => builder.end(tag),
-            Event::Text(text) => match &mut builder.code {
-                Some(code) => code.push_str(&text),
-                None => {
-                    let style = builder.style.clone();
-                    push_text(&mut builder.runs, &style, &text);
-                }
-            },
-            Event::Code(text) => {
-                let run = builder.style.run(text.into_string(), true);
-                builder.runs.push(run);
+            Event::Start(Tag::Image { dest_url, .. }) => builder.open("a", vec![("href".into(), dest_url.into_string())]),
+            Event::Start(tag) => {
+                let (name, attributes) = match tag {
+                    Tag::Paragraph => plain("p"),
+                    Tag::Heading { level, .. } => plain(["h1", "h2", "h3", "h4", "h5", "h6"][level as usize - 1]),
+                    Tag::BlockQuote(_) => plain("blockquote"),
+                    Tag::List(None) => plain("ul"),
+                    Tag::List(Some(start)) => ("ol", vec![("start".into(), start.to_string())]),
+                    Tag::Item => plain("li"),
+                    Tag::CodeBlock(_) => plain("pre"),
+                    Tag::Strong => plain("strong"),
+                    Tag::Emphasis => plain("em"),
+                    Tag::Strikethrough => plain("s"),
+                    Tag::Link { dest_url, .. } => ("a", vec![("href".into(), dest_url.into_string())]),
+                    Tag::Table(sides) => {
+                        alignments = sides;
+                        plain("table")
+                    }
+                    Tag::TableHead => {
+                        (is_header, column) = (true, 0);
+                        plain("tr")
+                    }
+                    Tag::TableRow => {
+                        column = 0;
+                        plain("tr")
+                    }
+                    Tag::TableCell => {
+                        let side = match alignments.get(column) {
+                            Some(Alignment::Center) => "text-align: center",
+                            Some(Alignment::Right) => "text-align: right",
+                            _ => "text-align: left",
+                        };
+                        column += 1;
+                        (if is_header { "th" } else { "td" }, vec![("style".into(), side.into())])
+                    }
+                    _ => continue,
+                };
+                builder.open(name, attributes);
             }
-            Event::SoftBreak | Event::HardBreak => builder.runs.push(Run::Break),
-            Event::Rule => builder.block(div("my-[5px] h-[1px] border-t border-dashed border-t-border")),
-            Event::Html(html) | Event::InlineHtml(html) => builder.runs.push(Run::text(html.into_string(), "")),
+            Event::End(end) => builder.close(match end {
+                TagEnd::Paragraph => "p",
+                TagEnd::Heading(level) => ["h1", "h2", "h3", "h4", "h5", "h6"][level as usize - 1],
+                TagEnd::BlockQuote(_) => "blockquote",
+                TagEnd::List(true) => "ol",
+                TagEnd::List(false) => "ul",
+                TagEnd::Item => "li",
+                TagEnd::CodeBlock => "pre",
+                TagEnd::Strong => "strong",
+                TagEnd::Emphasis => "em",
+                TagEnd::Strikethrough => "s",
+                TagEnd::Link | TagEnd::Image => "a",
+                TagEnd::Table => "table",
+                TagEnd::TableHead => {
+                    is_header = false;
+                    "tr"
+                }
+                TagEnd::TableRow => "tr",
+                TagEnd::TableCell => if is_header { "th" } else { "td" },
+                _ => continue,
+            }),
+            Event::Text(text) => builder.text(&text),
+            Event::Code(text) => {
+                builder.open("code", Vec::new());
+                builder.text(&text);
+                builder.close("code");
+            }
+            Event::SoftBreak => builder.text("\n"),
+            Event::HardBreak => builder.open("br", Vec::new()),
+            Event::Rule => builder.open("hr", Vec::new()),
+            Event::Html(html) | Event::InlineHtml(html) if is_official => builder.text(&html),
+            Event::Html(html) | Event::InlineHtml(html) => builder.html(&html),
             _ => {}
         }
     }
-    builder.flush(PARAGRAPH);
-    div("flex flex-col min-w-0 max-w-full leading-[1.5]").children(trimmed(builder.blocks.pop().unwrap()))
+    builder.finish()
+}
+
+/// `<@name-level-gender>` and `<t:1735300000:f>` as the tags that show them.
+fn with_tags(text: &str) -> String {
+    let (mut result, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(start) = rest.find("<@").into_iter().chain(rest.find("<t:")).min() {
+        result.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find('>').unwrap_or(rest.len());
+        let inner = &rest[2..end];
+        let tag = if rest.starts_with("<@") {
+            (inner.matches('-').count() >= 2).then(|| format!("<tag data-tag=\"{}\"></tag>", html::escape(inner)))
+        } else {
+            let (seconds, _) = inner.trim_start_matches(':').split_once(':').unwrap_or(("", ""));
+            seconds.parse::<i64>().is_ok().then(|| format!("<time data-timestamp=\"{seconds}\"></time>"))
+        };
+        match tag {
+            Some(tag) if end < rest.len() => {
+                result.push_str(&tag);
+                rest = &rest[end + 1..];
+            }
+            _ => {
+                result.push('<');
+                rest = &rest[1..];
+            }
+        }
+    }
+    result + rest
+}
+
+fn show(nodes: &[Node], is_official: bool) -> El {
+    let style = Style { is_official, ..Style::default() };
+    div("min-w-0 max-w-full leading-[1.5]").children(trimmed(blocks(nodes, &style)))
+}
+
+/// A message, or an announcement of a voice group or channel.
+pub fn view(text: &str) -> El {
+    // `message:key` is a text that every App translates itself.
+    let text = if text.starts_with("message:") { t(text) } else { text.to_owned() };
+    show(&parse(&html::sanitize(&with_tags(&text)), Options::empty(), false), false)
+}
+
+/// An official announcement, which has tables and no HTML (`shared/announcement-markdown.ts`).
+pub fn official(text: &str) -> El {
+    let text = text.strip_prefix("![banner](").and_then(|rest| rest.split_once(')')).map_or(text, |(_, rest)| rest.trim_start());
+    show(&parse(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH, true), true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn emoji_need_a_known_code_without_letters_around() {
-        assert_eq!(find_emoji("hi :1: there"), Some((3..6, "1".into())));
-        assert_eq!(find_emoji("12:30:45"), None);
-        assert_eq!(find_emoji(":28: :99: :27:"), Some((10..14, "27".into())));
+    fn tree(text: &str) -> String {
+        fn write(nodes: &[Node]) -> String {
+            nodes
+                .iter()
+                .map(|node| match node {
+                    Node::Text(text) => text.clone(),
+                    Node::Element(element) => format!("[{} {}]", element.name, write(&element.children)),
+                })
+                .collect()
+        }
+        write(&parse(&html::sanitize(&with_tags(text)), Options::empty(), false))
     }
 
     #[test]
-    fn addresses_end_before_punctuation_and_chinese() {
-        assert_eq!(find_url("see https://a.tw/b."), Some(4..18));
-        assert_eq!(find_url("在https://a.tw這裡"), Some(3..15));
-        assert_eq!(find_url("nothing"), None);
+    fn markdown_and_html_share_a_tree() {
+        assert_eq!(tree("**a** <u>b</u>"), "[p [strong a] [u b]]");
+        assert_eq!(tree("<p>a<br><strong>b</strong></p><p>c</p>"), "[p a[br ][strong b]][p c]");
+        assert_eq!(tree("# a\n\n- b\n- c"), "[h1 a][ul [li b][li c]]");
+        assert_eq!(tree("> a"), "[blockquote [p a]]");
+    }
+
+    #[test]
+    fn short_forms_become_tags() {
+        assert_eq!(with_tags("hi <@阿哲-5-male>!"), "hi <tag data-tag=\"阿哲-5-male\"></tag>!");
+        assert_eq!(with_tags("<t:1735300000:f>"), "<time data-timestamp=\"1735300000\"></time>");
+        assert_eq!(with_tags("a <t:x> <@b> <"), "a <t:x> <@b> <");
+    }
+
+    #[test]
+    fn links_only_go_to_the_web() {
+        let style = |url: &str| Style::default().inside(&Element { name: "a".into(), attributes: vec![("href".into(), url.into())], children: Vec::new() }).link;
+        assert_eq!(style("https://a.tw"), Some("https://a.tw".into()));
+        assert_eq!(style("javascript:alert(1)"), None);
+        assert_eq!(style("file:///etc/passwd"), None);
     }
 }

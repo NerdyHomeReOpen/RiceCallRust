@@ -141,6 +141,8 @@ pub struct App {
     pub last_active: f64,
     /// The status is "idle" because the mouse rested.
     pub is_auto_idle: bool,
+    /// Text colours the user chose, the newest first.
+    pub recent_colors: Vec<egui::Color32>,
     /// When to look for changes that belong into it.
     save_at: f64,
 }
@@ -184,11 +186,13 @@ impl App {
             is_speaking_key_pressed: false,
             last_active: 0.0,
             is_auto_idle: false,
+            recent_colors: Vec::new(),
             save_at: 0.0,
             main_size: MAIN_SIZE,
         };
         app.inputs.set("login/account", app.store.accounts[0].clone());
         app.inputs.set("login/password", "password");
+        app.inputs.set_rich("message", &[], Some(views::MESSAGE_LOOK));
         app.inputs.set("signature", app.store.user.signature.clone());
         app
     }
@@ -302,6 +306,7 @@ impl App {
             theme::set(theme);
         }
         self.is_disclaimer_hidden = saved["isDisclaimerHidden"] == true;
+        self.recent_colors = saved["recentTextColors"].as_array().into_iter().flatten().filter_map(|color| theme::hex(color.as_str()?)).collect();
         self.saved = Some(self.to_json());
         if !self.is_disclaimer_hidden {
             self.open(Popup::AboutUs);
@@ -356,6 +361,7 @@ impl App {
             "theme": storage::theme_to_json(&theme::current()),
             "themes": self.themes.iter().map(storage::theme_to_json).collect::<Vec<_>>(),
             "isDisclaimerHidden": self.is_disclaimer_hidden,
+            "recentTextColors": self.recent_colors.iter().map(|color| storage::color_text(*color)).collect::<Vec<_>>(),
         })
     }
 
@@ -407,7 +413,7 @@ impl App {
             Some(popup) => popup.view(self, window),
             None => views::root(self, window),
         }];
-        roots.extend(window.menu.as_ref().map(|menu| menu.view(self, window)));
+        roots.extend(window.menu.as_ref().map(|menu| menu.view(self)));
         roots.extend(window.card.as_ref().and_then(|card| card.view(self)));
         roots
     }

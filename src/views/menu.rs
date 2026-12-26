@@ -6,7 +6,7 @@ use eframe::egui::{Rect, Vec2};
 
 use super::{emoji, widgets};
 use crate::{
-    app::{App, Window},
+    app::App,
     data::{Id, Member, Status, permission},
     dom::{Anchor, El, Event, div, image, txt},
     i18n::{t, tf},
@@ -156,13 +156,13 @@ impl Menu {
         }
     }
 
-    pub fn view(&self, app: &App, window: &Window) -> El {
+    pub fn view(&self, app: &App) -> El {
         match &self.kind {
             Kind::Items(items) => list(items, self.anchor, false),
             Kind::Mic(items) => mic_list(items),
             Kind::Status => status_list(),
             Kind::Notifications => notification_list(app),
-            Kind::Emoji(picker) => picker.view(window),
+            Kind::Emoji(picker) => picker.view(app),
         }
         .anchor(self.anchor)
         .outside(|app, _| app.win().menu = None)

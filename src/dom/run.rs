@@ -19,7 +19,11 @@ use super::{
     style::{BgSize, Computed, Len, Shadow, Sheet, Target, TextStyle, When, sheet},
     text::{self, Limits},
 };
-use crate::{assets, theme};
+use crate::{
+    assets,
+    text::rich::{self, Look, Side},
+    theme,
+};
 
 const SCROLLBAR: f32 = 8.0;
 const LINE_SCROLL_END: f32 = 1.0;
@@ -32,8 +36,31 @@ pub struct Inputs {
     texts: HashMap<String, String>,
     /// The selected characters of each field.
     selections: HashMap<String, Range<usize>>,
-    /// A field that gets the focus and the caret at this character in the next frame.
-    caret: Option<(String, usize)>,
+    /// A field that gets the focus and this selection in the next frame.
+    caret: Option<(String, Range<usize>)>,
+    /// The looks of the characters in fields that have them.
+    looks: HashMap<String, Looks>,
+}
+
+#[derive(Default)]
+struct Looks {
+    chars: Vec<Look>,
+    /// What the next typed character gets.
+    typing: Look,
+    /// Moving the caret does not change `typing`.
+    is_fixed: bool,
+}
+
+impl Looks {
+    /// Follows a change of the text; `caret` stands behind what was written.
+    fn follow(&mut self, old: &str, new: &str, caret: usize) {
+        let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+        let same = |a: &mut dyn Iterator<Item = (&char, &char)>| a.take_while(|(a, b)| a == b).count();
+        let behind = same(&mut old.iter().rev().zip(new.iter().rev())).min(new.len().saturating_sub(caret));
+        let before = same(&mut old.iter().zip(&new)).min(old.len() - behind).min(new.len() - behind);
+        self.chars.resize(old.len(), self.typing);
+        self.chars.splice(before..old.len() - behind, std::iter::repeat_n(self.typing, new.len() - behind - before));
+    }
 }
 
 impl Inputs {
@@ -42,22 +69,69 @@ impl Inputs {
     }
 
     pub fn set(&mut self, key: impl Into<String>, text: impl Into<String>) {
-        self.texts.insert(key.into(), text.into());
+        let (key, text) = (key.into(), text.into());
+        if let Some(looks) = self.looks.get_mut(&key) {
+            looks.chars = vec![looks.typing; text.chars().count()];
+        }
+        self.texts.insert(key, text);
+    }
+
+    /// Fills a field whose characters have looks. With `typing`, everything written there gets that look.
+    pub fn set_rich(&mut self, key: impl Into<String>, chars: &[rich::Char], typing: Option<Look>) {
+        let key = key.into();
+        self.looks.insert(key.clone(), Looks { chars: chars.iter().map(|(_, look)| *look).collect(), typing: typing.unwrap_or_default(), is_fixed: typing.is_some() });
+        self.texts.insert(key.clone(), chars.iter().map(|(c, _)| *c).collect());
+        self.selections.remove(&key);
+    }
+
+    /// Whether the characters of this field have looks.
+    pub fn is_rich(&self, key: &str) -> bool {
+        self.looks.contains_key(key)
+    }
+
+    pub fn rich(&self, key: &str) -> Vec<rich::Char> {
+        let looks = self.looks.get(key).map_or(&[][..], |looks| &looks.chars);
+        self.get(key).chars().zip(looks.iter().copied().chain(std::iter::repeat(Look::default()))).collect()
+    }
+
+    /// Look of what is selected or will be written.
+    pub fn look(&self, key: &str) -> Look {
+        let selection = self.selection(key);
+        let looks = self.looks.get(key);
+        let selected = looks.filter(|_| !selection.is_empty()).and_then(|looks| looks.chars.get(selection.start).copied());
+        selected.or(looks.map(|looks| looks.typing)).unwrap_or_default()
+    }
+
+    /// Changes the look of the selection and of what is written next.
+    pub fn change_look(&mut self, key: &str, change: impl Fn(&mut Look)) {
+        let selection = self.selection(key);
+        if let Some(looks) = self.looks.get_mut(key) {
+            change(&mut looks.typing);
+            looks.chars.get_mut(selection.clone()).into_iter().flatten().for_each(change);
+        }
+        self.caret = Some((key.to_owned(), selection));
+    }
+
+    /// Moves the paragraphs of the selection to a side.
+    pub fn set_side(&mut self, key: &str, side: Side) {
+        let selection = self.selection(key);
+        let chars: Vec<char> = self.get(key).chars().collect();
+        let is_gap = |at: &usize| chars[*at] == '\n' && chars.get(at + 1).is_none_or(|c| *c == '\n');
+        let start = (0..selection.start).rev().find(|at| is_gap(at) || *at > 0 && is_gap(&(at - 1))).map_or(0, |at| at + 1);
+        let end = (selection.end..chars.len()).find(is_gap).unwrap_or(chars.len());
+        if let Some(looks) = self.looks.get_mut(key) {
+            looks.typing.side = Some(side);
+            looks.chars.get_mut(start..end).into_iter().flatten().for_each(|look| look.side = Some(side));
+        }
+        self.caret = Some((key.to_owned(), selection));
     }
 
     /// Writes `text` where the caret is, over the selection.
     pub fn insert(&mut self, key: &str, text: &str) {
         let selection = self.selection(key);
         self.replace(key, selection.clone(), text);
-        self.caret = Some((key.to_owned(), selection.start + text.chars().count()));
-    }
-
-    /// Puts `before` and `after` around the selection.
-    pub fn wrap(&mut self, key: &str, before: &str, after: &str) {
-        let selection = self.selection(key);
-        let selected: String = self.get(key).chars().skip(selection.start).take(selection.len()).collect();
-        self.replace(key, selection.clone(), &format!("{before}{selected}{after}"));
-        self.caret = Some((key.to_owned(), selection.end + before.chars().count()));
+        let end = selection.start + text.chars().count();
+        self.caret = Some((key.to_owned(), end..end));
     }
 
     fn selection(&self, key: &str) -> Range<usize> {
@@ -69,7 +143,12 @@ impl Inputs {
     fn replace(&mut self, key: &str, selection: Range<usize>, text: &str) {
         let old = self.get(key);
         let new = old.chars().take(selection.start).chain(text.chars()).chain(old.chars().skip(selection.end)).collect::<String>();
-        self.set(key, new);
+        let old_length = old.chars().count();
+        if let Some(looks) = self.looks.get_mut(key) {
+            looks.chars.resize(old_length, looks.typing);
+            looks.chars.splice(selection, std::iter::repeat_n(looks.typing, text.chars().count()));
+        }
+        self.texts.insert(key.to_owned(), new);
         self.selections.remove(key);
     }
 }
@@ -808,15 +887,45 @@ struct EditResult {
     entered: bool,
 }
 
+/// The keys that change how the text looks, and emoji in what is pasted.
+fn look_keys(ui: &Ui, key: &str, inputs: &mut Inputs) {
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let keys: [(Modifiers, Key, fn(&mut Look) -> &mut bool); 5] = [
+        (Modifiers::COMMAND, Key::B, |look| &mut look.bold),
+        (Modifiers::COMMAND, Key::I, |look| &mut look.italic),
+        (Modifiers::COMMAND, Key::U, |look| &mut look.underline),
+        (shift, Key::S, |look| &mut look.strike),
+        (Modifiers::COMMAND, Key::E, |look| &mut look.code),
+    ];
+    for (modifiers, letter, part) in keys {
+        if ui.input_mut(|i| i.consume_key(modifiers, letter)) {
+            let is_on = !*part(&mut inputs.look(key));
+            inputs.change_look(key, |look| *part(look) = is_on);
+        }
+    }
+    ui.input_mut(|i| {
+        for event in &mut i.events {
+            if let egui::Event::Paste(text) = event {
+                *text = rich::with_emoji(&text.replace("\r\n", "\n"));
+            }
+        }
+    });
+}
+
 fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut Inputs) -> EditResult {
     let style = &node.style.text;
     let id = edit_id(node.id);
-    if let Some((_, place)) = inputs.caret.take_if(|(key, _)| *key == spec.key) {
+    if let Some((_, selection)) = inputs.caret.take_if(|(key, _)| *key == spec.key) {
         let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(place))));
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))));
         state.store(ui.ctx(), id);
         ui.ctx().memory_mut(|memory| memory.request_focus(id));
     }
+    if spec.rich && ui.ctx().memory(|memory| memory.has_focus(id)) {
+        look_keys(ui, &spec.key, inputs);
+    }
+    let old_text = if spec.rich { inputs.get(&spec.key).to_owned() } else { String::new() };
+    let looks = if spec.rich { inputs.rich(&spec.key) } else { Vec::new() };
     let text = inputs.texts.entry(spec.key.clone()).or_default();
     let shown = text.clone();
     let mut shown = shown.as_str();
@@ -838,6 +947,13 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
         } else {
             buffer.as_str()
         };
+        if spec.rich {
+            // While the field handles a key, its text can be one step ahead of the looks.
+            let mut chars = looks.iter().map(|(_, look)| *look);
+            let last = looks.last().map(|(_, look)| *look).unwrap_or_default();
+            let chars: Vec<rich::Char> = text.chars().map(|c| (c, chars.next().unwrap_or(last))).collect();
+            return text::shape_rich(ui.ctx(), &chars, style, width);
+        }
         text::shape_for_edit(ui.ctx(), text, style, width)
     };
 
@@ -880,7 +996,10 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
             let top = if spec.multiline { content.top() } else { content.center().y - hint.size.y / 2.0 };
             hint.paint(ui.painter(), Rect::from_min_size(pos2(content.left(), top), hint.size), &style, node.opacity);
         }
-        let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+        // The key event itself says whether Shift was held: it may be released in the same frame.
+        // The Enter that ends a composition belongs to the input method.
+        let is_enter = |event: &egui::Event| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if !modifiers.shift);
+        let enter = !is_composing && ui.input(|i| i.events.iter().any(is_enter));
         result.has_focus = response.has_focus();
         result.changed = response.changed();
         result.entered = enter && if spec.multiline { response.has_focus() } else { response.lost_focus() };
@@ -889,7 +1008,25 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
         && let Some(range) = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range())
     {
         let range = range.as_sorted_char_range();
-        inputs.selections.insert(spec.key.clone(), range.start.0..range.end.0);
+        let range = range.start.0..range.end.0;
+        if spec.rich {
+            let text = inputs.texts.get(&spec.key).map_or("", String::as_str);
+            let looks = inputs.looks.entry(spec.key.clone()).or_default();
+            if text != old_text {
+                looks.follow(&old_text, text, range.end);
+                ui.ctx().request_repaint();
+            } else if !looks.is_fixed && inputs.selections.get(&spec.key).is_some_and(|old| *old != range) {
+                looks.typing = looks.chars.get(range.end.saturating_sub(1)).copied().unwrap_or(looks.typing);
+            }
+            ui.ctx().output_mut(|output| {
+                for command in &mut output.commands {
+                    if let egui::OutputCommand::CopyText(text) = command {
+                        *text = rich::plain(text);
+                    }
+                }
+            });
+        }
+        inputs.selections.insert(spec.key.clone(), range);
     }
     result
 }
@@ -1215,3 +1352,48 @@ fn paint_image(painter: &Painter, rect: Rect, style: &Computed, texture: assets:
     painter.add(mesh);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: Look = Look { bold: true, ..PLAIN };
+    const PLAIN: Look = Look { size: None, color: None, font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
+
+    fn shown(inputs: &Inputs) -> String {
+        inputs.rich("a").into_iter().map(|(c, look)| if look.bold { c.to_ascii_uppercase() } else { c }).collect()
+    }
+
+    #[test]
+    fn looks_follow_what_is_typed() {
+        let mut looks = Looks { chars: vec![PLAIN; 3], typing: RED, is_fixed: false };
+        looks.follow("aaa", "aaaa", 2);
+        assert_eq!(looks.chars, [PLAIN, RED, PLAIN, PLAIN]);
+        looks.follow("aaaa", "ab", 2);
+        assert_eq!(looks.chars, [PLAIN, RED]);
+        looks.follow("ab", "", 0);
+        assert!(looks.chars.is_empty());
+    }
+
+    #[test]
+    fn a_change_of_looks_covers_the_selection_and_what_comes_next() {
+        let mut inputs = Inputs::default();
+        inputs.set_rich("a", &"abcd".chars().map(|c| (c, PLAIN)).collect::<Vec<_>>(), None);
+        inputs.selections.insert("a".into(), 1..3);
+        inputs.change_look("a", |look| look.bold = true);
+        assert_eq!(shown(&inputs), "aBCd");
+        assert!(inputs.look("a").bold);
+        inputs.insert("a", "x");
+        assert_eq!(shown(&inputs), "aXd");
+        inputs.set("a", "");
+        assert_eq!(shown(&inputs), "");
+    }
+
+    #[test]
+    fn a_side_holds_for_the_paragraph() {
+        let mut inputs = Inputs::default();
+        inputs.set_rich("a", &"ab\nc\n\nd".chars().map(|c| (c, PLAIN)).collect::<Vec<_>>(), None);
+        inputs.selections.insert("a".into(), 3..3);
+        inputs.set_side("a", Side::Right);
+        assert_eq!(rich::to_html(&inputs.rich("a")), "<p style=\"text-align: right\">ab<br>c</p><p>d</p>");
+    }
+}

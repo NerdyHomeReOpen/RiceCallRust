@@ -154,7 +154,9 @@ mod tests {
         let mut app = App::new(&Context::default());
         app.press_speaking_key(true);
         assert!(!app.is_speaking_key_pressed);
+        app.store.queue.clear();
         app.store.toggle_mic();
+        app.settings.set("isVoiceActivated", 0);
         app.press_speaking_key(true);
         assert!(app.is_speaking_key_pressed);
         app.settings.set("isVoiceActivated", 1);

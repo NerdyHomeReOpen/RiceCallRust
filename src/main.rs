@@ -12,6 +12,7 @@ mod i18n;
 mod popups;
 mod shots;
 mod storage;
+mod text;
 mod theme;
 mod tray;
 mod views;

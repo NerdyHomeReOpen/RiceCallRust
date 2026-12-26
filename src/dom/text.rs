@@ -3,7 +3,7 @@
 use std::{borrow::Cow, cell::Cell, sync::Arc};
 
 use eframe::egui::{
-    self, Color32, Context, FontFamily, FontId, Galley, Painter, Rect, Stroke, Vec2,
+    self, Color32, Context, FontId, Galley, Painter, Rect, Stroke, Vec2,
     epaint::text::{LayoutJob, TextFormat, TextWrapping},
     pos2, vec2,
 };
@@ -15,6 +15,7 @@ use super::{
 use crate::{
     assets,
     fonts::{self, Metrics},
+    text::rich::{Look, Side},
 };
 
 fn is_wide(c: char) -> bool {
@@ -27,6 +28,10 @@ thread_local! {
     /// Size of texts that no class gives another size.
     static BASE_SIZE: Cell<f32> = const { Cell::new(13.0) };
     static METRICS: Cell<Metrics> = const { Cell::new(fonts::ARIAL) };
+}
+
+pub fn scale() -> f32 {
+    SCALE.get()
 }
 
 pub fn set_base_size(size: f32) {
@@ -88,14 +93,7 @@ fn baseline(text: &str, style: &TextStyle) -> f32 {
 }
 
 pub fn font_id(style: &TextStyle) -> FontId {
-    let family = if style.mono {
-        FontFamily::Monospace
-    } else if style.bold {
-        fonts::bold()
-    } else {
-        FontFamily::Proportional
-    };
-    FontId::new(style.size, family)
+    FontId::new(style.size, fonts::family(style.mono, style.font, style.bold))
 }
 
 pub struct Shaped {
@@ -160,6 +158,55 @@ pub fn shape_for_edit(ctx: &Context, text: &str, style: &TextStyle, width: f32) 
     job.wrap = TextWrapping { max_width: width, ..Default::default() };
     job.break_on_newline = width.is_finite();
     ctx.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+/// The text of an editor, each character with its look.
+pub fn shape_rich(ctx: &Context, chars: &[(char, Look)], base: &TextStyle, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob { wrap: TextWrapping { max_width: width, break_anywhere: base.break_all, ..Default::default() }, ..Default::default() };
+    for run in chars.chunk_by(|a, b| Look { side: None, ..a.1 } == Look { side: None, ..b.1 }) {
+        let look = run[0].1;
+        let style = TextStyle {
+            size: if look.code { 11.0 } else { look.size.unwrap_or(base.size) },
+            color: look.color.unwrap_or(base.color),
+            bold: base.bold || look.bold || look.code,
+            italic: base.italic || look.italic,
+            mono: base.mono || look.code,
+            font: look.font.or(base.font),
+            ..base.clone()
+        };
+        let text: String = run.iter().map(|(c, _)| *c).collect();
+        let line = |is_on: bool| if is_on { Stroke::new(1.0, style.color) } else { Stroke::NONE };
+        let format = TextFormat {
+            font_id: font_id(&style),
+            color: style.color,
+            line_height: Some(line_height(&text, &style)),
+            italics: style.italic,
+            underline: line(look.underline),
+            strikethrough: line(look.strike),
+            background: if look.code { crate::theme::color("background-secondary") } else { Color32::TRANSPARENT },
+            ..Default::default()
+        };
+        job.append(&text, 0.0, format);
+    }
+    if chars.is_empty() {
+        job.append("", 0.0, TextFormat { font_id: font_id(base), line_height: Some(line_height("a", base)), ..Default::default() });
+    }
+    let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+    if chars.iter().all(|(_, look)| matches!(look.side, None | Some(Side::Left))) {
+        return galley;
+    }
+    let mut galley = Arc::unwrap_or_clone(galley);
+    let mut place = 0;
+    for row in &mut galley.rows {
+        let share = match chars.get(place).and_then(|(_, look)| look.side) {
+            Some(Side::Center) => 0.5,
+            Some(Side::Right) => 1.0,
+            _ => 0.0,
+        };
+        row.pos.x += ((width - row.row.size.x) * share).max(0.0);
+        place += row.char_count_including_newline().0;
+    }
+    Arc::new(galley)
 }
 
 impl Shaped {
@@ -338,9 +385,12 @@ impl Flow {
                     }
                     shape(ctx, text, &style, &Limits::NONE).paint(painter, area, &style, opacity);
                 }
-                (None, Run::Image { name, .. }) => {
+                (None, Run::Image { name, column, size, .. }) => {
                     if let Some(texture) = assets::texture(ctx, name, false) {
-                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        let uv = match column {
+                            Some(x) => Rect::from_min_size(pos2(x / texture.size.x, 0.0), *size / texture.size),
+                            None => Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        };
                         painter.image(texture.id, area, uv, Color32::WHITE.gamma_multiply(opacity));
                     }
                 }

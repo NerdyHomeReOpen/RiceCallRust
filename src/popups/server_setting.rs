@@ -11,6 +11,7 @@ use crate::{
     data::{Id, Member, Server, ServerKind, permission, time},
     dom::{El, div, image, input, select, textarea},
     i18n::t,
+    text::rich,
     views::{
         menu::{Item, Items, item, separator},
         server::{Rights, member_management},
@@ -33,7 +34,6 @@ pub fn prepare(app: &mut App, window: &mut Window, id: Id) {
         ("display-id", server.display_id.clone()),
         ("slogan", server.slogan.clone()),
         ("description", server.description.clone()),
-        ("announcement", server.announcement.clone()),
         ("level", server.level.to_string()),
         ("founded-at", time::local(server.founded_at)),
         ("wealth", server.wealth.to_string()),
@@ -42,6 +42,7 @@ pub fn prepare(app: &mut App, window: &mut Window, id: Id) {
     for (name, text) in texts {
         app.inputs.set(window.key(name), text);
     }
+    app.inputs.set_rich(window.key("announcement"), &rich::from_html(&server.announcement), None);
     window.draft = Draft::Server(Box::new(server));
 }
 
@@ -53,9 +54,11 @@ fn change(app: &mut App, change: impl FnOnce(&mut Server)) {
 
 fn save(app: &mut App) {
     let window = app.win();
-    let keys = ["name", "slogan", "description", "announcement"].map(|name| window.key(name));
+    let keys = ["name", "slogan", "description"].map(|name| window.key(name));
+    let announcement = window.key("announcement");
     let Draft::Server(server) = std::mem::take(&mut window.draft) else { return };
-    let [name, slogan, description, announcement] = keys.map(|key| app.inputs.get(&key).to_owned());
+    let [name, slogan, description] = keys.map(|key| app.inputs.get(&key).to_owned());
+    let announcement = rich::to_html(&app.inputs.rich(&announcement));
     app.close();
     app.store.edit_server(Server { name, slogan, description, announcement, ..*server });
 }

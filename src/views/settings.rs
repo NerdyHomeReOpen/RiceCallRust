@@ -40,7 +40,7 @@ impl Default for Settings {
         ];
         Self {
             numbers: on.into_iter().map(|name| (name, 1)).chain(numbers).map(|(name, value)| (name.to_owned(), value)).collect(),
-            texts: [("defaultSpeakingKey".to_owned(), "v".to_owned()), ("recordSavePath".to_owned(), documents())].into(),
+            texts: [("recordSavePath".to_owned(), documents())].into(),
         }
     }
 }

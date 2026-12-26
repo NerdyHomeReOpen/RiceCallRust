@@ -1,7 +1,8 @@
 //! Friends page: own signature, friend groups, what friends did lately.
 
 use super::{
-    emoji, framed_avatar,
+    emoji::{self, Tools},
+    framed_avatar,
     menu::{Items, Menu, item, named, separator, submenu},
     widgets::{badge_list, level_icon, vip_icon},
 };
@@ -63,9 +64,7 @@ fn header(app: &App) -> El {
                         event.ctx.memory_mut(|memory| memory.stop_text_input());
                     }),
                 )
-                .child(emoji::button(false, || {
-                    emoji::Picker::new(false, |app, code| app.inputs.insert("signature", code))
-                })),
+                .child(emoji::button(false, Tools::None, "signature")),
         )
 }
 

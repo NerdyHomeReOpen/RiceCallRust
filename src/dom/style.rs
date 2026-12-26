@@ -37,6 +37,8 @@ pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
     pub mono: bool,
+    /// Place in [`crate::text::rich::FONTS`].
+    pub font: Option<u8>,
     pub underline: bool,
     pub strike: bool,
     pub line_height: LineHeight,
@@ -55,6 +57,7 @@ impl Default for TextStyle {
             bold: false,
             italic: false,
             mono: false,
+            font: None,
             underline: false,
             strike: false,
             line_height: LineHeight::Normal,
@@ -607,6 +610,10 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
         }
         let color = color(value)?;
         return boxed(0, move |c| c.text.color = color);
+    }
+    if let Some(value) = name.strip_prefix("font-choice-") {
+        let font: u8 = value.parse().ok()?;
+        return boxed(0, move |c| c.text.font = Some(font));
     }
     if let Some(value) = bracket(name, "leading-") {
         let height = match len(value) {

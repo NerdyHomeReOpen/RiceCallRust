@@ -7,7 +7,7 @@ use crate::{
     dom::{El, div, image, input, select, textarea},
     i18n::{t, tf},
     views::{
-        markdown,
+        MESSAGE_LOOK, markdown,
         widgets::{checkbox, radio, vip_icon},
     },
 };
@@ -19,6 +19,7 @@ pub const AREA: &str = "relative w-full h-[52px] shrink-0 p-[2px] bg-background 
 pub fn prepare(popup: &Popup, app: &mut App, window: &mut Window) {
     let store = &app.store;
     let text = match popup {
+        Popup::DirectMessage(_) => return app.inputs.set_rich(window.key("message"), &[], Some(MESSAGE_LOOK)),
         Popup::EditChannelName(id) => store.channel_by_id(*id).map(|channel| channel.name.clone()).unwrap_or_default(),
         Popup::EditFriendGroupName(id) => store.friend_groups.iter().find(|group| group.id == *id).map(|group| group.name.clone()).unwrap_or_default(),
         Popup::EditFriendNote(id) => store.friend(*id).map(|friend| friend.note.clone()).unwrap_or_default(),

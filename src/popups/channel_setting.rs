@@ -11,6 +11,7 @@ use crate::{
     data::{Channel, Id, Member, Visibility, VoiceMode, permission},
     dom::{El, div, input, select},
     i18n::t,
+    text::rich,
     views,
 };
 
@@ -21,7 +22,6 @@ pub fn prepare(app: &mut App, window: &mut Window, id: Id) {
     let Some(channel) = app.store.channel_by_id(id).cloned() else { return };
     let texts = [
         ("name", views::channel_name(&channel)),
-        ("announcement", channel.announcement.clone()),
         ("password", channel.password.clone()),
         ("user-limit", channel.user_limit.to_string()),
         ("queue-seconds", channel.queue_seconds.to_string()),
@@ -32,6 +32,7 @@ pub fn prepare(app: &mut App, window: &mut Window, id: Id) {
     for (name, text) in texts {
         app.inputs.set(window.key(name), text);
     }
+    app.inputs.set_rich(window.key("announcement"), &rich::from_html(&channel.announcement), None);
     window.draft = Draft::Channel(Box::new(channel));
 }
 
@@ -43,9 +44,11 @@ fn change(app: &mut App, change: impl FnOnce(&mut Channel)) {
 
 fn save(app: &mut App) {
     let window = app.win();
-    let keys = ["name", "announcement", "password"].map(|name| window.key(name));
+    let keys = ["name", "password"].map(|name| window.key(name));
+    let announcement = window.key("announcement");
     let Draft::Channel(channel) = std::mem::take(&mut window.draft) else { return };
-    let [name, announcement, password] = keys.map(|key| app.inputs.get(&key).to_owned());
+    let [name, password] = keys.map(|key| app.inputs.get(&key).to_owned());
+    let announcement = rich::to_html(&app.inputs.rich(&announcement));
     // The lobby keeps its name, which every App translates.
     let name = if channel.is_lobby { channel.name.clone() } else { name };
     app.close();

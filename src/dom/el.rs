@@ -23,7 +23,8 @@ pub type Paint = Box<dyn FnOnce(&Painter, Rect)>;
 /// A piece of flowing text; pictures and links flow with the words.
 pub enum Run {
     Text { text: String, classes: Cow<'static, str>, click: Option<Act> },
-    Image { name: String, size: Vec2, click: Option<Act> },
+    /// `column` is the left edge of the part that is shown, in pixels of the picture; without it all of it is shown.
+    Image { name: String, size: Vec2, column: Option<f32>, click: Option<Act> },
     Break,
 }
 
@@ -37,7 +38,12 @@ impl Run {
     }
 
     pub fn image(name: impl Into<String>, size: Vec2) -> Self {
-        Self::Image { name: name.into(), size, click: None }
+        Self::Image { name: name.into(), size, column: None, click: None }
+    }
+
+    /// One cell of a picture with several in a row.
+    pub fn cell(name: impl Into<String>, column: f32, size: Vec2) -> Self {
+        Self::Image { name: name.into(), size, column: Some(column), click: None }
     }
 }
 
@@ -50,6 +56,8 @@ pub struct InputSpec {
     pub multiline: bool,
     pub read_only: bool,
     pub max_len: Option<usize>,
+    /// The characters have looks, see [`super::Inputs::rich`].
+    pub rich: bool,
 }
 
 pub(super) enum Kind {
@@ -344,6 +352,13 @@ impl El {
     pub fn read_only(mut self) -> Self {
         if let Kind::Input(spec) = &mut self.kind {
             spec.read_only = true;
+        }
+        self
+    }
+
+    pub fn styled(mut self) -> Self {
+        if let Kind::Input(spec) = &mut self.kind {
+            spec.rich = true;
         }
         self
     }

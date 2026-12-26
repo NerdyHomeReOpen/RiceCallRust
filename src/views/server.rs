@@ -3,7 +3,8 @@
 use eframe::egui::{Color32, CornerRadius, Mesh, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use super::{
-    emoji, friends, home, markdown,
+    emoji::{self, Tools},
+    friends, home, markdown,
     menu::{self, CardKind, Items, Menu, item, separator, show_card, submenu},
     messages, open_url,
     widgets::{badge_list, level_icon, permission_icon, radio, vip_icon},
@@ -14,6 +15,7 @@ use crate::{
     dom::{El, Event, div, image, textarea},
     i18n::{t, tf},
     popups::Popup,
+    text::rich,
     theme,
 };
 
@@ -597,8 +599,9 @@ fn widget_bar(window: &Window, has_announcement: bool) -> El {
 }
 
 fn message_box(app: &App) -> El {
-    let length = app.inputs.get("message").chars().count();
+    let length = rich::length(app.inputs.get("message"));
     let max = 3000;
+    let is_too_long = length > max;
     div("relative flex shrink-0 h-[70px] px-[10px] pb-[10px]")
         .when(app.store.action_message.is_some(), |el| {
             el.child(
@@ -612,14 +615,14 @@ fn message_box(app: &App) -> El {
         })
         .child(
             div("flex flex-1 flex-row gap-[5px] justify-start max-w-full p-[5px] bg-background border rounded-[5px] shadow-input-inset")
-                .class(if length > max { "border-text-warning" } else { "border-border" })
-                .child(emoji::button(true, || {
-                    emoji::Picker::new(true, |app, code| app.inputs.insert("message", code))
-                }))
-                .child(textarea("message", "flex-1 h-full text-[13px]").enter(|app, _| {
-                    let text = app.inputs.get("message").to_owned();
-                    app.store.send_channel_message(&text);
-                    app.inputs.set("message", "");
+                .class(if is_too_long { "border-text-warning" } else { "border-border" })
+                .child(emoji::button(true, Tools::Font, "message"))
+                .child(textarea("message", "flex-1 h-full text-[13px] leading-[1.5] break-all").styled().enter(move |app, _| {
+                    let chars = app.inputs.rich("message");
+                    if !is_too_long && !chars.is_empty() {
+                        app.store.send_channel_message(&rich::to_html(&chars));
+                        app.inputs.set("message", "");
+                    }
                 })),
         )
         .when(length + 100 >= max, |el| el.child(div("absolute right-[15px] bottom-[15px] text-[12px] text-text-color-senary").text(format!("{length}/{max}"))))

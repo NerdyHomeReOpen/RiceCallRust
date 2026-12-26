@@ -69,7 +69,7 @@ pub fn pixels(name: &str) -> Option<RgbaImage> {
         OWN.with_borrow_mut(|own| own.insert(name.to_owned(), pixels.clone()));
         return Some(pixels);
     }
-    Some(image::load_from_memory_with_format(bytes(name)?, image::ImageFormat::Png).ok()?.into_rgba8())
+    Some(image::load_from_memory(bytes(name)?).ok()?.into_rgba8())
 }
 
 /// Keeps a picture the user chose. The name works everywhere the name of an embedded picture does.

@@ -232,7 +232,7 @@ pub fn store() -> Store {
         message(member(1), "我可以！等我五分鐘", start + 160),
         message(member(4), "好耶 :24: :32:", start + 171),
         notice(MessageKind::Event, "晴空小鹿 將 路過的訪客 禁止發言", start + 240),
-        message(member(2), "歌單在這裡：https://example.com/songs", start + 300),
+        message(member(2), "歌單在這裡：<a href=\"https://example.com/songs\">https://example.com/songs</a> <span style=\"font-size: 16px; color: #e0457b\">今晚<strong>必唱</strong></span>", start + 300),
         message(member(3), "這首歌的歌詞很長，我貼一段給大家看看：夜色慢慢暗下來，路燈一盞一盞亮起，我們沿著河邊走，聊著今天發生的事情。", start + 380),
         message(member(1), "好聽 :47:", start + 420),
     ];

@@ -71,7 +71,7 @@ pub fn load_picture(name: &str) -> Option<image::RgbaImage> {
     assets::decode(&fs::read(picture_path(name)?).ok()?)
 }
 
-fn color_text(color: eframe::egui::Color32) -> String {
+pub fn color_text(color: eframe::egui::Color32) -> String {
     let [r, g, b, _] = color.to_array();
     format!("#{r:02x}{g:02x}{b:02x}")
 }

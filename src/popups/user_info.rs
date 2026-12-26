@@ -7,7 +7,8 @@ use crate::{
     dom::{El, Event, div, image, input, select, textarea},
     i18n::{self, t},
     views::{
-        self, emoji,
+        self,
+        emoji::{self, Tools},
         widgets::{level_icon, permission_icon, vip_icon},
     },
 };
@@ -256,12 +257,7 @@ fn form(window: &Window) -> El {
             "signature",
             div("relative flex items-center w-full")
                 .child(input(window.key("signature"), FIELD).class("pr-[28px]").max_len(100))
-                .child(div("absolute right-[5px]").child(emoji::button(false, || {
-                    emoji::Picker::new(false, |app, code| {
-                        let key = app.win().key("signature");
-                        app.inputs.insert(&key, code);
-                    })
-                }))),
+                .child(div("absolute right-[5px]").child(emoji::button(false, Tools::None, window.key("signature")))),
         ))
         .child(field("about-me", textarea(window.key("about"), super::forms::AREA).class("h-[80px]").max_len(200)))
 }

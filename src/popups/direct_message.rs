@@ -6,8 +6,10 @@ use crate::{
     data::{Id, Status},
     dom::{El, div, image, textarea},
     i18n::t,
+    text::rich,
     views::{
-        self, emoji, messages,
+        self,
+        emoji::{self, Tools}, messages,
         widgets::{badge_grid, level_icon},
     },
 };
@@ -88,10 +90,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
         .child(
             div("flex items-center ml-[5px]")
                 .child(button("bg-[url('/FaceButton.svg')]").click(|app, event| {
-                    let picker = emoji::Picker::new(true, |app, code| {
-                        let key = app.win().key("message");
-                        app.inputs.insert(&key, code);
-                    });
+                    let picker = emoji::Picker::new(Tools::Font, app.win().key("message"));
                     app.win().menu = Some(views::menu::Menu::emoji(event, true, picker));
                 }))
                 .child(button("bg-[url('/ScreenShot.svg')]").title(t("soon")))
@@ -111,7 +110,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
         );
 
     let key = window.key("message");
-    let is_too_long = app.inputs.get(&key).chars().count() > MAX_LENGTH;
+    let is_too_long = rich::length(app.inputs.get(&key)) > MAX_LENGTH;
     let conversation = app.store.direct_messages.iter().filter(|(with, _)| *with == id).map(|(_, message)| message);
     div("popup-wrapper").child(head).child(
         div("popup-body").child(people).child(
@@ -125,11 +124,11 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
                 )
                 .child(
                     div("flex flex-col shrink-0 w-full h-[150px] overflow-hidden").child(toolbar).child(
-                        textarea(key, "flex-1 w-full p-[8px]").class_if(is_too_long, "border border-text-warning").enter(move |app, _| {
+                        textarea(key, "flex-1 w-full p-[8px] leading-[1.5] break-all").styled().class_if(is_too_long, "border border-text-warning").enter(move |app, _| {
                             let key = app.win().key("message");
-                            let text = app.inputs.get(&key).to_owned();
-                            if text.chars().count() <= MAX_LENGTH {
-                                app.store.send_direct_message(id, &text);
+                            let chars = app.inputs.rich(&key);
+                            if !is_too_long && !chars.is_empty() {
+                                app.store.send_direct_message(id, &rich::to_html(&chars));
                                 app.inputs.set(key, "");
                             }
                         }),
