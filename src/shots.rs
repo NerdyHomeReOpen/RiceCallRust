@@ -39,6 +39,7 @@ fn prepare(app: &mut App, ctx: &Context, name: &str) -> bool {
     }
     let popup = match name {
         "dialog" => Popup::dialog(DialogKind::Success, "message:send-friend-application-success"),
+        "self" => Popup::UserInfo(app.store.user.id),
         "warning" => Popup::dialog(DialogKind::Warning, "message:send-friend-application-success"),
         _ => {
             let Some(popup) = Popup::by_name(name, app) else {
@@ -51,7 +52,7 @@ fn prepare(app: &mut App, ctx: &Context, name: &str) -> bool {
     true
 }
 
-const ALL: &[&str] = &["login", "logging-in", "register", "change-environment", "home", "personal", "friends", "server", "dialog", "warning"];
+const ALL: &[&str] = &["login", "logging-in", "register", "change-environment", "home", "personal", "friends", "server", "dialog", "warning", "self"];
 
 struct Shooter {
     app: App,

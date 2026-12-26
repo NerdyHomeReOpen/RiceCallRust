@@ -614,10 +614,7 @@ fn message_box(app: &App) -> El {
             div("flex flex-1 flex-row gap-[5px] justify-start max-w-full p-[5px] bg-background border rounded-[5px] shadow-input-inset")
                 .class(if length > max { "border-text-warning" } else { "border-border" })
                 .child(emoji::button(true, || {
-                    emoji::Picker::new(true, |app, code| {
-                        let text = format!("{}{code}", app.inputs.get("message"));
-                        app.inputs.set("message", text);
-                    })
+                    emoji::Picker::new(true, |app, code| app.inputs.insert("message", code))
                 }))
                 .child(textarea("message", "flex-1 h-full text-[13px]").enter(|app, _| {
                     let text = app.inputs.get("message").to_owned();
@@ -741,7 +738,7 @@ fn mic_button(app: &App) -> El {
     let hint = match place {
         None => String::new(),
         Some(0) if app.settings.is("isVoiceActivated") => t("speaking"),
-        Some(0) => tf("press-key-to-speak", &[SPEAKING_KEY]),
+        Some(0) => tf("press-key-to-speak", &[app.settings.text("defaultSpeakingKey")]),
         Some(place) => tf("in-queue-position", &[&place.to_string()]),
     };
     div("flex items-center justify-between w-[154px] h-[50px] px-[10px] cursor-pointer bg-no-repeat bg-[position:0_2px] hover:bg-[position:-154px_2px] active:bg-[position:-308px_2px]")
@@ -769,8 +766,6 @@ fn mic_button(app: &App) -> El {
             app.win().menu = Some(Menu::mic(event, items));
         })
 }
-
-pub const SPEAKING_KEY: &str = "V";
 
 /// A speaker or microphone picture whose volume column opens while the pointer is over it.
 fn volume(app: &App, window: &Window, setting: &'static str, muted: &'static str, open: &'static str, picture: &'static str, muted_x: i32) -> El {
@@ -812,7 +807,7 @@ fn mic_mode_menu(app: &App) -> El {
             div("flex gap-[5px] items-center h-[26px]")
                 .child(choice(!is_auto, 0))
                 .child(div("whitespace-nowrap").text(t("default-speaking-mode-key-label")))
-                .when(!is_auto, |el| el.child(input("speaking-key", "flex-1 h-[26px] p-[2px] bg-background border border-border").read_only())),
+                .when(!is_auto, |el| el.child(div("flex flex-1 items-center h-[26px] p-[2px] bg-background border border-border").text(app.settings.text("defaultSpeakingKey")))),
         )
         .child(
             div("flex gap-[5px] items-center h-[26px]")

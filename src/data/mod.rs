@@ -100,6 +100,8 @@ pub struct User {
     pub birthday: (i32, u32, u32),
     pub status: Status,
     pub gender: Gender,
+    /// Works for RiceCall.
+    pub is_verified: bool,
     pub badges: Vec<Badge>,
 }
 
@@ -224,6 +226,8 @@ pub struct Channel {
     pub is_reception: bool,
     pub visibility: Visibility,
     pub voice_mode: VoiceMode,
+    /// Four characters that let people in when the channel is private.
+    pub password: String,
     pub user_limit: u32,
     pub bitrate: u32,
     pub queue_seconds: u32,
@@ -250,10 +254,26 @@ pub struct Member {
     pub is_text_muted: bool,
     pub is_voice_muted: bool,
     pub is_speaking: bool,
-    pub is_blocked: bool,
+    /// Until when the member may not come back into the voice group; -1 is for good.
+    pub blocked_until: Option<i64>,
+    /// The same for one channel.
+    pub channel_block: Option<(Id, i64)>,
+}
+
+/// Whether a block that ends at `until` still counts.
+fn is_ahead(until: i64) -> bool {
+    until == -1 || until > time::now()
 }
 
 impl Member {
+    pub fn is_blocked(&self) -> bool {
+        self.blocked_until.is_some_and(is_ahead)
+    }
+
+    pub fn is_blocked_in(&self, channel: Id) -> bool {
+        self.channel_block.is_some_and(|(id, until)| id == channel && is_ahead(until))
+    }
+
     pub fn display_name(&self) -> &str {
         self.nickname.as_deref().unwrap_or(&self.user.name)
     }
@@ -313,6 +333,13 @@ pub struct ChannelEvent {
     pub at: i64,
 }
 
+/// The voice groups on a profile; `None` when the user does not show the list.
+pub struct SharedServers {
+    pub recent: Option<Vec<Server>>,
+    pub joined: Option<Vec<Server>>,
+    pub favorite: Option<Vec<Server>>,
+}
+
 pub struct Store {
     pub user: User,
     pub accounts: Vec<String>,
@@ -337,6 +364,8 @@ pub struct Store {
     /// Users waiting for or holding the microphone, in order; the first one speaks.
     pub queue: Vec<Id>,
     pub latency: u32,
+    pub input_devices: Vec<String>,
+    pub output_devices: Vec<String>,
 }
 
 impl Store {
@@ -389,6 +418,85 @@ impl Store {
             .chain(self.friend_applications.iter().map(|application| &application.sender))
             .chain(self.member_applications.iter().map(|application| &application.sender))
             .find(|user| user.id == id)
+    }
+
+    pub fn is_friend(&self, id: Id) -> bool {
+        self.friend(id).is_some_and(|friend| friend.relation == Relation::Friend)
+    }
+
+    /// The signed-in user sees all of their own voice groups; other people choose what they show.
+    pub fn shared_servers(&self, id: Id) -> SharedServers {
+        let list = |filter: &dyn Fn(&Server) -> bool| -> Vec<Server> {
+            let mut servers: Vec<Server> = self.servers.iter().filter(|server| filter(server)).cloned().collect();
+            servers.sort_by_key(|server| std::cmp::Reverse(server.permission));
+            servers
+        };
+        if id == self.user.id {
+            let mut recent = list(&|server| server.is_recent);
+            recent.truncate(4);
+            return SharedServers {
+                recent: Some(recent),
+                joined: Some(list(&|server| (permission::MEMBER..permission::SERVER_ADMIN).contains(&server.permission))),
+                favorite: Some(list(&|server| server.is_favorite && server.permission < permission::SERVER_ADMIN)),
+            };
+        }
+        let some = |step: Id| list(&|server| (server.id + id) % step == 0);
+        SharedServers {
+            recent: Some(some(4).into_iter().take(4).collect()),
+            joined: (id % 5 != 0).then(|| some(3)),
+            favorite: (id % 2 != 0).then(Vec::new),
+        }
+    }
+
+    /// Changes the signed-in user wherever they are shown.
+    pub fn edit_user(&mut self, user: User) {
+        if let Some(member) = self.member_mut(user.id) {
+            member.user = user.clone();
+        }
+        self.user = user;
+    }
+
+    pub fn edit_server(&mut self, server: Server) {
+        if let Some(old) = self.servers.iter_mut().find(|old| old.id == server.id) {
+            *old = server;
+        }
+    }
+
+    pub fn edit_channel(&mut self, channel: Channel) {
+        if let Some(old) = self.channels.iter_mut().find(|old| old.id == channel.id) {
+            *old = channel;
+        }
+    }
+
+    /// Accepts or refuses someone who asked to become a member.
+    pub fn answer_member(&mut self, id: Id, is_accepted: bool) {
+        let Some(index) = self.member_applications.iter().position(|application| application.sender.id == id) else { return };
+        let user = self.member_applications.remove(index).sender;
+        if !is_accepted {
+            return;
+        }
+        match self.member_mut(id) {
+            Some(member) => member.permission = permission::MEMBER,
+            None => self.members.push(Member {
+                user,
+                nickname: None,
+                permission: permission::MEMBER,
+                contribution: 0,
+                joined_at: time::now(),
+                channel: None,
+                is_text_muted: false,
+                is_voice_muted: false,
+                is_speaking: false,
+                blocked_until: None,
+                channel_block: None,
+            }),
+        }
+    }
+
+    /// Shakes the window of a friend, which leaves a line in the conversation.
+    pub fn shake(&mut self, id: Id) {
+        let content = crate::i18n::t("message:send-shake-window");
+        self.direct_messages.push((id, Message { kind: MessageKind::Event, sender: None, content, at: time::now() }));
     }
 
     fn sender(&self) -> Sender {
@@ -462,12 +570,23 @@ impl Store {
         self.friend_groups.push(FriendGroup { id, name });
     }
 
-    /// Takes a member out of the voice group; `is_blocked` keeps them out for good.
-    pub fn remove_member(&mut self, id: Id, is_blocked: bool) {
+    /// Takes a member out of the voice group and keeps them out until then; -1 is for good.
+    pub fn remove_member(&mut self, id: Id, until: i64) {
         self.queue.retain(|user| *user != id);
         if let Some(member) = self.member_mut(id) {
             member.channel = None;
-            member.is_blocked = is_blocked;
+            member.blocked_until = Some(until);
+        }
+    }
+
+    /// Sends a member from their channel to the lobby and keeps them out of the channel until then.
+    pub fn remove_from_channel(&mut self, id: Id, until: i64) {
+        let from = self.member(id).and_then(|member| member.channel);
+        if let Some(lobby) = self.channels.iter().find(|channel| channel.is_lobby).map(|channel| channel.id) {
+            self.move_member(id, lobby);
+        }
+        if let Some(member) = self.member_mut(id) {
+            member.channel_block = from.map(|from| (from, until));
         }
     }
 

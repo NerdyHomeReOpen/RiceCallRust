@@ -64,10 +64,7 @@ fn header(app: &App) -> El {
                     }),
                 )
                 .child(emoji::button(false, || {
-                    emoji::Picker::new(false, |app, code| {
-                        let text = format!("{}{code}", app.inputs.get("signature"));
-                        app.inputs.set("signature", text);
-                    })
+                    emoji::Picker::new(false, |app, code| app.inputs.insert("signature", code))
                 })),
         )
 }

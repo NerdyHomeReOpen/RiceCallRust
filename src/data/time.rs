@@ -31,6 +31,21 @@ pub fn date(at: i64) -> String {
     format!("{year}-{month:02}-{day:02}")
 }
 
+/// Year, month and day of today.
+pub fn today() -> (i32, u32, u32) {
+    let (year, month, day) = civil((now() + OFFSET).div_euclid(DAY));
+    (year as i32, month as u32, day as u32)
+}
+
+pub fn days_in(year: i32, month: u32) -> u32 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// `09:05:00`
 pub fn clock(at: i64) -> String {
     duration((at + OFFSET).rem_euclid(DAY))
@@ -38,6 +53,20 @@ pub fn clock(at: i64) -> String {
 
 pub fn date_and_clock(at: i64) -> String {
     format!("{} {}", date(at), clock(at))
+}
+
+/// `2026/12/27`, as `toLocaleDateString()` gives it in Taiwan.
+pub fn local_date(at: i64) -> String {
+    let (year, month, day) = civil((at + OFFSET).div_euclid(DAY));
+    format!("{year}/{month}/{day}")
+}
+
+/// `2026/12/27 下午3:05:00`, as `toLocaleString()` gives it in Taiwan.
+pub fn local(at: i64) -> String {
+    let seconds = (at + OFFSET).rem_euclid(DAY);
+    let hour = seconds / 3600;
+    let half = if hour < 12 { "上午" } else { "下午" };
+    format!("{} {half}{}:{:02}:{:02}", local_date(at), (hour + 11) % 12 + 1, seconds / 60 % 60, seconds % 60)
 }
 
 /// Hours, minutes and seconds of a length of time.
@@ -83,6 +112,13 @@ mod tests {
         assert_eq!(date(0), "1970-01-01");
         assert_eq!(date_and_clock(1_798_300_800), "2026-12-27 00:00:00");
         assert_eq!(date_and_clock(951_782_400), "2000-02-29 08:00:00");
+        assert_eq!(local(951_782_400), "2000/2/29 上午8:00:00");
+        assert_eq!(local(1_798_300_800), "2026/12/27 上午12:00:00");
+    }
+
+    #[test]
+    fn february_has_a_leap_day() {
+        assert_eq!([1900, 2000, 2024, 2026].map(|year| days_in(year, 2)), [28, 29, 29, 28]);
     }
 
     #[test]

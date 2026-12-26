@@ -167,12 +167,15 @@ pub fn select(
     selected: usize,
     on_select: impl FnOnce(&mut App, usize) + 'static,
 ) -> El {
-    let classes = format!("group relative flex w-[100px] shrink-0 max-w-full cursor-pointer {}", classes.into());
+    let classes = format!("group relative flex w-[100px] min-w-max shrink-0 max-w-full cursor-pointer {}", classes.into());
     let label = options.get(selected).cloned().unwrap_or_default();
+    // Like in a browser, the field is as wide as its longest option; characters over U+02FF count double.
+    let width = |text: &&String| text.chars().map(|c| if c > '\u{2ff}' { 2 } else { 1 }).sum::<usize>();
+    let widest = options.iter().max_by_key(width).cloned().unwrap_or_default();
     new(classes.into(), Kind::Select { options, selected, on_select: Some(Box::new(on_select)) })
         .child(
             div("relative flex items-center w-full h-[26px] pl-[4px] pr-[25px] bg-background border border-border shadow-input-inset group-hover:border-border-secondary")
-                .child(div("flex-1 truncate").text(label)),
+                .child(div("flex flex-1 flex-col min-w-0").child(div("truncate").text(label)).child(div("h-0 overflow-hidden whitespace-nowrap").text(widest))),
         )
         .child(div("absolute top-[1px] right-[1px] bottom-[1px] w-[25px] group-hover:gradient-select group-active:gradient-select-active"))
         .child(div("absolute top-[3px] right-[24px] w-[2px] h-[20px] bg-no-repeat bg-[url('/channel/icon_v_split.svg')]"))

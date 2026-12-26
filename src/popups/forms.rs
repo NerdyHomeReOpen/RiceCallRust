@@ -16,7 +16,7 @@ pub const FIELD: &str = "relative w-full h-[26px] p-[2px] bg-background border b
 pub const AREA: &str = "relative w-full h-[52px] shrink-0 p-[2px] bg-background border border-border shadow-input-inset hover:border-border-secondary";
 
 /// The texts the fields start with.
-pub fn prepare(popup: &Popup, app: &mut App, window: &Window) {
+pub fn prepare(popup: &Popup, app: &mut App, window: &mut Window) {
     let store = &app.store;
     let text = match popup {
         Popup::EditChannelName(id) => store.channel_by_id(*id).map(|channel| channel.name.clone()).unwrap_or_default(),
@@ -250,7 +250,7 @@ fn block_member(app: &App, id: Id) -> El {
         vec![
             button("confirm", move |app, _| {
                 app.close();
-                app.store.remove_member(id, true);
+                app.store.remove_member(id, -1);
             }),
             button("cancel", close),
         ],
@@ -258,6 +258,7 @@ fn block_member(app: &App, id: Id) -> El {
 }
 
 const TIME_UNITS: [(&str, usize); 6] = [("second", 60), ("minute", 60), ("hour", 24), ("day", 30), ("month", 12), ("year", 100)];
+const UNIT_SECONDS: [i64; 6] = [1, 60, 3600, 86_400, 2_592_000, 31_536_000];
 const KICK_REASONS: [&str; 5] = ["reason-spam", "reason-abuse", "reason-harassment", "reason-inappropriate-content", "reason-other"];
 
 fn kick(app: &App, window: &Window, id: Id, is_from_server: bool) -> El {
@@ -298,10 +299,11 @@ fn kick(app: &App, window: &Window, id: Id, is_from_server: bool) -> El {
         vec![
             button("confirm", move |app, _| {
                 app.close();
+                let until = time::now() + (count as i64 + 1) * UNIT_SECONDS[unit];
                 if is_from_server {
-                    app.store.remove_member(id, false);
-                } else if let Some(lobby) = app.store.channels.iter().find(|channel| channel.is_lobby).map(|channel| channel.id) {
-                    app.store.move_member(id, lobby);
+                    app.store.remove_member(id, until);
+                } else {
+                    app.store.remove_from_channel(id, until);
                 }
             }),
             button("cancel", close),

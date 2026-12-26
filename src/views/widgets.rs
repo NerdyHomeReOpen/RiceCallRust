@@ -2,7 +2,7 @@
 
 use super::menu::{CardKind, show_card};
 use crate::{
-    app::{App, Window},
+    app::App,
     data::{Gender, User},
     dom::{El, Event, div, image},
     i18n::t,
@@ -39,10 +39,12 @@ pub fn badge_grid(user: &User, max: usize) -> El {
 }
 
 fn badges(user: &User, max: usize, classes: &'static str) -> El {
-    let id = user.id;
-    div(classes).children(
-        user.badges.iter().take(max).enumerate().map(|(index, badge)| image(badge.icon, "w-[16px] h-[16px] shrink-0").hover(show_card(CardKind::Badge(id, index)))),
-    )
+    div(classes).children((0..user.badges.len().min(max)).map(|index| badge(user, index)))
+}
+
+/// One badge; resting on it shows what it is.
+pub fn badge(user: &User, index: usize) -> El {
+    image(user.badges[index].icon, "w-[16px] h-[16px] shrink-0").hover(show_card(CardKind::Badge(user.id, index)))
 }
 
 /// A button of a title bar: a sprite with a normal, a hovered and a pressed picture side by side.
@@ -68,9 +70,4 @@ pub fn radio(is_checked: bool, act: impl FnOnce(&mut App, &Event) + 'static) -> 
         "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/radiobox_icon.svg')] bg-[position:0_0] hover:bg-[position:-18px_0]"
     };
     div(classes).click(act)
-}
-
-/// The search bar and lists use this for a text that a field holds.
-pub fn query(app: &App, window: &Window, name: &str) -> String {
-    app.inputs.get(&window.key(name)).trim().to_lowercase()
 }

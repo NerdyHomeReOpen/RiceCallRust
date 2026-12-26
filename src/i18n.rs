@@ -48,3 +48,10 @@ pub fn tf(key: &str, args: &[&str]) -> String {
     }
     text
 }
+
+/// Keys of one file in alphabetical order, without its prefix.
+pub fn keys(prefix: &str) -> Vec<String> {
+    let mut keys: Vec<String> = TEXTS.keys().filter_map(|key| key.strip_prefix(prefix)).map(str::to_owned).collect();
+    keys.sort_unstable();
+    keys
+}

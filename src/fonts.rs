@@ -79,3 +79,16 @@ pub fn install(ctx: &Context) {
     let cache = SourceCache::new(SourceCacheOptions::default());
     ctx.add_font_provider(Arc::new(SystemFonts(Mutex::new((collection, cache)))));
 }
+
+/// Names of the installed font families in alphabetical order.
+pub fn families() -> Vec<String> {
+    static NAMES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        // Names that start with a dot are for the system itself.
+        let mut names: Vec<String> = collection.family_names().filter(|name| !name.starts_with('.')).map(str::to_owned).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    });
+    NAMES.clone()
+}

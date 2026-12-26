@@ -265,12 +265,6 @@ fn component(name: &str) -> Option<&'static str> {
         "vip-icon-big" => "min-w-[55px] min-h-[14px] mr-[2px] bg-no-repeat",
         "permission-male" => "w-[14px] min-w-[14px] h-[16px] min-h-[16px] mr-[2px] bg-no-repeat bg-auto bg-[url('/channel/UserIconsMale.svg')]",
         "permission-female" => "w-[14px] min-w-[14px] h-[16px] min-h-[16px] mr-[2px] bg-no-repeat bg-auto bg-[url('/channel/UserIconsFemale.svg')]",
-        // `.input-box table` and its parts.
-        "table-box" => "flex flex-col overflow-y-auto bg-background border border-border",
-        "table-head" => "flex w-full shrink-0 bg-background-secondary border-b border-b-border",
-        "table-row" => "flex shrink-0 w-full border-b border-b-border",
-        "table-th" => "relative flex items-center p-[5px] text-left overflow-hidden whitespace-nowrap border-r border-r-border cursor-pointer hover:bg-hover",
-        "table-td" => "flex items-center justify-start p-[5px] overflow-hidden whitespace-nowrap border-r border-r-border",
         _ => return None,
     })
 }
@@ -339,7 +333,14 @@ fn add_classes(sheet: &mut Sheet, classes: &str, target: Target, when: When, is_
             Target::After => sheet.has_after = true,
             Target::Own => {}
         }
+        // `.input-box.row` and `.input-box.col` have no gap.
+        let is_input_box = matches!(name, "row" | "col") && classes.split_whitespace().any(|class| class == "input-box");
+        if is_input_box {
+            add_classes(sheet, "gap-0", target, when, true);
+        }
         if let Some(classes) = component(name) {
+            let classes = if is_input_box { classes.replace("gap-[5px] ", "") } else { classes.to_owned() };
+            let classes = classes.as_str();
             add_classes(sheet, classes, target, when, true);
         } else if let Some((rank, apply)) = utility(name) {
             let rank = match when {
@@ -790,6 +791,7 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         },
         "grow" => |c| c.layout.flex_grow = 1.0,
         "shrink-0" => |c| c.layout.flex_shrink = 0.0,
+        "shrink" => |c| c.layout.flex_shrink = 1.0,
         "items-center" => |c| c.layout.align_items = AlignItems::CENTER,
         "items-start" => |c| c.layout.align_items = AlignItems::START,
         "items-end" => |c| c.layout.align_items = AlignItems::END,
@@ -869,6 +871,8 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         "gradient-none" => |c| c.gradient = None,
         "gradient-button" => |c| c.gradient = Some(vec![theme::color("button-background"), theme::color("button-background-end")]),
         "gradient-button-hover" => |c| c.gradient = Some(vec![theme::color("button-background-end"), theme::color("button-background")]),
+        // The bar over the profile form.
+        "gradient-bar" => |c| c.gradient = Some(vec![theme::color("background"), theme::color("sidebar")]),
         "gradient-select" => |c| {
             c.gradient = Some(vec![theme::color("select-gradient-start"), theme::color("select-gradient-mid"), theme::color("select-gradient-end")]);
         },

@@ -35,6 +35,24 @@ impl Screen {
     }
 }
 
+/// Changes in a settings window that are not saved yet.
+#[derive(Default)]
+pub enum Draft {
+    #[default]
+    None,
+    Server(Box<data::Server>),
+    Channel(Box<data::Channel>),
+    Settings(Box<views::settings::Settings>),
+}
+
+/// How the user arranged a table: the column that orders it and the widths of the columns.
+#[derive(Clone)]
+pub struct TableState {
+    pub sort: usize,
+    pub is_ascending: bool,
+    pub widths: Vec<f32>,
+}
+
 /// One window and the small things it remembers: open menu, selected tabs, switches.
 #[derive(Default)]
 pub struct Window {
@@ -44,6 +62,8 @@ pub struct Window {
     pub card: Option<Card>,
     /// People or lines that are marked in a list of this window.
     pub chosen: std::collections::BTreeSet<data::Id>,
+    pub draft: Draft,
+    pub tables: HashMap<&'static str, TableState>,
     values: HashMap<&'static str, i64>,
     was_shown: bool,
 }
@@ -130,7 +150,6 @@ impl App {
         };
         app.inputs.set("login/account", app.store.accounts[0].clone());
         app.inputs.set("login/password", "password");
-        app.inputs.set("speaking-key", "V");
         app.inputs.set("signature", app.store.user.signature.clone());
         app
     }
@@ -155,9 +174,9 @@ impl App {
             self.windows[index].0.was_shown = false;
             return;
         }
-        let window = Window { id: self.next_id, ..Default::default() };
+        let mut window = Window { id: self.next_id, ..Default::default() };
         self.next_id += 1;
-        popup.prepare(self, &window);
+        popup.prepare(self, &mut window);
         self.windows.push((window, Some(popup)));
     }
 
@@ -218,6 +237,13 @@ impl App {
         }
     }
 
+    /// Takes over what the user confirmed in the system settings.
+    pub fn apply_settings(&mut self, ctx: &Context, settings: views::settings::Settings) {
+        self.settings = settings;
+        let level = if self.settings.is("isAlwaysOnTop") { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::WindowLevel(level));
+    }
+
     pub fn locate_me(&mut self) {
         let channel = self.store.channel;
         let category = self.store.channel_by_id(channel).and_then(|channel| channel.category);
@@ -271,6 +297,7 @@ impl App {
         if let Some(card) = &mut self.windows[index].0.card {
             card.is_hovered = false;
         }
+        crate::popups::listen(self, ui.ctx());
         for (act, event) in acts {
             act(self, &event);
             event.ctx.request_repaint();

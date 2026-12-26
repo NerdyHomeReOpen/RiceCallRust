@@ -8,7 +8,7 @@ mod home;
 pub mod markdown;
 pub mod menu;
 pub mod messages;
-mod server;
+pub mod server;
 pub mod settings;
 pub mod widgets;
 

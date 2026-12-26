@@ -26,6 +26,7 @@ fn user(id: Id, name: &str, gender: Gender, level: u32, vip: u32, status: Status
         birthday: (1995 + (id % 10) as i32, 1 + id % 12, 1 + id * 7 % 28),
         status,
         gender,
+        is_verified: false,
         badges: Vec::new(),
     }
 }
@@ -35,7 +36,7 @@ fn people() -> Vec<User> {
     use Status::{Dnd, Gn, Idle, Offline, Online};
     let mut people = vec![
         user(1, "米飯君", Male, 28, 3, Online, "今天也要好好吃飯"),
-        user(2, "晴空小鹿", Female, 41, 5, Online, "晚上八點唱歌房見 :35:"),
+        user(2, "晴空小鹿", Female, 41, 5, Online, "晚上八點唱歌房見～"),
         user(3, "阿哲", Male, 12, 0, Dnd, "工作中，有事請留言"),
         user(4, "Momo醬", Female, 19, 2, Online, "一起來玩呀～"),
         user(5, "NightOwl", Male, 33, 0, Idle, "Sleep is for the weak."),
@@ -54,6 +55,7 @@ fn people() -> Vec<User> {
     people[0].badges = vec![ANCHOR, COLLECTION];
     people[1].badges = vec![ANCHOR, VOICE, COLLECTION];
     people[6].badges = vec![VOICE];
+    people[9].is_verified = true;
     people
 }
 
@@ -188,7 +190,8 @@ fn members(people: &[User]) -> Vec<Member> {
             is_text_muted: id == 15,
             is_voice_muted: id == 15,
             is_speaking: matches!(id, 2 | 12 | 7),
-            is_blocked: id == 11,
+            blocked_until: (id == 11).then_some(-1),
+            channel_block: (id == 14).then(|| (1, now() + 5 * HOUR)),
         })
         .collect()
 }
@@ -333,6 +336,8 @@ pub fn store() -> Store {
         direct_messages,
         queue: vec![12, 10, 13],
         latency: 38,
+        input_devices: ["內建麥克風", "USB 耳機麥克風"].map(Into::into).to_vec(),
+        output_devices: ["內建喇叭", "USB 耳機"].map(Into::into).to_vec(),
         friends,
         members,
     }

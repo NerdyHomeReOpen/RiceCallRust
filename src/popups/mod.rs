@@ -1,14 +1,21 @@
 //! The popups. Each one is a window of its own, like in the App.
 
+mod channel_setting;
+mod direct_message;
+mod editor;
 mod forms;
+mod parts;
+mod server_setting;
+mod system_setting;
+mod user_info;
 
 use std::rc::Rc;
 
-use eframe::egui::{Vec2, vec2};
+use eframe::egui::{Context, Vec2, vec2};
 
 use crate::{
     app::{App, Window, close},
-    data::Id,
+    data::{Id, Member},
     dom::{El, Event, div},
     i18n::{t, tf},
     views::{self, markdown},
@@ -129,6 +136,16 @@ impl Popup {
         Self::confirm(tf(if is_blocked { "confirm-unblock-user" } else { "confirm-block-user" }, &[&name]), move |app| {
             if let Some(friend) = app.store.friend_mut(id) {
                 friend.is_blocked = !is_blocked;
+            }
+        })
+    }
+
+    /// Lets a member back into the voice group or the channel.
+    pub fn unblock_member(app: &App, id: Id, unblock: fn(&mut Member)) -> Self {
+        let name = app.store.member(id).map(|member| member.user.name.clone()).unwrap_or_default();
+        Self::confirm(tf("confirm-unblock-user", &[&name]), move |app| {
+            if let Some(member) = app.store.member_mut(id) {
+                unblock(member);
             }
         })
     }
@@ -272,8 +289,13 @@ impl Popup {
     }
 
     /// Fills the text fields before the popup is seen for the first time.
-    pub fn prepare(&self, app: &mut App, window: &Window) {
-        forms::prepare(self, app, window);
+    pub fn prepare(&self, app: &mut App, window: &mut Window) {
+        match self {
+            Self::ChannelSetting(id) => channel_setting::prepare(app, window, *id),
+            Self::ServerSetting(id) => server_setting::prepare(app, window, *id),
+            Self::SystemSetting => system_setting::prepare(app, window),
+            _ => forms::prepare(self, app, window),
+        }
     }
 
     pub fn view(&self, app: &App, window: &Window) -> El {
@@ -301,9 +323,19 @@ impl Popup {
     fn content(&self, app: &App, window: &Window) -> El {
         match self {
             Self::Dialog(dialog) => dialog_view(dialog),
+            Self::ChannelSetting(_) => channel_setting::view(app, window),
+            Self::ServerSetting(_) => server_setting::view(app, window),
+            Self::SystemSetting => system_setting::view(app, window),
+            Self::DirectMessage(id) => direct_message::view(app, window, *id),
+            Self::UserInfo(id) => user_info::view(app, window, *id),
             _ => forms::view(self, app, window).unwrap_or_else(|| wrapper(div("dialog-content").text(self.config().0), vec![button("close", close)])),
         }
     }
+}
+
+/// Lets the window that waits for a hot key see the keyboard.
+pub fn listen(app: &mut App, ctx: &Context) {
+    system_setting::listen(app, ctx);
 }
 
 /// `.popup-wrapper` with its body and the buttons at the bottom.

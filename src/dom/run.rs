@@ -3,12 +3,14 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    ops::Range,
     rc::Rc,
 };
 
 use eframe::egui::{
     self, Color32, Context, CornerRadius, Frame, Id, Key, KeyboardShortcut, Mesh, Modifiers, Painter, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, vec2,
+    Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2,
+    text::{CCursor, CCursorRange}, vec2,
 };
 use taffy::{AvailableSpace, Display, NodeId, Overflow, Position, TaffyTree, compute_leaf_layout};
 
@@ -26,15 +28,49 @@ const TOP_LEVEL: i32 = 1000;
 
 /// The texts of all input fields, by key.
 #[derive(Default)]
-pub struct Inputs(HashMap<String, String>);
+pub struct Inputs {
+    texts: HashMap<String, String>,
+    /// The selected characters of each field.
+    selections: HashMap<String, Range<usize>>,
+    /// A field that gets the focus and the caret at this character in the next frame.
+    caret: Option<(String, usize)>,
+}
 
 impl Inputs {
     pub fn get(&self, key: &str) -> &str {
-        self.0.get(key).map_or("", String::as_str)
+        self.texts.get(key).map_or("", String::as_str)
     }
 
     pub fn set(&mut self, key: impl Into<String>, text: impl Into<String>) {
-        self.0.insert(key.into(), text.into());
+        self.texts.insert(key.into(), text.into());
+    }
+
+    /// Writes `text` where the caret is, over the selection.
+    pub fn insert(&mut self, key: &str, text: &str) {
+        let selection = self.selection(key);
+        self.replace(key, selection.clone(), text);
+        self.caret = Some((key.to_owned(), selection.start + text.chars().count()));
+    }
+
+    /// Puts `before` and `after` around the selection.
+    pub fn wrap(&mut self, key: &str, before: &str, after: &str) {
+        let selection = self.selection(key);
+        let selected: String = self.get(key).chars().skip(selection.start).take(selection.len()).collect();
+        self.replace(key, selection.clone(), &format!("{before}{selected}{after}"));
+        self.caret = Some((key.to_owned(), selection.end + before.chars().count()));
+    }
+
+    fn selection(&self, key: &str) -> Range<usize> {
+        let length = self.get(key).chars().count();
+        let selection = self.selections.get(key).cloned().unwrap_or(length..length);
+        selection.start.min(length)..selection.end.min(length)
+    }
+
+    fn replace(&mut self, key: &str, selection: Range<usize>, text: &str) {
+        let old = self.get(key);
+        let new = old.chars().take(selection.start).chain(text.chars()).chain(old.chars().skip(selection.end)).collect::<String>();
+        self.set(key, new);
+        self.selections.remove(key);
     }
 }
 
@@ -764,7 +800,13 @@ struct EditResult {
 fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut Inputs) -> EditResult {
     let style = &node.style.text;
     let id = edit_id(node.id);
-    let text = inputs.0.entry(spec.key.clone()).or_default();
+    if let Some((_, place)) = inputs.caret.take_if(|(key, _)| *key == spec.key) {
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(place))));
+        state.store(ui.ctx(), id);
+        ui.ctx().memory_mut(|memory| memory.request_focus(id));
+    }
+    let text = inputs.texts.entry(spec.key.clone()).or_default();
     let shown = text.clone();
     let mut shown = shown.as_str();
     let buffer: &mut dyn egui::TextBuffer = if spec.read_only { &mut shown } else { text };
@@ -832,6 +874,12 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
         result.changed = response.changed();
         result.entered = enter && if spec.multiline { response.has_focus() } else { response.lost_focus() };
     });
+    if result.has_focus
+        && let Some(range) = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range())
+    {
+        let range = range.as_sorted_char_range();
+        inputs.selections.insert(spec.key.clone(), range.start.0..range.end.0);
+    }
     result
 }
 
