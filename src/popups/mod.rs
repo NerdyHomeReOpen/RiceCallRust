@@ -5,7 +5,7 @@ mod change_theme;
 mod channel_event;
 mod channel_order;
 mod channel_setting;
-mod chat_history;
+pub mod chat_history;
 mod create_server;
 mod diagnosis;
 mod direct_message;
@@ -24,7 +24,7 @@ use eframe::egui::{Context, Vec2, vec2};
 
 use crate::{
     app::{App, Window, close},
-    data::{Id, Member},
+    data::Id,
     dom::{El, Event, div},
     i18n::{t, tf},
     views::{self, markdown},
@@ -100,63 +100,47 @@ impl Popup {
         Self::Dialog(Dialog { kind, text: text.into(), on_submit: None })
     }
 
+    #[cfg(test)]
+    pub fn dialog_text(&self) -> Option<&str> {
+        if let Self::Dialog(dialog) = self { Some(&dialog.text) } else { None }
+    }
+
     /// Asks before something is done.
     pub fn confirm(text: impl Into<String>, on_submit: impl Fn(&mut App) + 'static) -> Self {
         Self::Dialog(Dialog { kind: DialogKind::Alert, text: text.into(), on_submit: Some(Rc::new(on_submit)) })
     }
 
     pub fn terminate_self(server: Id) -> Self {
-        Self::confirm(tf("confirm-terminate-membership", &[&t("self")]), move |app| {
-            if let Some(server) = app.store.servers.iter_mut().find(|item| item.id == server) {
-                server.permission = crate::data::permission::GUEST;
-            }
-        })
+        Self::confirm(tf("confirm-terminate-membership", &[&t("self")]), move |app| app.store.terminate(app.store.user.id, server))
     }
 
     pub fn terminate_member(app: &App, id: Id) -> Self {
         let name = app.store.member(id).map(|member| member.display_name().to_owned()).unwrap_or_default();
-        Self::confirm(tf("confirm-terminate-membership", &[&name]), move |app| {
-            if let Some(member) = app.store.member_mut(id) {
-                member.permission = crate::data::permission::GUEST;
-                member.nickname = None;
-            }
-        })
+        let server = app.store.current_server().id;
+        Self::confirm(tf("confirm-terminate-membership", &[&name]), move |app| app.store.terminate(id, server))
     }
 
     pub fn delete_friend_group(app: &App, id: Id) -> Self {
         let name = app.store.friend_groups.iter().find(|group| group.id == id).map(|group| group.name.clone()).unwrap_or_default();
-        Self::confirm(tf("confirm-delete-friend-group", &[&name]), move |app| {
-            app.store.friend_groups.retain(|group| group.id != id);
-            for friend in app.store.friends.iter_mut().filter(|friend| friend.group == Some(id)) {
-                friend.group = None;
-            }
-        })
+        Self::confirm(tf("confirm-delete-friend-group", &[&name]), move |app| app.store.delete_friend_group(id))
     }
 
     pub fn delete_friend(app: &App, id: Id) -> Self {
         let name = app.store.user_by_id(id).map(|user| user.name.clone()).unwrap_or_default();
-        Self::confirm(tf("confirm-delete-friend", &[&name]), move |app| app.store.friends.retain(|friend| friend.user.id != id))
+        Self::confirm(tf("confirm-delete-friend", &[&name]), move |app| app.store.delete_friend(id))
     }
 
     /// Blocks a user, or ends the block.
     pub fn block_user(app: &App, id: Id) -> Self {
         let name = app.store.user_by_id(id).map(|user| user.name.clone()).unwrap_or_default();
         let is_blocked = app.store.friend(id).is_some_and(|friend| friend.is_blocked);
-        Self::confirm(tf(if is_blocked { "confirm-unblock-user" } else { "confirm-block-user" }, &[&name]), move |app| {
-            if let Some(friend) = app.store.friend_mut(id) {
-                friend.is_blocked = !is_blocked;
-            }
-        })
+        Self::confirm(tf(if is_blocked { "confirm-unblock-user" } else { "confirm-block-user" }, &[&name]), move |app| app.store.block_user(id, !is_blocked))
     }
 
-    /// Lets a member back into the voice group or the channel.
-    pub fn unblock_member(app: &App, id: Id, unblock: fn(&mut Member)) -> Self {
+    /// Lets a member back into the voice group, or into the channel.
+    pub fn unblock_member(app: &App, id: Id, channel: Option<Id>) -> Self {
         let name = app.store.member(id).map(|member| member.user.name.clone()).unwrap_or_default();
-        Self::confirm(tf("confirm-unblock-user", &[&name]), move |app| {
-            if let Some(member) = app.store.member_mut(id) {
-                unblock(member);
-            }
-        })
+        Self::confirm(tf("confirm-unblock-user", &[&name]), move |app| app.store.unblock(id, channel))
     }
 
     pub fn delete_channel(app: &App, id: Id) -> Self {

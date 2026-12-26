@@ -227,7 +227,7 @@ fn status_list() -> El {
         div("box-content flex flex-col items-center justify-center w-[13px] h-[13px] px-[5px] py-[3px] hover:bg-hover")
             .child(div("min-w-[13px] min-h-[13px] bg-[url('/user_state.svg')] bg-no-repeat").bg_pos(-13.0 * status.column(), 0.0))
             .click(move |app, _| {
-                app.store.user.status = status;
+                app.store.set_status(status);
                 app.win().menu = None;
             })
     }))
@@ -312,7 +312,7 @@ impl Card {
             CardKind::Member(id) => (member_card(app.store.member(id)?), self.anchor.right_top()),
             CardKind::Badge(id, index) => {
                 let badge = app.store.user_by_id(id)?.badges.get(index)?.clone();
-                (badge_card(badge.icon, badge.name, badge.description), self.anchor.left_bottom())
+                (badge_card(&badge.icon, &badge.name, &badge.description), self.anchor.left_bottom())
             }
         };
         Some(card.anchor(Anchor::At { pos, is_right: true, is_down: true }).hover(show_card(kind)))

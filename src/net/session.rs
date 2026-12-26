@@ -1,0 +1,824 @@
+//! What the App does with Main Service: signing in, reading, and the events that open or play something.
+
+use std::sync::mpsc::TryRecvError;
+
+use eframe::egui::Context;
+use serde_json::{Value, json};
+
+use super::{APP_VERSION, Incoming, Link, Signal, http::{Address, Failure}};
+use crate::{
+    app::{App, Screen},
+    audio::Sound,
+    data::{History, Id, Relation, SharedServers, Store, live::List, permission, wire},
+    i18n,
+    popups::{DialogKind, Popup},
+};
+
+/// How long the service may take to let the user into a voice group.
+const ENTER_SECONDS: f64 = 15.0;
+/// The App waits this long after a lost connection before it says so.
+const OFFLINE_SECONDS: f64 = 30.0;
+/// A search starts when nothing was typed for this long.
+const SEARCH_DELAY: f64 = 0.3;
+
+/// The messages with which the service refuses to let the user into a voice group.
+const REFUSALS: [&str; 7] = [
+    "message:server-is-blocked",
+    "message:blocked-by-server",
+    "message:not-receive-application",
+    "message:connect-server-failed",
+    "message:data-not-found",
+    "message:invalid-request",
+    "message:socket-error",
+];
+
+type Query = Vec<(&'static str, String)>;
+
+impl App {
+    /// From now on the App signs in to this service instead of showing made-up data.
+    pub fn use_service(&mut self, address: Address) {
+        self.address = Some(address);
+        self.store.accounts.clear();
+        self.store = Store::signed_out(std::mem::take(&mut self.store));
+        for field in ["login/account", "login/password", "signature"] {
+            self.inputs.set(field, "");
+        }
+    }
+
+    // Signing in and out
+
+    pub fn log_in(&mut self, ctx: &Context) {
+        let Some(address) = self.address.clone() else { return };
+        let account = self.inputs.get("login/account").trim().to_owned();
+        let body = json!({ "account": account, "password": self.inputs.get("login/password"), "version": APP_VERSION });
+        let (link, inbox) = Link::new(address, ctx);
+        link.post("/account/login", body, move |app, answer| match answer {
+            Ok(data) => {
+                app.inputs.set("login/password", "");
+                if app.main_window().is("remember") && !app.store.accounts.contains(&account) {
+                    app.store.accounts.insert(0, account);
+                }
+                app.start_session(&data);
+            }
+            Err(failure) => app.end_session(Some(&failure)),
+        });
+        self.store = Store::for_service(link, std::mem::take(&mut self.store));
+        self.inbox = Some(inbox);
+        self.screen = Screen::LoggingIn;
+    }
+
+    fn start_session(&mut self, data: &Value) {
+        self.store.set_user(json!({ "userId": data["userId"] }));
+        if let Some(live) = &mut self.store.live {
+            *live.link.service.token.lock().unwrap() = data["token"].as_str().unwrap_or_default().to_owned();
+            live.link.connect();
+        }
+    }
+
+    pub fn log_out(&mut self, ctx: &Context, why: Option<&Failure>) {
+        if let Some(live) = self.store.live.take() {
+            live.link.leave(false);
+            self.inbox = None;
+            self.store = Store::signed_out(std::mem::take(&mut self.store));
+        }
+        self.joining = None;
+        self.offline_since = None;
+        self.go(ctx, Screen::Login);
+        if let Some(failure) = why {
+            self.show_failure(failure);
+        }
+    }
+
+    fn end_session(&mut self, why: Option<&Failure>) {
+        if let Some(ctx) = self.store.live.as_ref().map(|live| live.link.ctx().clone()) {
+            self.log_out(&ctx, why);
+        }
+    }
+
+    pub fn register(&mut self, ctx: &Context) {
+        let Some(address) = self.address.clone() else { return };
+        let field = |name: &str| self.inputs.get(&format!("register/{name}")).trim().to_owned();
+        let email = field("email");
+        let body = json!({ "account": field("account"), "password": self.inputs.get("register/password"), "name": field("name"), "email": email, "locale": i18n::locale() });
+        let (link, inbox) = Link::new(address, ctx);
+        link.post("/account/register", body, move |app, answer| match answer {
+            Ok(_) => {
+                app.screen = Screen::Login;
+                app.open(Popup::dialog(DialogKind::Success, i18n::tf("message:register-success", &[&email])));
+            }
+            Err(failure) => app.show_failure(&failure),
+        });
+        self.inbox = Some(inbox);
+    }
+
+    /// Tells the service that the program ends.
+    pub fn say_goodbye(&mut self) {
+        if let Some(live) = self.store.live.take() {
+            live.link.leave(true);
+        }
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.offline_since.is_some_and(|since| self.now - since > OFFLINE_SECONDS)
+    }
+
+    // What arrives
+
+    /// Handles everything that came since the last frame.
+    pub fn receive(&mut self) {
+        // A handler may end the session and with it the inbox.
+        while let Some(inbox) = &self.inbox {
+            match inbox.try_recv() {
+                Ok(Incoming::Then(then)) => then(self),
+                Ok(Incoming::Signal(signal)) => self.on_signal(signal),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        self.load_history();
+    }
+
+    fn on_signal(&mut self, signal: Signal) {
+        match signal {
+            Signal::Connected => {
+                self.offline_since = None;
+                self.load_user();
+            }
+            Signal::Disconnected => self.offline_since = Some(self.offline_since.unwrap_or(self.now)),
+            Signal::Latency(latency) => self.latency = Some(latency),
+            Signal::Refused(failure) => self.end_session(Some(&failure)),
+            Signal::Event(name, payloads) => self.on_event(&name, &payloads),
+        }
+    }
+
+    fn on_event(&mut self, name: &str, payloads: &[Value]) {
+        let first = payloads.first().unwrap_or(&Value::Null);
+        match name {
+            "tokenUpdate" => {
+                if let (Some(live), Some(token)) = (&self.store.live, first["token"].as_str()) {
+                    *live.link.service.token.lock().unwrap() = token.to_owned();
+                }
+            }
+            "error" => {
+                let failure = Failure::from_body(first["status"].as_u64().unwrap_or(500) as u16, first);
+                self.refuse_entry(&failure.message);
+                self.show_failure(&failure);
+            }
+            "openPopup" => payloads.iter().for_each(|popup| self.open_requested(popup)),
+            "playSound" => payloads.iter().filter_map(|name| Sound::by_name(name.as_str()?)).for_each(|sound| self.play(sound)),
+            "directMessage" | "shakeWindow" => {
+                self.store.receive(name, payloads);
+                for payload in payloads {
+                    let with = self.show_message_from(payload);
+                    if name == "shakeWindow" {
+                        self.shake(with);
+                    }
+                }
+            }
+            "userUpdate" => {
+                let (before, signature) = (self.store.server, self.store.user.signature.clone());
+                self.store.receive(name, payloads);
+                if self.store.user.signature != signature {
+                    self.inputs.set("signature", self.store.user.signature.clone());
+                }
+                if self.store.server != before {
+                    self.changed_server();
+                }
+            }
+            _ => {
+                self.store.receive(name, payloads);
+                if matches!(name, "friendAdd" | "friendUpdate") {
+                    self.load_places_of_friends();
+                }
+            }
+        }
+    }
+
+    /// The service only asks for dialogs and for the application to become a member.
+    fn open_requested(&mut self, popup: &Value) {
+        let data = &popup["initialData"];
+        let message = data["message"].as_str().unwrap_or_default();
+        self.refuse_entry(message);
+        let text = wire::notice(message, &data["parameter"], true);
+        match popup["type"].as_str().unwrap_or_default() {
+            "applyMember" => {
+                self.joining = None;
+                let server = data["serverId"].as_str().unwrap_or_default().to_owned();
+                self.load_server_card(server.clone(), move |app| {
+                    if let Some(live) = &mut app.store.live {
+                        let id = live.ids.number(&server);
+                        app.open(Popup::ApplyMember(id));
+                    }
+                });
+            }
+            // Someone signed in elsewhere, or the account was suspended: this session is over.
+            _ if popup["id"] == "logout" => {
+                self.end_session(None);
+                self.open(Popup::dialog(DialogKind::Alert, text));
+            }
+            "dialogSuccess" => self.open(Popup::dialog(DialogKind::Success, text)),
+            "dialogError" => self.open(Popup::dialog(DialogKind::Error, text)),
+            _ => self.open(Popup::dialog(DialogKind::Alert, text)),
+        }
+    }
+
+    /// Opens the window of the conversation, without taking the keyboard away from what the user does.
+    fn show_message_from(&mut self, message: &Value) -> Id {
+        let sender = &message["sender"];
+        let Some(live) = &mut self.store.live else { return 0 };
+        let me = live.own("userId");
+        let with = live.ids.number(crate::data::live::partner(message, &me));
+        if sender["userId"].as_str().is_some_and(|id| id != me) && self.store.user_by_id(with).is_none() {
+            self.store.remember(sender);
+        }
+        if with != 0 {
+            self.open_behind(Popup::DirectMessage(with));
+        }
+        with
+    }
+
+    pub fn show_failure(&mut self, failure: &Failure) {
+        if failure.is_session() && self.store.is_live() {
+            return self.end_session(Some(failure));
+        }
+        let mut parameter = failure.data.clone();
+        parameter["seconds"] = failure.data["retryAfterSeconds"].clone();
+        self.open(Popup::dialog(DialogKind::Error, wire::notice(&failure.message, &parameter, true)));
+    }
+
+    /// Says that a request was sent. The service says it by itself.
+    pub fn say_sent(&mut self, message: &str) {
+        if !self.store.is_live() {
+            self.open(Popup::dialog(DialogKind::Success, message));
+        }
+    }
+
+    // Voice groups
+
+    /// Asks the service to let the user in. What follows is a new current voice group, a dialog or an error.
+    pub fn ask_to_enter(&mut self, id: Id) {
+        self.store.join_server(id);
+        self.joining = Some((id, self.now + ENTER_SECONDS));
+    }
+
+    pub fn give_up_entering(&mut self) {
+        self.show_failure(&Failure::no_answer("message:connect-server-failed"));
+    }
+
+    fn refuse_entry(&mut self, message: &str) {
+        if REFUSALS.contains(&message) {
+            self.joining = None;
+        }
+    }
+
+    fn changed_server(&mut self) {
+        self.store.clear_server();
+        self.inputs.set("message", "");
+        if self.store.server.is_some() {
+            self.load_server();
+        } else if self.screen == Screen::Server {
+            self.screen = Screen::Home;
+        }
+    }
+
+    // Reading
+
+    /// Reads from the service. A failure that ends the session leads to the login; others only leave a gap.
+    fn read(&mut self, path: &'static str, query: Query, then: impl FnOnce(&mut App, Value) + Send + 'static) {
+        let Some(live) = &self.store.live else { return };
+        live.link.get(path, query, move |app, answer| match answer {
+            Ok(value) => then(app, value),
+            Err(failure) if failure.is_session() => app.end_session(Some(&failure)),
+            Err(failure) => eprintln!("{path}: {} {}", failure.status, failure.message),
+        });
+    }
+
+    fn read_list(&mut self, list: List, path: &'static str, query: Query) {
+        self.read(path, query, move |app, entries| {
+            app.store.set_list(list, entries);
+            if list == List::Friends {
+                app.load_places_of_friends();
+            }
+        });
+    }
+
+    fn own_id(&self) -> String {
+        self.store.live.as_ref().map(|live| live.own("userId")).unwrap_or_default()
+    }
+
+    /// The id as the service knows it.
+    fn name_of(&self, id: Id) -> String {
+        self.store.live.as_ref().map_or("", |live| live.ids.name(id)).to_owned()
+    }
+
+    /// The first thing after connecting, also after the connection was lost.
+    fn load_user(&mut self) {
+        let Some(live) = &self.store.live else { return };
+        live.link.get("/user", vec![("userId", self.own_id())], |app, answer| match answer {
+            Ok(user) if user.is_object() => app.show_user(user),
+            Ok(_) => app.end_session(Some(&Failure::no_answer("message:data-not-found"))),
+            // Without a user there is nothing to show.
+            Err(failure) if app.screen == Screen::LoggingIn => app.end_session(Some(&failure)),
+            Err(failure) => app.show_failure(&failure),
+        });
+    }
+
+    fn show_user(&mut self, user: Value) {
+        self.store.set_user(user);
+        self.inputs.set("signature", self.store.user.signature.clone());
+        if self.screen == Screen::LoggingIn
+            && let Some(ctx) = self.store.live.as_ref().map(|live| live.link.ctx().clone())
+        {
+            self.go(&ctx, Screen::Home);
+        }
+        let me = || self.own_id();
+        let region = || vec![("region", i18n::locale().to_owned())];
+        let lists = [
+            (List::Servers, "/servers", vec![("userId", me())]),
+            (List::Friends, "/friends", vec![("userId", me())]),
+            (List::FriendGroups, "/friend-groups", vec![("userId", me())]),
+            (List::Activities, "/friend-activities", vec![("userId", me())]),
+            (List::FriendApplications, "/friend-applications", vec![("receiverId", me())]),
+            (List::Invitations, "/member-invitations", vec![("receiverId", me())]),
+            (List::Announcements, "/announcements", region()),
+        ];
+        for (list, path, query) in lists {
+            self.read_list(list, path, query);
+        }
+        self.read("/recommend-servers", region(), |app, servers| app.store.put_all(List::OtherServers, servers));
+        if self.store.server.is_some() {
+            self.load_server();
+        }
+    }
+
+    /// Reads the voice group the user is in now.
+    fn load_server(&mut self) {
+        let Some(id) = self.store.server else { return };
+        let (me, server) = (self.own_id(), self.name_of(id));
+        let both = || vec![("userId", me.clone()), ("serverId", server.clone())];
+        let one = || vec![("serverId", server.clone())];
+        self.read("/server", both(), move |app, value| {
+            if app.store.server != Some(id) {
+                return;
+            }
+            app.store.put_all(List::Servers, json!([value]));
+            app.joining = None;
+            app.entered_server();
+            if app.store.current_server().permission >= permission::SERVER_ADMIN {
+                app.read_of_server(List::MemberApplications, "/member-applications", vec![("serverId", app.name_of(id))]);
+            }
+        });
+        self.read_of_server(List::Channels, "/channels", both());
+        self.read_of_server(List::Members, "/server-online-members", one());
+    }
+
+    /// Reads a list about the current voice group; it is of no use when the user has left before it comes.
+    fn read_of_server(&mut self, list: List, path: &'static str, query: Query) {
+        let server = self.store.server;
+        self.read(path, query, move |app, entries| {
+            if app.store.server == server {
+                app.store.set_list(list, entries);
+            }
+        });
+    }
+
+    /// Name and picture of a voice group that is in none of the user's lists.
+    fn load_server_card(&mut self, server: String, then: impl FnOnce(&mut App) + Send + 'static) {
+        self.read("/server", vec![("serverId", server)], |app, value| {
+            if value.is_object() {
+                app.store.put_all(List::OtherServers, json!([value]));
+                then(app);
+            }
+        });
+    }
+
+    fn load_places_of_friends(&mut self) {
+        let mut unknown: Vec<Id> = self.store.friends.iter().filter_map(|friend| friend.server).filter(|id| self.store.server_by_id(*id).is_none()).collect();
+        unknown.sort_unstable();
+        unknown.dedup();
+        for id in unknown {
+            self.load_server_card(self.name_of(id), |_| {});
+        }
+    }
+
+    fn know_user(&mut self, id: Id) {
+        self.read("/user", vec![("userId", self.name_of(id))], |app, user| {
+            if user.is_object() {
+                app.store.remember(&user);
+            }
+        });
+    }
+
+    /// Reads what a popup shows and the App does not have yet.
+    pub fn load_for(&mut self, popup: &Popup) {
+        if !self.store.is_live() {
+            return;
+        }
+        let server = self.store.server.map(|id| self.name_of(id)).unwrap_or_default();
+        match *popup {
+            Popup::ServerSetting(_) => self.read_of_server(List::ServerRoster, "/server-members", vec![("serverId", server)]),
+            Popup::ChannelSetting(id) => {
+                let channel = self.name_of(id);
+                self.read("/channel-members", vec![("serverId", server), ("channelId", channel)], move |app, members| {
+                    if let Some(live) = &mut app.store.live {
+                        live.roster_channel = id;
+                    }
+                    app.store.set_list(List::ChannelRoster, members);
+                });
+            }
+            Popup::UserInfo(id) => {
+                if id != self.store.user.id {
+                    self.know_user(id);
+                }
+                self.read("/shared-servers", vec![("userId", self.name_of(id))], move |app, lists| {
+                    let Some(live) = &mut app.store.live else { return };
+                    let mut list = |name: &str| lists[name].as_array().map(|servers| servers.iter().map(|server| wire::server(&mut live.ids, server)).collect());
+                    let shared = SharedServers { recent: list("recentServers"), joined: list("joinedServers"), favorite: list("favoriteServers") };
+                    app.store.shared.insert(id, shared);
+                });
+            }
+            Popup::DirectMessage(id) | Popup::ApplyFriend(id) | Popup::ChatHistory(id) if id != 0 && self.store.user_by_id(id).is_none() => self.know_user(id),
+            Popup::ApplyMember(id) => {
+                self.read("/member-application", vec![("serverId", self.name_of(id)), ("userId", self.own_id())], move |app, application| {
+                    if application.is_object() {
+                        app.store.applied.insert(id);
+                    } else {
+                        app.store.applied.remove(&id);
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // Searching
+
+    pub fn search_servers(&mut self) {
+        if self.store.is_live() {
+            self.search_at = Some(self.now + SEARCH_DELAY);
+        }
+    }
+
+    /// Looks for voice groups with what is typed in the search field; with `is_entering` the one with that number is entered.
+    pub fn search_servers_now(&mut self, is_entering: bool) {
+        self.search_at = None;
+        let query = self.inputs.get("home/search").trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.read("/server/search", vec![("query", query.clone())], move |app, servers| {
+            app.store.put_all(List::OtherServers, servers);
+            if is_entering {
+                app.enter_number(&query);
+            }
+        });
+    }
+
+    /// Enters the voice group with this number, if the App knows it.
+    pub fn enter_number(&mut self, number: &str) -> bool {
+        let id = self.store.servers.iter().find(|server| server.display_id == number).map(|server| server.id);
+        if let Some(id) = id {
+            self.inputs.set("home/search", "");
+            self.join_server(id);
+        }
+        id.is_some()
+    }
+
+    /// Looks for a user to add as a friend; the window stays open when there is none.
+    pub fn search_user(&mut self, query: String) {
+        let window = self.win().id;
+        let Some(live) = &self.store.live else { return };
+        live.link.get("/user/search", vec![("query", query)], move |app, answer| match answer {
+            Ok(users) => {
+                let found = users.get(0).map(|user| app.store.remember(user));
+                app.show_found_user(window, found);
+            }
+            Err(failure) => app.show_failure(&failure),
+        });
+    }
+
+    pub fn show_found_user(&mut self, window: u64, found: Option<Id>) {
+        let is_friend = |id: Id| self.store.friend(id).is_some_and(|friend| friend.relation == Relation::Friend);
+        let error = match found {
+            None => 1,
+            Some(id) if id == self.store.user.id => 3,
+            Some(id) if is_friend(id) => 2,
+            Some(id) => {
+                self.close_window(window);
+                return self.open(Popup::ApplyFriend(id));
+            }
+        };
+        if let Some(window) = self.window_mut(window) {
+            window.set("error", error);
+        }
+    }
+
+    /// Reads another page of old messages when the choice in that window changed.
+    fn load_history(&mut self) {
+        if !self.store.is_live() {
+            return;
+        }
+        let wanted = self.popups().find(|(_, popup)| matches!(popup, Popup::ChatHistory(_))).map(|(window, _)| crate::popups::chat_history::Wanted::of(self, window));
+        let Some(wanted) = wanted else {
+            self.store.history = None;
+            return;
+        };
+        let question = format!("{wanted:?}");
+        if self.store.history.as_ref().is_some_and(|history| history.question == question) {
+            return;
+        }
+        self.store.history = Some(History { question: question.clone(), ..Default::default() });
+        let mut query = vec![("page", wanted.page.to_string()), ("sinceMs", (wanted.since * 1000).to_string()), ("keyword", wanted.keyword)];
+        let path = if wanted.is_channel {
+            let Some(server) = self.store.server else { return };
+            query.extend([("serverId", self.name_of(server)), ("channelId", self.name_of(self.store.channel))]);
+            "/channel-messages"
+        } else {
+            if wanted.target == 0 {
+                return;
+            }
+            query.push(("targetId", self.name_of(wanted.target)));
+            "/direct-messages"
+        };
+        self.read(path, query, move |app, page| {
+            let Some(live) = &mut app.store.live else { return };
+            let mut messages: Vec<_> = page["messages"].as_array().into_iter().flatten().map(|message| wire::message(&mut live.ids, message)).collect();
+            messages.sort_by_key(|message| message.at);
+            if app.store.history.as_ref().is_some_and(|history| history.question == question) {
+                app.store.history = Some(History { question, messages, total: page["total"].as_u64().unwrap_or(0) as usize });
+            }
+        });
+    }
+}
+
+/// Two people on the Main Service of the test stack. The script that runs it gives the accounts, so none is written here:
+/// `RICECALL_LOGINS=account:password,account:password cargo test two_people -- --ignored --nocapture`
+#[cfg(test)]
+mod tests {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use super::*;
+    use crate::data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time};
+
+    impl App {
+        fn member_named(&self, name: &str) -> Option<&Member> {
+            self.store.members.iter().find(|member| member.user.name == name)
+        }
+
+        #[track_caller]
+        fn channel_named(&self, name: &str) -> Id {
+            self.store.channels.iter().find(|channel| channel.name == name).expect(name).id
+        }
+
+        fn search_user_for_test(&mut self, number: &str) {
+            self.open(Popup::SearchUser);
+            self.current_for_test();
+            self.search_user(number.to_owned());
+        }
+    }
+
+    struct Person {
+        app: App,
+        start: Instant,
+    }
+
+    impl Person {
+        fn sign_in(login: &str) -> Self {
+            let (account, password) = login.split_once(':').expect("account:password");
+            let ctx = Context::default();
+            let mut app = App::new(&ctx);
+            app.use_service(Address::parse("http://localhost:4500").unwrap());
+            app.inputs.set("login/account", account);
+            app.inputs.set("login/password", password);
+            app.log_in(&ctx);
+            let mut person = Self { app, start: Instant::now() };
+            person.wait("the home page", |app| app.screen == Screen::Home);
+            person.wait("the own voice groups", |app| !app.store.servers.is_empty());
+            // A session that ended without a word is still in its voice group for a while.
+            if person.app.store.server.is_some() {
+                person.app.store.leave_server();
+                person.wait("being in no voice group", |app| app.store.server.is_none());
+            }
+            person
+        }
+
+        /// Takes in what the other person has already seen.
+        fn settle(&mut self) {
+            for _ in 0..10 {
+                self.turn();
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn turn(&mut self) {
+            self.app.now = self.start.elapsed().as_secs_f64();
+            self.app.receive();
+        }
+
+        #[track_caller]
+        fn enter(&mut self, number: &str) {
+            self.wait("the voice group", |app| app.store.servers.iter().any(|server| server.display_id == number));
+            assert!(self.app.enter_number(number));
+            self.wait("being in the voice group", |app| app.screen == Screen::Server && app.joining.is_none() && !app.store.channels.is_empty() && !app.store.members.is_empty());
+        }
+
+        #[track_caller]
+        fn wait(&mut self, what: &str, is_there: impl Fn(&App) -> bool) {
+            let start = Instant::now();
+            loop {
+                self.turn();
+                if is_there(&self.app) {
+                    return println!("{:>5} ms  {}: {what}", start.elapsed().as_millis(), self.app.store.user.name);
+                }
+                let dialogs: Vec<String> = self.app.popups().map(|(_, popup)| popup.dialog_text().map_or_else(|| popup.title(&self.app), str::to_owned)).collect();
+                assert!(start.elapsed() < Duration::from_secs(8), "{}: waited for {what}; open: {dialogs:?}", self.app.store.user.name);
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// The first one invites the other one to become a member of their voice group.
+    #[track_caller]
+    fn make_member(a: &mut Person, b: &mut Person) {
+        if b.app.store.current_server().permission >= MEMBER {
+            return;
+        }
+        a.settle();
+        a.app.store.invite_member(a.app.member_named(&b.app.store.user.name).unwrap().user.id, "回來吧");
+        b.wait("the invitation", |app| !app.store.invitations.is_empty());
+        b.app.store.answer_invitations(&[b.app.store.invitations[0].server], true);
+        b.wait("being a member", |app| app.store.current_server().permission == MEMBER && app.store.invitations.is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn two_people() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
+        let (a_name, b_name) = (a.app.store.user.name.clone(), b.app.store.user.name.clone());
+
+        // The voice group: coming in, seeing each other, the events of it.
+        a.enter("80000001");
+        b.enter("80000001");
+        a.wait("the other one", |app| app.member_named(&b_name).is_some());
+        b.wait("the other one", |app| app.member_named(&a_name).is_some());
+        a.wait("the event that the other one came", |app| app.store.channel_events.iter().any(|event| event.kind == EventKind::Join));
+        let b_id = a.app.member_named(&b_name).unwrap().user.id;
+        let a_id = b.app.member_named(&a_name).unwrap().user.id;
+        assert!(a.app.store.current_server().permission >= SERVER_OWNER);
+        assert!(b.app.store.current_server().permission < SERVER_ADMIN);
+
+        // An earlier run may have stopped while the other one was no member.
+        make_member(&mut a, &mut b);
+
+        // Channels
+        let chat = b.app.channel_named("聊天");
+        b.app.store.enter_channel(chat, None);
+        b.wait("being in the channel", |app| app.store.channel == app.channel_named("聊天"));
+        a.wait("the other one in the channel", |app| app.member_named(&b_name).unwrap().channel == Some(app.channel_named("聊天")));
+        let chat = a.app.channel_named("聊天");
+        a.app.store.enter_channel(chat, None);
+        a.wait("being in the channel", |app| app.store.channel == app.channel_named("聊天"));
+
+        // Messages
+        a.app.store.send_channel_message("<p>你好 <strong>B</strong> &lt;b&gt;</p>");
+        b.wait("the message", |app| app.store.messages.iter().any(|message| message.content.contains("你好") && message.sender.as_ref().is_some_and(|sender| sender.name == a_name)));
+        a.wait("the own message", |app| app.store.messages.iter().any(|message| message.content.contains("你好")));
+        a.app.store.broadcast(None, "廣播測試".into());
+        b.wait("the broadcast", |app| app.store.action_message.as_ref().is_some_and(|message| message.content.contains("廣播測試")));
+
+        // What a moderator can do
+        a.app.store.set_nickname(b_id, Some("小B".into()));
+        b.wait("the nickname", |app| app.store.member(app.store.user.id).is_some_and(|member| member.nickname.as_deref() == Some("小B")));
+        a.app.store.mute(b_id, true, true);
+        a.wait("that the other one is muted", |app| app.store.member(b_id).unwrap().is_text_muted);
+        a.app.store.mute(b_id, true, false);
+        a.wait("that the other one may write", |app| !app.store.member(b_id).unwrap().is_text_muted);
+        // A channel on the top level is a category, which has administrators but no moderators.
+        a.app.store.set_permission(b_id, CHANNEL_ADMIN, true);
+        b.wait("being an administrator of the channel", |app| app.store.current_server().permission == CHANNEL_ADMIN);
+        a.app.store.set_permission(b_id, CHANNEL_ADMIN, false);
+        b.wait("being a member again", |app| app.store.current_server().permission == MEMBER);
+        a.app.store.set_nickname(b_id, None);
+        b.wait("no nickname", |app| app.store.member(app.store.user.id).is_some_and(|member| member.nickname.is_none()));
+
+        // The microphone
+        a.app.store.toggle_mic();
+        b.wait("who speaks", |app| app.store.queue == [a_id]);
+        b.app.store.toggle_mic();
+        a.wait("both", |app| app.store.queue.len() == 2);
+        a.app.store.toggle_mic();
+        a.wait("having no microphone", |app| app.store.queue_position().is_none());
+        b.wait("having the microphone", |app| app.store.queue_position() == Some(0));
+        b.app.store.toggle_mic();
+        b.wait("an empty queue", |app| app.store.queue.is_empty());
+
+        // Channels are made, changed, put in order and deleted.
+        a.app.store.create_channel("臨時".into(), None);
+        b.wait("the new channel", |app| app.store.channels.iter().any(|channel| channel.name == "臨時"));
+        a.settle();
+        let new = a.app.channel_named("臨時");
+        a.app.store.change_channel(new, |channel| (channel.name, channel.password, channel.visibility) = ("臨時二".into(), "1234".into(), Visibility::Private));
+        b.wait("the new name", |app| app.store.channels.iter().any(|channel| channel.name == "臨時二" && channel.visibility == Visibility::Private));
+        let private = b.app.channel_named("臨時二");
+        b.app.close_popups();
+        b.app.store.enter_channel(private, Some("9999"));
+        b.wait("that the password is wrong", |app| app.popups().next().is_some());
+        b.app.close_popups();
+        b.app.store.enter_channel(private, Some("1234"));
+        b.wait("being in the private channel", |app| app.store.channel == private);
+        a.settle();
+        let mut order: Vec<Id> = a.app.store.channels.iter().map(|channel| channel.id).collect();
+        order.retain(|id| *id != new);
+        order.insert(1, new);
+        a.app.store.order_channels(&order);
+        b.wait("the new order", |app| app.store.channels.get(1).is_some_and(|channel| channel.name == "臨時二"));
+        a.app.store.delete_channel(new);
+        b.wait("being back in the lobby", |app| app.store.current_channel().is_lobby && app.store.channels.iter().all(|channel| channel.name != "臨時二"));
+
+        // Settings of the voice group
+        let server = a.app.store.current_server();
+        a.app.store.edit_server(Server { slogan: "Rust 測試".into(), ..server.clone() });
+        b.wait("the slogan", |app| app.store.current_server().slogan == "Rust 測試");
+        a.settle();
+        a.app.store.edit_server(Server { slogan: server.slogan.clone(), ..a.app.store.current_server() });
+        b.wait("the old slogan", |app| app.store.current_server().slogan == server.slogan);
+        a.app.open(Popup::ServerSetting(server.id));
+        a.wait("all members", |app| app.store.roster(None).len() >= 2);
+        a.app.open(Popup::ChannelSetting(chat));
+        a.wait("the members of the channel", |app| app.store.roster(Some(chat)).len() >= 2);
+        a.app.close_popups();
+
+        // Out of the channel, out of the voice group, and back
+        a.app.store.move_member(b_id, chat);
+        b.wait("being moved", |app| app.store.channel == app.channel_named("聊天"));
+        a.settle();
+        a.app.store.remove_from_channel(b_id, time::now() + 60);
+        b.wait("being in the lobby", |app| app.store.current_channel().is_lobby);
+        a.app.store.unblock(b_id, Some(chat));
+        a.app.store.remove_member(b_id, time::now() + 60);
+        b.wait("being out", |app| app.store.server.is_none() && app.screen == Screen::Home);
+        a.wait("that the other one is out", |app| app.member_named(&b_name).is_none());
+        a.app.store.unblock(b_id, None);
+        a.settle();
+        b.settle();
+        b.app.close_popups();
+        // Being thrown out ends the membership, so the way back in is an invitation.
+        b.enter("80000001");
+        a.wait("the other one again", |app| app.member_named(&b_name).is_some());
+        make_member(&mut a, &mut b);
+
+        // Friends
+        a.settle();
+        if a.app.store.is_friend(b_id) {
+            a.app.store.delete_friend(b_id);
+        }
+        let old: Vec<Id> = a.app.store.friend_groups.iter().filter(|group| group.name == "測試分組").map(|group| group.id).collect();
+        old.into_iter().for_each(|id| a.app.store.delete_friend_group(id));
+        a.settle();
+        b.wait("no friend", |app| !app.store.is_friend(a_id));
+        b.app.search_user_for_test(&a.app.store.user.display_id);
+        b.wait("the application form", |app| app.popups().any(|(_, popup)| matches!(popup, Popup::ApplyFriend(_))));
+        b.app.store.apply_friend(a_id, "交個朋友", None);
+        a.wait("the friend application", |app| app.store.friend_applications.iter().any(|application| application.description == "交個朋友"));
+        a.app.store.create_friend_group("測試分組".into());
+        a.wait("the friend group", |app| app.store.friend_groups.iter().any(|group| group.name == "測試分組"));
+        let group = a.app.store.friend_groups.iter().find(|group| group.name == "測試分組").unwrap().id;
+        a.app.store.approve_friend(b_id, Some(group), "備註".into());
+        a.wait("the friend", |app| app.store.friend(b_id).is_some_and(|friend| friend.relation == Relation::Friend && friend.note == "備註" && friend.group == Some(group)));
+        b.wait("the friend", |app| app.store.is_friend(a_id));
+        a.wait("where the friend is", |app| app.store.friend(b_id).unwrap().server == app.store.server);
+        b.app.store.set_status(Status::Dnd);
+        a.wait("the friend's status", |app| app.store.friend(b_id).unwrap().user.status == Status::Dnd);
+        b.app.store.set_status(Status::Online);
+        b.app.store.edit_user(User { signature: format!("簽名 {}", time::now()), ..b.app.store.user.clone() });
+        a.wait("what the friend did", |app| app.store.activities.first().is_some_and(|activity| activity.content.starts_with("簽名")));
+
+        // Conversations
+        a.app.close_popups();
+        b.app.close_popups();
+        a.app.store.send_direct_message(b_id, "<p>私訊一</p>");
+        b.wait("the window of the conversation", |app| app.popups().any(|(_, popup)| *popup == Popup::DirectMessage(a_id)));
+        b.wait("the message in it", |app| app.store.direct_messages.iter().any(|(with, message)| *with == a_id && message.content.contains("私訊一")));
+        b.app.store.shake(a_id);
+        let nudge = i18n::t("message:receive-shake-window");
+        a.wait("the nudge", |app| app.store.direct_messages.iter().any(|(with, message)| *with == b_id && message.content == nudge));
+        a.app.close_popups();
+        a.app.open(Popup::ChatHistory(b_id));
+        a.wait("old messages", |app| app.store.history.as_ref().is_some_and(|history| history.total > 0 && history.messages.iter().any(|message| message.content.contains("私訊一"))));
+        a.app.open(Popup::UserInfo(b_id));
+        a.wait("the friend's voice groups", |app| app.store.shared.contains_key(&b_id));
+
+        // Clean up
+        a.app.store.delete_friend_group(group);
+        a.wait("no friend group", |app| app.store.friend_groups.iter().all(|other| other.id != group));
+        a.app.store.delete_friend(b_id);
+        b.wait("no friend", |app| !app.store.is_friend(a_id));
+        b.app.store.leave_server();
+        b.wait("the home page", |app| app.store.server.is_none() && app.screen == Screen::Home);
+        a.wait("the event that the other one left", |app| app.store.channel_events.first().is_some_and(|event| event.kind == EventKind::Leave));
+    }
+}

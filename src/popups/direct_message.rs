@@ -98,6 +98,9 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
                     let again = app.now + SHAKE_COOLDOWN;
                     app.win().set("shake-again", again.ceil() as i64);
                     app.store.shake(id);
+                    if !app.store.is_live() {
+                        app.shake(id);
+                    }
                 })),
         )
         .child(

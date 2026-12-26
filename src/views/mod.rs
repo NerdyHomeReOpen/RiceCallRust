@@ -144,7 +144,7 @@ fn main_menu() -> Vec<menu::Item> {
         .add(submenu("language-select", languages))
         .add(submenu("help-center", help))
         .add(item("network-diagnosis", |app, _| app.open(Popup::NetworkDiagnosis)))
-        .add(item("logout", |app, event| app.go(&event.ctx, Screen::Login)).icon("exit.svg"))
+        .add(item("logout", |app, event| app.log_out(&event.ctx, None)).icon("exit.svg"))
         .add(item("exit", |_, event| event.ctx.send_viewport_cmd_to(eframe::egui::ViewportId::ROOT, ViewportCommand::Close)))
         .build()
 }
@@ -206,14 +206,25 @@ pub fn tick(app: &mut App, ctx: &Context) {
         }
         is_due
     };
-    if app.screen == Screen::LoggingIn && wait(app.login_done_at) {
+    if app.screen == Screen::LoggingIn && !app.store.is_live() && wait(app.login_done_at) {
         app.go(ctx, Screen::Home);
     }
     if let Some((id, at)) = app.joining
         && wait(at)
     {
         app.joining = None;
-        app.enter_server(id);
+        if app.store.is_live() {
+            app.give_up_entering();
+        } else {
+            app.enter_server(id);
+        }
+    }
+    if app.search_at.is_some_and(wait) {
+        app.search_servers_now(false);
+    }
+    if app.store.action_ends_at.is_some_and(|at| wait(now + (at - crate::data::time::now()) as f64)) {
+        app.store.action_ends_at = None;
+        app.store.action_message = None;
     }
 }
 

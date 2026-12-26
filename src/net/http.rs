@@ -1,11 +1,13 @@
 //! HTTP requests to Main Service, with the rules of `shared/api-error.ts` for failures and repeats.
 
 use std::{
+    io::Cursor,
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
+use image::{ImageFormat, RgbaImage};
 use serde_json::Value;
 
 const MAX_RETRIES: u32 = 3;
@@ -97,6 +99,24 @@ impl Service {
         repeat(false, || {
             let request = self.agent.post(format!("{}{path}", self.base)).header("Authorization", self.authorization());
             read(request.content_type("application/json").send(body.to_string()))
+        })
+    }
+
+    /// Sends a picture as PNG; the service keeps it in its own format.
+    pub fn upload(&self, folder: &str, name: &str, pixels: &RgbaImage) -> Result<Value, Failure> {
+        const BOUNDARY: &str = "ricecall-rust-7f3a91c04e";
+        let mut body = Vec::new();
+        for (field, value) in [("folder", folder), ("imageName", name)] {
+            body.extend(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n").into_bytes());
+        }
+        body.extend(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{name}.png\"\r\nContent-Type: image/png\r\n\r\n").into_bytes());
+        let mut picture = Cursor::new(Vec::new());
+        pixels.write_to(&mut picture, ImageFormat::Png).map_err(|_| Failure::no_answer("message:upload-image-failed"))?;
+        body.extend(picture.into_inner());
+        body.extend(format!("\r\n--{BOUNDARY}--\r\n").into_bytes());
+        repeat(false, || {
+            let request = self.agent.post(format!("{}/upload/image", self.base)).header("Authorization", self.authorization());
+            read(request.content_type(format!("multipart/form-data; boundary={BOUNDARY}")).send(&body[..]))
         })
     }
 

@@ -280,6 +280,12 @@ impl Reader {
 // To HTML
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// The HTML of a text that was `old` before it was edited; a text that stayed the same keeps its old form.
+pub fn edited(old: &str, chars: &[Char]) -> String {
+    let new = to_html(chars);
+    if new == to_html(&from_html(old)) { old.to_owned() } else { new }
+}
+
 /// What the App sends or saves for the text of an editor.
 pub fn to_html(chars: &[Char]) -> String {
     let lines: Vec<&[Char]> = chars.split(|(c, _)| *c == '\n').collect();

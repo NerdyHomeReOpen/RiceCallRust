@@ -1,6 +1,6 @@
 //! The program: which windows are open, what each of them shows, and the frame loop.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::mpsc::Receiver};
 
 use eframe::egui::{self, Context, Rect, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, vec2};
 use serde_json::{Value, json};
@@ -11,6 +11,7 @@ use crate::{
     data::{self, Store},
     dom::{self, Dom, El, Event, Inputs},
     fonts, i18n,
+    net::{Incoming, http::Address},
     popups::Popup,
     storage, theme,
     tray::{Request, Tray},
@@ -75,6 +76,10 @@ pub struct Window {
     pub tables: HashMap<&'static str, TableState>,
     values: HashMap<&'static str, i64>,
     was_shown: bool,
+    /// It does not take the keyboard when it opens.
+    is_quiet: bool,
+    /// When it stops to shake after a nudge.
+    shakes_until: f64,
 }
 
 impl Window {
@@ -145,6 +150,16 @@ pub struct App {
     pub recent_colors: Vec<egui::Color32>,
     /// When to look for changes that belong into it.
     save_at: f64,
+    /// The service to sign in to; without one everything is made up.
+    pub address: Option<Address>,
+    /// What the threads of the session have to say.
+    pub inbox: Option<Receiver<Incoming>>,
+    /// When the connection was lost.
+    pub offline_since: Option<f64>,
+    /// How many milliseconds the service took for the last answer.
+    pub latency: Option<u32>,
+    /// When to look for voice groups with the typed text.
+    pub search_at: Option<f64>,
 }
 
 /// Changes are written this many seconds after the last one.
@@ -188,6 +203,11 @@ impl App {
             is_auto_idle: false,
             recent_colors: Vec::new(),
             save_at: 0.0,
+            address: None,
+            inbox: None,
+            offline_since: None,
+            latency: None,
+            search_at: None,
             main_size: MAIN_SIZE,
         };
         app.inputs.set("login/account", app.store.accounts[0].clone());
@@ -224,7 +244,32 @@ impl App {
         let mut window = Window { id: self.next_id, ..Default::default() };
         self.next_id += 1;
         popup.prepare(self, &mut window);
+        self.load_for(&popup);
         self.windows.push((window, Some(popup)));
+    }
+
+    /// Lets the front popup be the one whose handlers run.
+    #[cfg(test)]
+    pub fn current_for_test(&mut self) {
+        self.current = self.windows.len() - 1;
+    }
+
+    /// Shakes the window of a conversation for a moment.
+    pub fn shake(&mut self, with: data::Id) {
+        let until = self.now + 0.5;
+        if let Some((window, _)) = self.windows.iter_mut().find(|(_, popup)| *popup == Some(Popup::DirectMessage(with))) {
+            window.shakes_until = until;
+        }
+    }
+
+    /// Opens a popup that the user did not ask for: it does not take the keyboard, and one that is open stays where it is.
+    pub fn open_behind(&mut self, popup: Popup) {
+        if !self.popups().any(|(_, open)| open.is_same(&popup)) {
+            self.open(popup);
+            if let Some((window, _)) = self.windows.last_mut() {
+                window.is_quiet = true;
+            }
+        }
     }
 
     /// Closes the popup whose handler is running.
@@ -341,7 +386,7 @@ impl App {
             match request {
                 Request::Open => self.set_hidden(ctx, false),
                 Request::Logout => {
-                    self.go(ctx, Screen::Login);
+                    self.log_out(ctx, None);
                     self.set_hidden(ctx, false);
                 }
                 Request::Exit => ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close),
@@ -393,15 +438,25 @@ impl App {
 
     /// Starts entering a voice group; nothing happens when the user is in it already.
     pub fn join_server(&mut self, id: data::Id) {
-        if self.joining.is_none() && self.store.server != Some(id) {
+        if self.joining.is_some() || self.store.server == Some(id) {
+            return;
+        }
+        if self.store.is_live() {
+            self.ask_to_enter(id);
+        } else {
             self.joining = Some((id, self.now + 0.8));
         }
     }
 
     pub fn enter_server(&mut self, id: data::Id) {
         self.store.join_server(id);
-        self.screen = Screen::Server;
         self.inputs.set("message", "");
+        self.entered_server();
+    }
+
+    /// Shows the voice group the user came into.
+    pub fn entered_server(&mut self) {
+        self.screen = Screen::Server;
         if !self.store.current_server().announcement.is_empty() {
             self.open(Popup::ServerAnnouncement);
         }
@@ -423,7 +478,16 @@ impl App {
         let roots = self.view(index);
         let id = self.windows[index].0.id;
         let mut dom = std::mem::take(&mut self.windows[index].0.dom);
-        let acts = dom.show(ui, roots, &mut self.inputs);
+        let acts = if self.now < self.windows[index].0.shakes_until {
+            // A new place in each frame, up to five points away.
+            let step = (self.now * 60.0) as i32;
+            let offset = vec2((step * 7 % 11 - 5) as f32, (step * 5 % 11 - 5) as f32);
+            let mut shaken = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect().translate(offset)));
+            ui.ctx().request_repaint();
+            dom.show(&mut shaken, roots, &mut self.inputs)
+        } else {
+            dom.show(ui, roots, &mut self.inputs)
+        };
         self.windows[index].0.dom = dom;
         self.current = index;
         if let Some(card) = &mut self.windows[index].0.card {
@@ -465,7 +529,7 @@ impl App {
             let window = &mut self.windows[index].0;
             if !window.was_shown {
                 window.was_shown = true;
-                builder = builder.with_active(true);
+                builder = builder.with_active(!window.is_quiet);
                 if let Some(main) = ctx.input(|i| i.viewport().outer_rect) {
                     let offset = 18.0 * (index as f32 - 1.0);
                     builder = builder.with_position((main.center() - size / 2.0 + vec2(offset, offset)).max(egui::Pos2::ZERO));
@@ -525,7 +589,9 @@ fn resize_edges(ui: &Ui, rect: Rect) {
 impl eframe::App for App {
     /// Runs also while the main window is hidden.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.now = ctx.input(|i| i.time);
         self.answer_tray(ctx);
+        self.receive();
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -551,6 +617,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save();
+        self.say_goodbye();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

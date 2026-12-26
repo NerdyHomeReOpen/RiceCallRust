@@ -1,10 +1,13 @@
 //! What the screens show, and the changes a user can make to it.
 //!
-//! Screens only read [`Store`] and call its methods, so a real connection can replace [`fake`] later:
-//! it fills the same fields from the server's answers and sends the changes instead of applying them here.
+//! Screens only read [`Store`] and call its methods. Without a service [`fake`] fills it and changes apply right here;
+//! with one, [`live`] fills it from what the service sends, and changes are requests to it.
 
+mod changes;
 mod fake;
+pub mod live;
 pub mod time;
+pub mod wire;
 
 pub use fake::store as fake_store;
 
@@ -79,9 +82,9 @@ impl Gender {
 
 #[derive(Clone, Debug)]
 pub struct Badge {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub icon: &'static str,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -323,7 +326,7 @@ pub struct Announcement {
     pub title: String,
     pub image: String,
     pub content: String,
-    pub category: &'static str,
+    pub category: String,
     pub at: i64,
 }
 
@@ -343,7 +346,17 @@ pub struct ChannelEvent {
     pub at: i64,
 }
 
+/// One page of old messages, the oldest first.
+#[derive(Default)]
+pub struct History {
+    /// What it answers; another choice needs another page.
+    pub question: String,
+    pub messages: Vec<Message>,
+    pub total: usize,
+}
+
 /// The voice groups on a profile; `None` when the user does not show the list.
+#[derive(Clone, Debug, Default)]
 pub struct SharedServers {
     pub recent: Option<Vec<Server>>,
     pub joined: Option<Vec<Server>>,
@@ -359,7 +372,10 @@ pub struct Staff {
     pub discord: &'static str,
 }
 
+#[derive(Default)]
 pub struct Store {
+    /// The session with Main Service; `None` with made-up data.
+    pub live: Option<live::Live>,
     pub user: User,
     pub accounts: Vec<String>,
     pub friends: Vec<Friend>,
@@ -373,8 +389,20 @@ pub struct Store {
     pub server: Option<Id>,
     pub channel: Id,
     pub channels: Vec<Channel>,
+    /// Everybody in the voice group; with a service only those who are online.
     pub members: Vec<Member>,
+    /// With a service, all members for the settings of the voice group or of a channel.
+    pub server_roster: Vec<Member>,
+    pub channel_roster: Vec<Member>,
+    /// People who are in none of the other lists.
+    pub others: Vec<User>,
+    /// What other people show on their profile.
+    pub shared: std::collections::HashMap<Id, SharedServers>,
     pub member_applications: Vec<Application>,
+    /// Voice groups that have an application of the user to become a member.
+    pub applied: std::collections::HashSet<Id>,
+    /// The page of old messages that is shown, with a service.
+    pub history: Option<History>,
     pub channel_events: Vec<ChannelEvent>,
     pub messages: Vec<Message>,
     /// When the user came into the channel and last wrote there; guests have to wait after both.
@@ -382,9 +410,15 @@ pub struct Store {
     pub last_message_at: i64,
     /// The latest notice over the message field.
     pub action_message: Option<Message>,
+    /// When that notice goes away by itself.
+    pub action_ends_at: Option<i64>,
     pub direct_messages: Vec<(Id, Message)>,
     /// Users waiting for or holding the microphone, in order; the first one speaks.
     pub queue: Vec<Id>,
+    /// How many at its start speak without taking a turn.
+    pub queue_direct: usize,
+    /// Only moderators let the next one speak.
+    pub is_queue_controlled: bool,
     pub latency: u32,
     pub staff: Vec<Staff>,
     pub input_devices: Vec<String>,
@@ -421,11 +455,21 @@ impl Store {
     }
 
     pub fn member(&self, id: Id) -> Option<&Member> {
-        self.members.iter().find(|member| member.user.id == id)
+        self.members.iter().chain(&self.server_roster).chain(&self.channel_roster).find(|member| member.user.id == id)
     }
 
     pub fn member_mut(&mut self, id: Id) -> Option<&mut Member> {
         self.members.iter_mut().find(|member| member.user.id == id)
+    }
+
+    /// Members and blocked people for the settings of the voice group, or of a channel.
+    pub fn roster(&self, channel: Option<Id>) -> &[Member] {
+        match (&self.live, channel) {
+            (None, _) => &self.members,
+            (Some(_), None) => &self.server_roster,
+            (Some(live), Some(id)) if live.roster_channel == id => &self.channel_roster,
+            _ => &[],
+        }
     }
 
     pub fn friend(&self, id: Id) -> Option<&Friend> {
@@ -440,9 +484,10 @@ impl Store {
     pub fn user_by_id(&self, id: Id) -> Option<&User> {
         std::iter::once(&self.user)
             .chain(self.friends.iter().map(|friend| &friend.user))
-            .chain(self.members.iter().map(|member| &member.user))
+            .chain(self.members.iter().chain(&self.server_roster).chain(&self.channel_roster).map(|member| &member.user))
             .chain(self.friend_applications.iter().map(|application| &application.sender))
             .chain(self.member_applications.iter().map(|application| &application.sender))
+            .chain(&self.others)
             .find(|user| user.id == id)
     }
 
@@ -466,114 +511,15 @@ impl Store {
                 favorite: Some(list(&|server| server.is_favorite && server.permission < permission::SERVER_ADMIN)),
             };
         }
+        if self.is_live() {
+            // Until the answer is here nothing is said to be hidden.
+            return self.shared.get(&id).cloned().unwrap_or_else(|| SharedServers { recent: Some(Vec::new()), joined: Some(Vec::new()), favorite: Some(Vec::new()) });
+        }
         let some = |step: Id| list(&|server| (server.id + id).is_multiple_of(step));
         SharedServers {
             recent: Some(some(4).into_iter().take(4).collect()),
             joined: (id % 5 != 0).then(|| some(3)),
             favorite: (id % 2 != 0).then(Vec::new),
-        }
-    }
-
-    /// Changes the signed-in user wherever they are shown.
-    pub fn edit_user(&mut self, user: User) {
-        if let Some(member) = self.member_mut(user.id) {
-            member.user = user.clone();
-        }
-        self.user = user;
-    }
-
-    pub fn edit_server(&mut self, server: Server) {
-        if let Some(old) = self.servers.iter_mut().find(|old| old.id == server.id) {
-            *old = server;
-        }
-    }
-
-    pub fn edit_channel(&mut self, channel: Channel) {
-        if let Some(old) = self.channels.iter_mut().find(|old| old.id == channel.id) {
-            *old = channel;
-        }
-    }
-
-    pub fn create_server(&mut self, name: String, slogan: String, kind: ServerKind, avatar: String) {
-        let id = self.next_id();
-        self.servers.push(Server {
-            id,
-            name,
-            slogan,
-            kind,
-            avatar,
-            display_id: (10_000 + id).to_string(),
-            level: 1,
-            visibility: "public",
-            receive_apply: true,
-            founded_at: time::now(),
-            is_owned: true,
-            permission: permission::SERVER_OWNER,
-            ..Default::default()
-        });
-    }
-
-    pub fn answer_invitation(&mut self, id: Id, is_accepted: bool) {
-        self.invitations.retain(|invitation| invitation.server != id);
-        if let Some(server) = self.servers.iter_mut().find(|server| is_accepted && server.id == id) {
-            server.permission = server.permission.max(permission::MEMBER);
-        }
-    }
-
-    /// Puts the channels in the order of `ids`.
-    pub fn order_channels(&mut self, ids: &[Id]) {
-        self.channels.sort_by_key(|channel| ids.iter().position(|id| *id == channel.id).unwrap_or(usize::MAX));
-    }
-
-    /// Accepts or refuses someone who asked to become a member.
-    pub fn answer_member(&mut self, id: Id, is_accepted: bool) {
-        let Some(index) = self.member_applications.iter().position(|application| application.sender.id == id) else { return };
-        let user = self.member_applications.remove(index).sender;
-        if !is_accepted {
-            return;
-        }
-        match self.member_mut(id) {
-            Some(member) => member.permission = permission::MEMBER,
-            None => self.members.push(Member {
-                user,
-                nickname: None,
-                permission: permission::MEMBER,
-                contribution: 0,
-                joined_at: time::now(),
-                channel: None,
-                is_text_muted: false,
-                is_voice_muted: false,
-                is_speaking: false,
-                blocked_until: None,
-                channel_block: None,
-            }),
-        }
-    }
-
-    /// Shakes the window of a friend, which leaves a line in the conversation.
-    pub fn shake(&mut self, id: Id) {
-        let content = crate::i18n::t("message:send-shake-window");
-        self.direct_messages.push((id, Message { kind: MessageKind::Event, sender: None, content, at: time::now() }));
-    }
-
-    fn sender(&self) -> Sender {
-        let member = self.member(self.user.id);
-        Sender {
-            id: self.user.id,
-            name: member.map_or(self.user.name.as_str(), Member::display_name).to_owned(),
-            gender: self.user.gender,
-            permission: member.map_or(permission::GUEST, |member| member.permission),
-            vip: self.user.vip,
-            avatar: self.user.avatar.clone(),
-        }
-    }
-
-    pub fn send_channel_message(&mut self, content: &str) {
-        let content = content.trim();
-        if !content.is_empty() {
-            let message = Message { kind: MessageKind::General, sender: Some(self.sender()), content: content.to_owned(), at: time::now() };
-            self.messages.push(message);
-            self.last_message_at = time::now();
         }
     }
 
@@ -592,131 +538,15 @@ impl Store {
         !is_muted && !is_forbidden && !(is_guest && is_too_soon)
     }
 
-    pub fn send_direct_message(&mut self, to: Id, content: &str) {
-        let content = content.trim();
-        if !content.is_empty() {
-            let message = Message { kind: MessageKind::General, sender: Some(self.sender()), content: content.to_owned(), at: time::now() };
-            self.direct_messages.push((to, message));
-        }
-    }
-
-    pub fn join_server(&mut self, id: Id) {
-        self.server = Some(id);
-        self.channel_joined_at = time::now();
-        self.last_message_at = 0;
-        if let Some(server) = self.servers.iter_mut().find(|server| server.id == id) {
-            server.is_recent = true;
-        }
-    }
-
-    pub fn leave_server(&mut self) {
-        self.server = None;
-    }
-
-    /// An id that nothing has yet.
-    fn next_id(&self) -> Id {
-        let channels = self.channels.iter().map(|channel| channel.id);
-        let groups = self.friend_groups.iter().map(|group| group.id);
-        channels.chain(groups).chain(self.servers.iter().map(|server| server.id)).max().unwrap_or(0) + 1
-    }
-
-    pub fn create_channel(&mut self, name: String, category: Option<Id>) {
-        let id = self.next_id();
-        if let Some(parent) = self.channels.iter_mut().find(|channel| Some(channel.id) == category) {
-            parent.is_category = true;
-        }
-        self.channels.push(Channel { id, name, category, ..Default::default() });
-    }
-
-    /// Everybody inside goes to the lobby.
-    pub fn delete_channel(&mut self, id: Id) {
-        let lobby = self.channels.iter().find(|channel| channel.is_lobby).map_or(0, |channel| channel.id);
-        let is_gone = |channel: &Channel| channel.id == id || channel.category == Some(id);
-        let gone: Vec<Id> = self.channels.iter().filter(|channel| is_gone(channel)).map(|channel| channel.id).collect();
-        let inside: Vec<Id> = self.members.iter().filter(|member| member.channel.is_some_and(|id| gone.contains(&id))).map(|member| member.user.id).collect();
-        for user in inside {
-            self.move_member(user, lobby);
-        }
-        self.channels.retain(|channel| !gone.contains(&channel.id));
-    }
-
-    pub fn create_friend_group(&mut self, name: String) {
-        let id = self.next_id();
-        self.friend_groups.push(FriendGroup { id, name });
-    }
-
-    /// Takes a member out of the voice group and keeps them out until then; -1 is for good.
-    pub fn remove_member(&mut self, id: Id, until: i64) {
-        self.queue.retain(|user| *user != id);
-        if let Some(member) = self.member_mut(id) {
-            member.channel = None;
-            member.blocked_until = Some(until);
-        }
-    }
-
-    /// Sends a member from their channel to the lobby and keeps them out of the channel until then.
-    pub fn remove_from_channel(&mut self, id: Id, until: i64) {
-        let from = self.member(id).and_then(|member| member.channel);
-        if let Some(lobby) = self.channels.iter().find(|channel| channel.is_lobby).map(|channel| channel.id) {
-            self.move_member(id, lobby);
-        }
-        if let Some(member) = self.member_mut(id) {
-            member.channel_block = from.map(|from| (from, until));
-        }
-    }
-
     pub fn find_user(&self, query: &str) -> Option<&User> {
         let people = self.friends.iter().map(|friend| &friend.user).chain(self.members.iter().map(|member| &member.user));
         let people = people.chain(self.friend_applications.iter().map(|application| &application.sender));
         std::iter::once(&self.user).chain(people).find(|user| user.name == query || user.display_id == query)
     }
 
-    pub fn apply_friend(&mut self, id: Id) {
-        if self.friend(id).is_none()
-            && let Some(user) = self.user_by_id(id).cloned()
-        {
-            self.friends.push(Friend { user, note: String::new(), group: None, relation: Relation::Pending, is_blocked: false, server: None });
-        } else if let Some(friend) = self.friend_mut(id) {
-            friend.relation = Relation::Pending;
-        }
-    }
-
-    pub fn approve_friend(&mut self, id: Id, group: Option<Id>, note: String) {
-        let Some(index) = self.friend_applications.iter().position(|application| application.sender.id == id) else { return };
-        let user = self.friend_applications.remove(index).sender;
-        self.friends.retain(|friend| friend.user.id != id);
-        self.friends.push(Friend { user, note, group, relation: Relation::Friend, is_blocked: false, server: None });
-    }
-
-    pub fn move_member(&mut self, user: Id, to: Id) {
-        let from = self.member(user).and_then(|member| member.channel);
-        if from == Some(to) || self.channel_by_id(to).is_none_or(|channel| channel.visibility == Visibility::Readonly) {
-            return;
-        }
-        if let Some(member) = self.member_mut(user) {
-            member.channel = Some(to);
-        }
-        if user == self.user.id {
-            self.channel = to;
-            self.channel_joined_at = time::now();
-            self.last_message_at = 0;
-            self.queue.retain(|id| *id != user);
-        }
-        self.channel_events.insert(0, ChannelEvent { kind: EventKind::Move, member: user, from, to: Some(to), at: time::now() });
-    }
-
     /// Place in the microphone queue; 0 is speaking. Without a queue everyone who took the microphone speaks.
     pub fn queue_position(&self) -> Option<usize> {
-        let place = self.queue.iter().position(|id| *id == self.user.id)?;
+        let place = self.queue.iter().position(|id| *id == self.user.id)?.saturating_sub(self.queue_direct);
         Some(if self.current_channel().voice_mode == VoiceMode::Queue { place } else { 0 })
-    }
-
-    pub fn toggle_mic(&mut self) {
-        let user = self.user.id;
-        if self.queue.contains(&user) {
-            self.queue.retain(|id| *id != user);
-        } else {
-            self.queue.push(user);
-        }
     }
 }

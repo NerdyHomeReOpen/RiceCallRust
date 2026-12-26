@@ -112,7 +112,7 @@ fn account_field(app: &App, window: &Window) -> El {
             )
             .click(move |app, _| {
                 app.inputs.set("login/account", chosen);
-                app.inputs.set("login/password", "password");
+                app.inputs.set("login/password", if app.address.is_some() { "" } else { "password" });
                 app.win().set("accounts", 0);
             })
     }));
@@ -132,6 +132,9 @@ fn account_field(app: &App, window: &Window) -> El {
 fn submit(app: &mut App, ctx: &eframe::egui::Context) {
     if app.inputs.get("login/account").is_empty() || app.inputs.get("login/password").is_empty() {
         return;
+    }
+    if app.address.is_some() {
+        return app.log_in(ctx);
     }
     app.screen = Screen::LoggingIn;
     app.login_done_at = ctx.input(|i| i.time) + 1.2;
@@ -207,7 +210,10 @@ fn register(app: &App, window: &Window) -> El {
                 })
         }))
         .child(if can_submit {
-            div(BUTTON).text(t("register")).click(|app, _| {
+            div(BUTTON).text(t("register")).click(|app, event| {
+                if app.address.is_some() {
+                    return app.register(&event.ctx);
+                }
                 app.screen = Screen::Login;
                 let text = tf("message:register-success", &[app.inputs.get("register/email")]);
                 app.open(Popup::dialog(DialogKind::Success, text));

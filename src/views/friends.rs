@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     app::{App, Window},
-    data::{Activity, Friend, Id, Relation, Status, time},
+    data::{Activity, Friend, Id, Relation, Status, User, time},
     dom::{El, div, image, input, textarea},
     i18n::t,
     popups::Popup,
@@ -60,7 +60,8 @@ fn header(app: &App) -> El {
             div("flex gap-[5px] items-center w-[60%] h-[40px] px-[5px] py-[2px] ml-[100px] border border-transparent focus-within:border-border focus-within:rounded-[3px]")
                 .child(
                     textarea("signature", "flex-1 h-full").placeholder(t("signature-placeholder")).max_len(100).enter(|app, event| {
-                        app.store.user.signature = app.inputs.get("signature").to_owned();
+                        let signature = app.inputs.get("signature").to_owned();
+                        app.store.edit_user(User { signature, ..app.store.user.clone() });
                         event.ctx.memory_mut(|memory| memory.stop_text_input());
                     }),
                 )
@@ -252,9 +253,7 @@ fn friend_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
         .filter(|(group, _)| *group != friend.group)
         .map(|(group, name)| {
             named(name, move |app, _| {
-                if let Some(friend) = app.store.friend_mut(id) {
-                    friend.group = group;
-                }
+                app.store.move_friend(id, group);
             })
         })
         .collect();
@@ -269,7 +268,7 @@ fn friend_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
         .add_if(!is_stranger && !friend.is_blocked && !groups.is_empty(), submenu("edit-friend-friend-group", groups))
         .add(item(if friend.is_blocked { "unblock" } else { "block" }, move |app, _| app.open(Popup::block_user(app, id))))
         .add_if(is_friend, item("delete-friend", move |app, _| app.open(Popup::delete_friend(app, id))))
-        .add_if(friend.relation == Relation::Pending, item("delete-friend-application", move |app, _| app.store.friends.retain(|friend| friend.user.id != id)))
+        .add_if(friend.relation == Relation::Pending, item("delete-friend-application", move |app, _| app.store.delete_friend_application(id)))
         .build()
 }
 

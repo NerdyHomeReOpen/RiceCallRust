@@ -14,7 +14,10 @@ pub fn friends(app: &App) -> El {
         applications.len(),
         |app| {
             if !app.store.friend_applications.is_empty() {
-                app.open(Popup::confirm(t("confirm-reject-all-friend-application"), |app| app.store.friend_applications.clear()));
+                app.open(Popup::confirm(t("confirm-reject-all-friend-application"), |app| {
+                    let senders: Vec<_> = app.store.friend_applications.iter().map(|application| application.sender.id).collect();
+                    app.store.reject_friends(&senders);
+                }));
             }
         },
         applications.iter().map(application),
@@ -27,7 +30,10 @@ pub fn invitations(app: &App) -> El {
         invitations.len(),
         |app| {
             if !app.store.invitations.is_empty() {
-                app.open(Popup::confirm(t("confirm-reject-all-member-invitation"), |app| app.store.invitations.clear()));
+                app.open(Popup::confirm(t("confirm-reject-all-member-invitation"), |app| {
+                    let servers: Vec<_> = app.store.invitations.iter().map(|invitation| invitation.server).collect();
+                    app.store.answer_invitations(&servers, false);
+                }));
             }
         },
         invitations.iter().map(|item| invitation(app, item)),
@@ -76,9 +82,7 @@ fn application(application: &Application) -> El {
     let answers = div("flex items-center justify-end min-w-max h-[28px] cursor-pointer")
         .child(answer("accept", move |app| app.open(Popup::ApproveFriend(id))))
         .child(answer("reject", move |app| {
-            app.open(Popup::confirm(tf("confirm-reject-friend-application", &[&name]), move |app| {
-                app.store.friend_applications.retain(|application| application.sender.id != id);
-            }));
+            app.open(Popup::confirm(tf("confirm-reject-friend-application", &[&name]), move |app| app.store.reject_friends(&[id])));
         }));
     let chat = div("w-[30px] h-[28px] cursor-pointer")
         .child(div("w-full h-full bg-[url('/icon_notice_chat.svg')] bg-position-[0_0] bg-auto hover:bg-position-[-30px_0] active:bg-position-[-60px_0]"))
@@ -93,8 +97,8 @@ fn invitation(app: &App, invitation: &Invitation) -> El {
     let picture = div("w-[45px] h-[45px] mr-[15px] shrink-0 cursor-pointer bg-[url('/im/SecretaryLogo.svg')] bg-center bg-cover border border-border")
         .children(server.map(|server| image(server.avatar.clone(), "w-[43px] h-[43px]")));
     let answers = div("flex items-center justify-end min-w-max h-[28px] cursor-pointer")
-        .child(answer("accept", move |app| app.store.answer_invitation(id, true)))
-        .child(answer("reject", move |app| app.store.answer_invitation(id, false)));
+        .child(answer("accept", move |app| app.store.answer_invitations(&[id], true)))
+        .child(answer("reject", move |app| app.store.answer_invitations(&[id], false)));
     let name = server.map_or("", |server| server.name.as_str());
     row(picture, name, invitation.at, "invite-you-to-be-member", &invitation.description, div("row self-end w-auto!").child(answers))
 }

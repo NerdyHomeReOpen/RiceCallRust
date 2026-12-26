@@ -1,4 +1,4 @@
-//! RiceCall's desktop screens in pure Rust, with made-up data.
+//! RiceCall's desktop screens in pure Rust, with made-up data or with a Main Service on this computer.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
@@ -18,12 +18,24 @@ mod theme;
 mod tray;
 mod views;
 
+use net::http::Address;
+
+const DEFAULT_SERVER: &str = "http://localhost:4500";
+
 fn main() -> eframe::Result {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+    // `--server` signs in to a Main Service on this computer; without it everything is made up.
+    let address = match take_server(&mut arguments) {
+        Ok(address) => address,
+        Err(problem) => {
+            eprintln!("{problem}");
+            std::process::exit(2);
+        }
+    };
     if let [command, folder, scenes @ ..] = arguments.as_slice()
         && command == "--shots"
     {
-        return shots::run(folder.into(), scenes);
+        return shots::run(folder.into(), scenes, address);
     }
     let options = eframe::NativeOptions {
         viewport: app::window_builder(app::AUTH_SIZE, false).with_title("RiceCall"),
@@ -37,6 +49,9 @@ fn main() -> eframe::Result {
         let mut app = app::App::new(&cc.egui_ctx);
         app.restore(&cc.egui_ctx);
         app.connect_system(&cc.egui_ctx);
+        if let Some(address) = address {
+            app.use_service(address);
+        }
         // `--start home systemSetting` opens that page and that popup.
         if let [command, scenes @ ..] = arguments.as_slice()
             && command == "--start"
@@ -46,4 +61,13 @@ fn main() -> eframe::Result {
         Ok(Box::new(app))
     };
     eframe::run_native("RiceCall", options, Box::new(start))
+}
+
+/// Takes `--server [address]` out of the arguments.
+fn take_server(arguments: &mut Vec<String>) -> Result<Option<Address>, String> {
+    let Some(at) = arguments.iter().position(|argument| argument == "--server") else { return Ok(None) };
+    arguments.remove(at);
+    let has_address = arguments.get(at).is_some_and(|argument| argument.contains("://"));
+    let address = if has_address { arguments.remove(at) } else { DEFAULT_SERVER.to_owned() };
+    Address::parse(&address).map(Some)
 }

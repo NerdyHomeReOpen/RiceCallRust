@@ -2,6 +2,9 @@
 //!
 //! A scene may be followed by steps, so that clicks and hovers can be checked too:
 //! `home@move:100:60,wait:0.7` or `server@menu:120:300` or `login@click:300:200,type:abc`.
+//!
+//! With `--server`, the scene `live` goes on with one session: `live@login,wait:2,save:home,click:60:20,save:profile`.
+//! `login` takes `account:password` from the variable `RICECALL_LOGIN`, so that no command line shows it.
 
 use std::{
     collections::VecDeque,
@@ -14,6 +17,7 @@ use eframe::egui::{self, Context, Event, Key, Modifiers, PointerButton, Pos2, Ra
 use crate::{
     app::{self, App, Screen},
     fonts,
+    net::http::Address,
     popups::{DialogKind, Popup},
     views,
 };
@@ -74,12 +78,16 @@ struct Shooter {
     wait_until: f64,
     pointer: Pos2,
     events: Vec<Event>,
-    is_saving: bool,
+    /// The name of the picture that is being taken.
+    is_saving: Option<String>,
+    /// The main window is shown although a popup is open.
+    is_main: bool,
+    server: Option<Address>,
     /// The window's pixels, once they have been read.
     picture: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
 }
 
-pub fn run(folder: PathBuf, scenes: &[String]) -> eframe::Result {
+pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>) -> eframe::Result {
     let scenes: VecDeque<String> = scenes.iter().cloned().collect();
     std::fs::create_dir_all(&folder).expect("the folder for the pictures cannot be made");
     let options = eframe::NativeOptions {
@@ -103,7 +111,9 @@ pub fn run(folder: PathBuf, scenes: &[String]) -> eframe::Result {
             wait_until: 0.0,
             pointer: pos2(-1.0, -1.0),
             events: Vec::new(),
-            is_saving: false,
+            is_saving: None,
+            is_main: false,
+            server,
             picture: Default::default(),
         }))
     };
@@ -122,19 +132,26 @@ impl Shooter {
         self.app = App::new(ctx);
         self.app.set_locale(ctx, "zh-TW");
         self.app.apply_settings(ctx, Default::default());
-        if !prepare(&mut self.app, ctx, name) {
+        self.is_main = false;
+        if let Some(server) = self.server.clone().filter(|_| name == "live") {
+            self.app.use_service(server);
+        } else if !prepare(&mut self.app, ctx, name) {
             eprintln!("unknown scene {name}");
             return;
         }
-        self.size = match self.app.popups().last() {
-            Some((_, popup)) => popup.size(),
-            None if self.app.screen.is_auth() => app::AUTH_SIZE,
-            None => app::MAIN_SIZE,
-        };
-        self.current = Some((scene.replace([':', '@', ',', '/', ' ', '*'], "_"), steps.split(',').filter(|step| !step.is_empty()).map(str::to_owned).collect()));
+        let title = if name == "live" { "live".to_owned() } else { scene.replace([':', '@', ',', '/', ' ', '*'], "_") };
+        self.current = Some((title, steps.split(',').filter(|step| !step.is_empty()).map(str::to_owned).collect()));
         self.pointer = pos2(-1.0, -1.0);
         self.events.push(Event::PointerGone);
         self.frames = 0;
+    }
+
+    fn wanted_size(&self) -> Vec2 {
+        match self.app.popups().last() {
+            Some((_, popup)) if !self.is_main => popup.size(),
+            _ if self.app.screen.is_auth() => app::AUTH_SIZE,
+            _ => app::MAIN_SIZE,
+        }
     }
 
     fn step(&mut self, ctx: &Context, step: &str, now: f64) {
@@ -177,6 +194,18 @@ impl Shooter {
                 }
             }
             "wait" => self.wait_until = now + f64::from(number(1)),
+            "login" => {
+                let login = std::env::var("RICECALL_LOGIN").unwrap_or_default();
+                let (account, password) = login.split_once(':').unwrap_or_default();
+                self.app.inputs.set("login/account", account);
+                self.app.inputs.set("login/password", password);
+                self.app.log_in(ctx);
+            }
+            // Which window is seen: the front popup, or the main one behind it.
+            "main" => self.is_main = true,
+            "front" => self.is_main = false,
+            "close" => self.app.close_popups(),
+            "save" => self.save_as(ctx, parts[1]),
             "locale" => self.app.set_locale(ctx, parts[1]),
             "set" => {
                 let mut settings = self.app.settings.clone();
@@ -201,29 +230,34 @@ impl eframe::App for Shooter {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.request_repaint();
-        if self.is_saving {
-            let image = self.picture.lock().unwrap().take();
-            if let Some(image) = image {
-                self.save(&image);
-            }
+        let image = self.picture.lock().unwrap().take();
+        if let Some(image) = image
+            && let Some(name) = self.is_saving.take()
+        {
+            self.save(&name, &image);
         }
         if self.current.is_none() {
+            if self.is_saving.is_some() {
+                return;
+            }
             self.next_scene(&ctx);
             return;
         }
         let size = ui.max_rect().size();
+        self.size = self.wanted_size();
         if (size - self.size).abs().max_elem() > 0.5 {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.size));
             self.frames = 0;
         }
         self.app.now = ctx.input(|i| i.time);
-        self.app.main_size = if self.app.popups().next().is_some() { app::MAIN_SIZE } else { size };
-        let index = self.app.popups().count();
+        self.app.receive();
+        let index = if self.is_main { 0 } else { self.app.popups().count() };
+        self.app.main_size = if index > 0 { app::MAIN_SIZE } else { size };
         self.app.show(ui, index);
         views::tick(&mut self.app, &ctx);
         self.frames += 1;
         // Layout and pictures settle within a few frames.
-        if self.frames < 5 || self.app.now < self.wait_until || self.is_saving {
+        if self.frames < 5 || self.app.now < self.wait_until || self.is_saving.is_some() {
             return;
         }
         self.frames = 0;
@@ -231,18 +265,21 @@ impl eframe::App for Shooter {
         match self.current.as_mut().and_then(|(_, steps)| steps.pop_front()) {
             Some(step) => self.step(&ctx, &step, now),
             None => {
-                self.is_saving = true;
-                let picture = self.picture.clone();
-                ctx.request_screenshot(move |image| *picture.lock().unwrap() = Some(image));
+                let (name, _) = self.current.take().unwrap_or_default();
+                self.save_as(&ctx, &name);
             }
         }
     }
 }
 
 impl Shooter {
-    fn save(&mut self, image: &Arc<egui::ColorImage>) {
-        self.is_saving = false;
-        let Some((name, _)) = self.current.take() else { return };
+    fn save_as(&mut self, ctx: &Context, name: &str) {
+        self.is_saving = Some(name.to_owned());
+        let picture = self.picture.clone();
+        ctx.request_screenshot(move |image| *picture.lock().unwrap() = Some(image));
+    }
+
+    fn save(&mut self, name: &str, image: &Arc<egui::ColorImage>) {
         let bytes: Vec<u8> = image.pixels().iter().flat_map(|pixel| pixel.to_array()).collect();
         let [width, height] = image.resolution().map(|side| side as u32);
         let path = self.folder.join(format!("{name}.png"));

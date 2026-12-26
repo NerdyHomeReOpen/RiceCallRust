@@ -3,7 +3,7 @@
 use super::{DialogKind, Popup, button, button_if, dialog_icon, wrapper};
 use crate::{
     app::{App, Window, close},
-    data::{Id, Message, MessageKind, Relation, time},
+    data::{Id, Relation, Server, time},
     dom::{El, div, image, input, select, textarea},
     i18n::{t, tf},
     views::{
@@ -97,9 +97,10 @@ fn channel_password(window: &Window, id: Id) -> El {
         ),
         vec![
             button("confirm", move |app, _| {
+                let key = app.win().key("text");
+                let password = app.inputs.get(&key).to_owned();
                 app.close();
-                let user = app.store.user.id;
-                app.store.move_member(user, id);
+                app.store.enter_channel(id, Some(&password));
             }),
             button("cancel", close),
         ],
@@ -141,9 +142,7 @@ fn edit_channel_name(app: &App, window: &Window, id: Id) -> El {
     let name = text_of(app, window, "text");
     let save = button_if(!name.is_empty(), "save", move |app, _| {
         app.close();
-        if let Some(channel) = app.store.channels.iter_mut().find(|channel| channel.id == id) {
-            channel.name = name;
-        }
+        app.store.change_channel(id, |channel| channel.name = name);
     });
     one_field(window, t("channel-name-label"), 32, vec![save, button("cancel", close)])
 }
@@ -152,9 +151,7 @@ fn edit_friend_group_name(app: &App, window: &Window, id: Id) -> El {
     let name = text_of(app, window, "text");
     let save = button_if(!name.is_empty(), "save", move |app, _| {
         app.close();
-        if let Some(group) = app.store.friend_groups.iter_mut().find(|group| group.id == id) {
-            group.name = name;
-        }
+        app.store.rename_friend_group(id, name);
     });
     one_field(window, t("please-input-friend-group-name"), 32, vec![save, button("cancel", close)])
 }
@@ -167,9 +164,7 @@ fn edit_friend_note(app: &App, window: &Window, id: Id) -> El {
         vec![
             button("save", move |app, _| {
                 app.close();
-                if let Some(friend) = app.store.friend_mut(id) {
-                    friend.note = note;
-                }
+                app.store.note_friend(id, note);
             }),
             button("cancel", close),
         ],
@@ -181,11 +176,7 @@ fn edit_nickname(app: &App, window: &Window, id: Id) -> El {
     let nickname = Some(text_of(app, window, "text")).filter(|nickname| !nickname.is_empty());
     let apply = {
         let nickname = nickname.clone();
-        move |app: &mut App| {
-            if let Some(member) = app.store.member_mut(id) {
-                member.nickname = nickname;
-            }
-        }
+        move |app: &mut App| app.store.set_nickname(id, nickname)
     };
     let submit = apply.clone();
     wrapper(
@@ -221,19 +212,12 @@ fn search_user(app: &App, window: &Window) -> El {
         ),
         vec![
             button_if(has_query, "confirm", move |app, _| {
+                if app.store.is_live() {
+                    return app.search_user(query);
+                }
                 let found = app.store.find_user(&query).map(|user| user.id);
-                let is_friend = |id: Id| app.store.friend(id).is_some_and(|friend| friend.relation == Relation::Friend);
-                let error = match found {
-                    None => 1,
-                    Some(id) if id == app.store.user.id => 3,
-                    Some(id) if is_friend(id) => 2,
-                    Some(id) => {
-                        app.close();
-                        app.open(Popup::ApplyFriend(id));
-                        return;
-                    }
-                };
-                app.win().set("error", error);
+                let window = app.win().id;
+                app.show_found_user(window, found);
             }),
             button("cancel", close),
         ],
@@ -326,9 +310,8 @@ fn member_application_setting(app: &App, window: &Window, id: Id) -> El {
         vec![
             button("confirm", move |app, _| {
                 app.close();
-                if let Some(server) = app.store.servers.iter_mut().find(|server| server.id == id) {
-                    server.receive_apply = is_on;
-                    server.apply_notice = notice;
+                if let Some(server) = app.store.server_by_id(id).cloned() {
+                    app.store.edit_server(Server { receive_apply: is_on, apply_notice: notice, ..server });
                 }
             }),
             button("cancel", close),
@@ -338,7 +321,7 @@ fn member_application_setting(app: &App, window: &Window, id: Id) -> El {
 
 fn approve_friend(app: &App, window: &Window, id: Id) -> El {
     let note = text_of(app, window, "text");
-    let group = (window.get("group") as usize).checked_sub(1).and_then(|index| app.store.friend_groups.get(index)).map(|group| group.id);
+    let group = chosen_group(app, window);
     wrapper(
         div("dialog-content col")
             .child(friend_group_choice(app, window))
@@ -351,6 +334,10 @@ fn approve_friend(app: &App, window: &Window, id: Id) -> El {
             button("cancel", close),
         ],
     )
+}
+
+fn chosen_group(app: &App, window: &Window) -> Option<Id> {
+    (window.get("group") as usize).checked_sub(1).and_then(|index| app.store.friend_groups.get(index)).map(|group| group.id)
 }
 
 fn friend_group_choice(app: &App, window: &Window) -> El {
@@ -399,15 +386,16 @@ fn apply_friend(app: &App, window: &Window, id: Id) -> El {
     let Some(user) = app.store.user_by_id(id) else { return div("popup-wrapper") };
     let name = div("link-text").text(user.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id)));
     let is_sent = app.store.friend(id).is_some_and(|friend| friend.relation == Relation::Pending);
+    let group = chosen_group(app, window);
     application(
         window,
         vec![label(t("apply-friend-label")), person(user.avatar.clone(), name, user.display_id.clone())],
         Some(friend_group_choice(app, window)),
         "friend-application-sent",
         is_sent,
-        move |app, _| {
-            app.store.apply_friend(id);
-            app.open(Popup::dialog(DialogKind::Success, "message:send-friend-application-success"));
+        move |app, note| {
+            app.store.apply_friend(id, &note, group);
+            app.say_sent("message:send-friend-application-success");
         },
         app,
     )
@@ -424,10 +412,10 @@ fn apply_member(app: &App, window: &Window, id: Id) -> El {
         ],
         None,
         "member-application-sent",
-        app.main_window().is("member-applied"),
-        |app, _| {
-            app.main_window_mut().set("member-applied", 1);
-            app.open(Popup::dialog(DialogKind::Success, "message:send-member-application-success"));
+        app.store.applied.contains(&id),
+        move |app, note| {
+            app.store.apply_member(id, &note);
+            app.say_sent("message:send-member-application-success");
         },
         app,
     )
@@ -442,7 +430,10 @@ fn invite_member(app: &App, window: &Window, id: Id) -> El {
         None,
         "member-invitation-sent",
         false,
-        |app, _| app.open(Popup::dialog(DialogKind::Success, "message:send-member-invitation-success")),
+        move |app, note| {
+            app.store.invite_member(id, &note);
+            app.say_sent("message:send-member-invitation-success");
+        },
         app,
     )
 }
@@ -570,9 +561,7 @@ fn server_broadcast(app: &App, window: &Window, channel: Id) -> El {
         vec![
             button_if(!text.is_empty(), "confirm", move |app, _| {
                 app.close();
-                if is_everywhere || app.store.channel == channel {
-                    app.store.action_message = Some(Message { kind: MessageKind::Alert, sender: None, content: text, at: time::now() });
-                }
+                app.store.broadcast((!is_everywhere).then_some(channel), text);
             }),
             button("cancel", close),
         ],

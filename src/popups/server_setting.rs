@@ -58,7 +58,7 @@ fn save(app: &mut App) {
     let announcement = window.key("announcement");
     let Draft::Server(server) = std::mem::take(&mut window.draft) else { return };
     let [name, slogan, description] = keys.map(|key| app.inputs.get(&key).to_owned());
-    let announcement = rich::to_html(&app.inputs.rich(&announcement));
+    let announcement = rich::edited(&server.announcement, &app.inputs.rich(&announcement));
     app.close();
     app.store.edit_server(Server { name, slogan, description, announcement, ..*server });
 }
@@ -66,8 +66,8 @@ fn save(app: &mut App) {
 pub fn view(app: &App, window: &Window) -> El {
     let Draft::Server(server) = &window.draft else { return div("popup-wrapper") };
     let is_read_only = server.permission < permission::SERVER_ADMIN;
-    let members: Vec<&Member> = app.store.members.iter().filter(|member| (permission::MEMBER..=permission::SERVER_OWNER).contains(&member.permission)).collect();
-    let blocked: Vec<&Member> = app.store.members.iter().filter(|member| member.is_blocked()).collect();
+    let members: Vec<&Member> = app.store.roster(None).iter().filter(|member| (permission::MEMBER..=permission::SERVER_OWNER).contains(&member.permission)).collect();
+    let blocked: Vec<&Member> = app.store.roster(None).iter().filter(|member| member.is_blocked()).collect();
     let applications = app.store.member_applications.len();
 
     let mut titles = vec![t("server-info"), t("server-announcement")];
@@ -87,7 +87,7 @@ pub fn view(app: &App, window: &Window) -> El {
         4 => application_page(app, window, server.id),
         _ => div("col")
             .child(title_row(format!("{} ({})", t("blacklist"), blocked.len()), search(window, "blocked")))
-            .child(blocked_table(app, window, &BLOCKED_TABLE, blocked, |member| member.blocked_until, unblock)),
+            .child(blocked_table(app, window, &BLOCKED_TABLE, blocked, |member| member.blocked_until, None)),
     };
     let can_save = !app.inputs.get(&window.key("name")).trim().is_empty();
     let buttons = if is_read_only { vec![button("close", close)] } else { vec![button_if(can_save, "save", |app, _| save(app)), button("cancel", close)] };
@@ -215,18 +215,14 @@ fn member_menu(app: &App, id: Id) -> Vec<Item> {
         .build()
 }
 
-fn unblock(member: &mut Member) {
-    member.blocked_until = None;
-}
-
-/// People who may not come in; `until` says how long and `unblock` ends it.
+/// People who may not come into the voice group or `channel`; `until` says how long.
 pub fn blocked_table(
     app: &App,
     window: &Window,
     table: &Table,
     mut members: Vec<&Member>,
     until: fn(&Member) -> Option<i64>,
-    unblock: fn(&mut Member),
+    channel: Option<Id>,
 ) -> El {
     members.retain(|member| matches(app, window, table.name, &[&member.user.name, member.display_name()]));
     let members = table.sorted(window, members, |member, column| match column {
@@ -246,7 +242,7 @@ pub fn blocked_table(
                 Items::default()
                     .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
                     .add(item("unblock", move |app, _| {
-                        let popup = Popup::unblock_member(app, id, unblock);
+                        let popup = Popup::unblock_member(app, id, channel);
                         app.open(popup);
                     }))
                     .build()

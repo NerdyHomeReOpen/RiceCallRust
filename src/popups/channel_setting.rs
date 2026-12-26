@@ -48,7 +48,7 @@ fn save(app: &mut App) {
     let announcement = window.key("announcement");
     let Draft::Channel(channel) = std::mem::take(&mut window.draft) else { return };
     let [name, password] = keys.map(|key| app.inputs.get(&key).to_owned());
-    let announcement = rich::to_html(&app.inputs.rich(&announcement));
+    let announcement = rich::edited(&channel.announcement, &app.inputs.rich(&announcement));
     // The lobby keeps its name, which every App translates.
     let name = if channel.is_lobby { channel.name.clone() } else { name };
     app.close();
@@ -58,8 +58,8 @@ fn save(app: &mut App) {
 pub fn view(app: &App, window: &Window) -> El {
     let Draft::Channel(channel) = &window.draft else { return div("popup-wrapper") };
     let is_read_only = app.store.current_server().permission < permission::CHANNEL_MOD;
-    let members = &app.store.members;
     let id = channel.id;
+    let members = app.store.roster(Some(id));
     let moderators: Vec<&Member> = members.iter().filter(|member| (permission::CHANNEL_MOD..permission::SERVER_ADMIN).contains(&member.permission)).collect();
     let blocked: Vec<&Member> = members.iter().filter(|member| member.is_blocked_in(id)).collect();
 
@@ -88,7 +88,7 @@ pub fn view(app: &App, window: &Window) -> El {
             &BLOCKED_TABLE,
             blocked,
             |member| member.channel_block.map(|(_, until)| until),
-            |member| member.channel_block = None,
+            Some(id),
         )),
     };
     let can_save = !app.inputs.get(&window.key("name")).trim().is_empty();

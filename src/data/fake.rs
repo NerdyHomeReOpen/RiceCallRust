@@ -6,9 +6,10 @@ const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
-const ANCHOR: Badge = Badge { name: "certified-anchor", description: "certified-anchor-description", icon: "icon_song.svg" };
-const VOICE: Badge = Badge { name: "certified-good-voice", description: "certified-good-voice-description", icon: "golden_pea.svg" };
-const COLLECTION: Badge = Badge { name: "holy-night-collection", description: "holy-night-collection-description", icon: "silver_pea.svg" };
+/// A badge that the App can translate.
+fn badge(name: &str, icon: &str) -> Badge {
+    Badge { name: name.into(), description: format!("{name}-description"), icon: icon.into() }
+}
 
 fn user(id: Id, name: &str, gender: Gender, level: u32, vip: u32, status: Status, signature: &str) -> User {
     User {
@@ -52,9 +53,12 @@ fn people() -> Vec<User> {
         user(15, "路過的訪客", Male, 1, 0, Online, ""),
         user(16, "豆花", Female, 5, 0, Online, "加粉圓"),
     ];
-    people[0].badges = vec![ANCHOR, COLLECTION];
-    people[1].badges = vec![ANCHOR, VOICE, COLLECTION];
-    people[6].badges = vec![VOICE];
+    let anchor = || badge("certified-anchor", "icon_song.svg");
+    let voice = || badge("certified-good-voice", "golden_pea.svg");
+    let collection = || badge("holy-night-collection", "silver_pea.svg");
+    people[0].badges = vec![anchor(), collection()];
+    people[1].badges = vec![anchor(), voice(), collection()];
+    people[6].badges = vec![voice()];
     people[9].is_verified = true;
     people
 }
@@ -280,11 +284,11 @@ pub fn store() -> Store {
         (4, message(member(4), "晚上打遊戲嗎？", now() - 3 * HOUR)),
     ];
 
-    let announcement = |title: &str, category: &'static str, days: i64, content: &str| Announcement {
+    let announcement = |title: &str, category: &str, days: i64, content: &str| Announcement {
         title: title.into(),
         image: String::new(),
         content: content.into(),
-        category,
+        category: category.into(),
         at: now() - days * DAY,
     };
     let announcements = vec![
@@ -323,7 +327,6 @@ pub fn store() -> Store {
         ],
         announcements,
         servers: servers(),
-        server: None,
         channel: 1,
         channels: channels(),
         member_applications: vec![
@@ -333,8 +336,6 @@ pub fn store() -> Store {
         channel_events,
         messages,
         channel_joined_at: now(),
-        last_message_at: 0,
-        action_message: None,
         direct_messages,
         queue: vec![12, 10, 13],
         latency: 38,
@@ -348,6 +349,7 @@ pub fn store() -> Store {
         output_devices: ["內建喇叭", "USB 耳機"].map(Into::into).to_vec(),
         friends,
         members,
+        ..Default::default()
     }
 }
 

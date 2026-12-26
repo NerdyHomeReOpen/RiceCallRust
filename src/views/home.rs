@@ -89,12 +89,14 @@ fn search_bar(app: &App, window: &Window) -> El {
         .child(
             input("home/search", "flex-1 px-[10px] py-[5px] h-[27px] text-text-color-quinary border border-border rounded-[5px]")
                 .placeholder(t("search-server-placeholder"))
-                .change(|app, _| app.win().set("search-hidden", 0))
+                .change(|app, _| {
+                    app.win().set("search-hidden", 0);
+                    app.search_servers();
+                })
                 .enter(|app, _| {
                     let text = app.inputs.get("home/search").trim().to_owned();
-                    if let Some(id) = app.store.servers.iter().find(|server| server.display_id == text).map(|server| server.id) {
-                        app.inputs.set("home/search", "");
-                        app.join_server(id);
+                    if !app.enter_number(&text) && app.store.is_live() {
+                        app.search_servers_now(true);
                     }
                 }),
         )
@@ -240,13 +242,11 @@ fn card_menu(app: &App, id: crate::data::Id) -> Vec<super::menu::Item> {
 }
 
 pub fn toggle_favorite(app: &mut App, id: crate::data::Id) {
-    if let Some(server) = app.store.servers.iter_mut().find(|server| server.id == id) {
-        server.is_favorite = !server.is_favorite;
-    }
+    app.store.toggle_favorite(id);
 }
 
 fn announcement_view(announcement: &Announcement) -> El {
-    let category = match announcement.category {
+    let category = match announcement.category.as_str() {
         "update" => "text-badge-update bg-badge-update-bg border-badge-update",
         "system" => "text-badge-system bg-badge-system-bg border-badge-system",
         "event" => "text-badge-event bg-badge-event-bg border-badge-event",
@@ -258,7 +258,7 @@ fn announcement_view(announcement: &Announcement) -> El {
             div("flex flex-col w-[60%] h-[80%] px-[10px] overflow-y-auto bg-background border border-border rounded-[5px] shadow-drop")
                 .child(
                     div("sticky z-100 flex flex-row gap-[10px] shrink-0 items-center justify-start py-[10px] text-[16px] font-bold bg-background border-b border-b-border")
-                        .child(div("min-w-[50px] px-[10px] py-[5px] text-center border-2 rounded-[5px]").class(category).text(t(announcement.category)))
+                        .child(div("min-w-[50px] px-[10px] py-[5px] text-center border-2 rounded-[5px]").class(category).text(t(&announcement.category)))
                         .child(div("flex-5 text-[16px]").text(announcement.title.clone()))
                         .child(div("flex-1 text-[12px] text-text-color-quinary text-right").text(time::date(announcement.at))),
                 )

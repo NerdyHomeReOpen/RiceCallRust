@@ -18,6 +18,33 @@ const GROUP_SECONDS: i64 = 5 * 60;
 const PAGE_SIZE: usize = 100;
 const RANGES: [(i64, &str); 3] = [(7, "chat-history-last-week"), (30, "chat-history-last-month"), (90, "chat-history-last-three-months")];
 
+/// Which page of old messages the window asks for.
+#[derive(Debug)]
+pub struct Wanted {
+    pub is_channel: bool,
+    pub target: Id,
+    /// The start of the day this many days ago, so that it stays the same while the window is open.
+    pub since: i64,
+    pub keyword: String,
+    pub page: usize,
+    /// Another channel has other messages.
+    _place: Option<(Id, Id)>,
+}
+
+impl Wanted {
+    pub fn of(app: &App, window: &Window) -> Self {
+        let is_channel = window.is("channel");
+        Self {
+            is_channel,
+            target: window.get("target") as Id,
+            since: (time::now() / DAY - RANGES[window.get("range") as usize].0) * DAY,
+            keyword: app.inputs.get(&window.key("keyword")).to_owned(),
+            page: window.get("page").max(1) as usize,
+            _place: app.store.server.filter(|_| is_channel).map(|server| (server, app.store.channel)),
+        }
+    }
+}
+
 pub fn prepare(window: &mut Window, id: Id) {
     window.set("target", i64::from(id));
     window.set("page", 1);
@@ -49,6 +76,14 @@ pub fn view(app: &App, window: &Window) -> El {
     let page = (window.get("page") as usize).clamp(1, pages);
     let end = found.len() - (page - 1) * PAGE_SIZE;
     let shown = &found[end.saturating_sub(PAGE_SIZE)..end];
+    // The service searches and divides by itself.
+    let read: Vec<&Message> = app.store.history.iter().flat_map(|history| &history.messages).collect();
+    let (shown, page, pages) = if app.store.is_live() {
+        let pages = app.store.history.as_ref().map_or(1, |history| history.total.div_ceil(PAGE_SIZE).max(1));
+        (&read[..], window.get("page").max(1) as usize, pages)
+    } else {
+        (shown, page, pages)
+    };
 
     div("popup-wrapper").child(
         div("popup-body").child(

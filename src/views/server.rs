@@ -262,10 +262,7 @@ pub fn join_channel(app: &mut App, id: Id) {
     match app.store.channel_by_id(id).map(|channel| channel.visibility) {
         Some(Visibility::Private) if level < CHANNEL_MOD => app.open(Popup::ChannelPassword(id)),
         Some(Visibility::Member) if level < MEMBER => {}
-        _ => {
-            let user = app.store.user.id;
-            app.store.move_member(user, id);
-        }
+        _ => app.store.enter_channel(id, None),
     }
 }
 
@@ -376,11 +373,7 @@ pub fn member_management(app: &App, id: Id) -> menu::Item {
     let is_in_category = member.and_then(|m| m.channel).and_then(|id| app.store.channel_by_id(id)).is_some_and(|channel| channel.category.is_some());
     let change = |set: &'static str, unset: &'static str, wanted: u8| {
         let is_set = level >= wanted;
-        item(if is_set { unset } else { set }, move |app, _| {
-            if let Some(member) = app.store.member_mut(id) {
-                member.permission = if is_set { MEMBER } else { wanted };
-            }
-        })
+        item(if is_set { unset } else { set }, move |app, _| app.store.set_permission(id, wanted, !is_set))
     };
     let items = Items::default()
         .add_if(own >= SERVER_ADMIN && (MEMBER..SERVER_OWNER).contains(&level), item("terminate-member", move |app, _| app.open(Popup::terminate_member(app, id))))
@@ -397,7 +390,7 @@ fn member_menu(app: &App, id: Id) -> Vec<menu::Item> {
     let rights = Rights::over(app, id);
     let items = Items::default()
         .add_if(!rights.is_self && !rights.is_in_same_channel, item("join-user-channel", move |app, _| join_channel(app, channel)))
-        .add_if(!rights.is_self && is_queue && rights.is_moderator, item("add-to-queue", move |app, _| app.store.queue.push(id)).disabled(app.store.queue.contains(&id)));
+        .add_if(!rights.is_self && is_queue && rights.is_moderator, item("add-to-queue", move |app, _| app.store.add_to_queue(id)).disabled(app.store.queue.contains(&id)));
     person_items(app, id, items, rights.can_move && !rights.is_in_same_channel)
 }
 
@@ -405,11 +398,11 @@ fn queue_menu(app: &App, id: Id, place: usize) -> Vec<menu::Item> {
     let is_moderator = Rights::over(app, id).is_moderator;
     let last = app.store.queue.len().saturating_sub(1);
     let items = Items::default()
-        .add_if(place == 0 && is_moderator, item("increase-queue-time", |_, _| {}))
-        .add_if(place > 1 && is_moderator, item("move-up-queue", move |app, _| app.store.queue.swap(place, place - 1)))
-        .add_if(place > 0 && place < last && is_moderator, item("move-down-queue", move |app, _| app.store.queue.swap(place, place + 1)))
-        .add_if(is_moderator, item("remove-from-queue", move |app, _| app.store.queue.retain(|member| *member != id)))
-        .add_if(is_moderator, item("clear-queue", |app, _| app.store.queue.truncate(1)))
+        .add_if(place == 0 && is_moderator, item("increase-queue-time", move |app, _| app.store.add_queue_time(id)))
+        .add_if(place > 1 && is_moderator, item("move-up-queue", move |app, _| app.store.move_in_queue(id, place, place - 1)))
+        .add_if(place > 0 && place < last && is_moderator, item("move-down-queue", move |app, _| app.store.move_in_queue(id, place, place + 1)))
+        .add_if(is_moderator, item("remove-from-queue", move |app, _| app.store.remove_from_queue(id)))
+        .add_if(is_moderator, item("clear-queue", |app, _| app.store.clear_queue()))
         .add(separator());
     person_items(app, id, items, false)
 }
@@ -423,11 +416,6 @@ fn person_items(app: &App, id: Id, items: Items, can_move: bool) -> Vec<menu::It
     let is_muted = app.muted.contains(&id);
     let own = app.store.current_server().permission;
     let server = app.store.current_server().id;
-    let change = move |app: &mut App, change: fn(&mut Member)| {
-        if let Some(member) = app.store.member_mut(id) {
-            change(member);
-        }
-    };
     items
         .add_if(!rights.is_self, item("direct-message", move |app, _| app.open(Popup::DirectMessage(id))))
         .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
@@ -444,8 +432,8 @@ fn person_items(app: &App, id: Id, items: Items, can_move: bool) -> Vec<menu::It
         .add(separator())
         .add_if(can_move, item("move-to-channel", move |app, _| app.store.move_member(id, app.store.channel)))
         .add(separator())
-        .add_if(rights.can_mute, item(if is_voice_muted { "unforbid-voice" } else { "forbid-voice" }, move |app, _| change(app, |m| m.is_voice_muted = !m.is_voice_muted)))
-        .add_if(rights.can_mute, item(if is_text_muted { "unforbid-text" } else { "forbid-text" }, move |app, _| change(app, |m| m.is_text_muted = !m.is_text_muted)))
+        .add_if(rights.can_mute, item(if is_voice_muted { "unforbid-voice" } else { "forbid-voice" }, move |app, _| app.store.mute(id, false, !is_voice_muted)))
+        .add_if(rights.can_mute, item(if is_text_muted { "unforbid-text" } else { "forbid-text" }, move |app, _| app.store.mute(id, true, !is_text_muted)))
         .add_if(rights.can_kick_from_channel, item("kick-channel", move |app, _| app.open(Popup::KickFromChannel(id))))
         .add_if(rights.can_kick_from_server, item("kick-server", move |app, _| app.open(Popup::KickFromServer(id))))
         .add_if(rights.can_kick_from_server, item("block", move |app, _| app.open(Popup::BlockMember(id))))
@@ -486,12 +474,7 @@ fn channel_menu(app: &App, id: Id) -> Vec<menu::Item> {
         .add(separator())
         .add_if(
             !channel.is_reception && own >= SERVER_ADMIN,
-            item("set-reception-lobby", move |app, _| {
-                for channel in &mut app.store.channels {
-                    channel.is_reception = channel.id == id;
-                }
-            })
-            .disabled(is_closed || channel.visibility == Visibility::Private),
+            item("set-reception-lobby", move |app, _| app.store.set_reception(id)).disabled(is_closed || channel.visibility == Visibility::Private),
         )
         .build()
 }
@@ -691,23 +674,13 @@ fn toolbar(app: &App, window: &Window) -> El {
 fn voice_mode_menu(app: &App) -> Vec<menu::Item> {
     let channel = app.store.current_channel();
     let id = channel.id;
-    let set = move |app: &mut App, mode: VoiceMode| {
-        if let Some(channel) = app.store.channels.iter_mut().find(|channel| channel.id == id) {
-            channel.voice_mode = mode;
-        }
-    };
-    let choice = |mode: VoiceMode| item(mode.key(), move |app, _| set(app, mode)).checked(channel.voice_mode == mode);
+    let choice = |mode: VoiceMode| item(mode.key(), move |app, _| app.store.change_channel(id, |channel| channel.voice_mode = mode)).checked(channel.voice_mode == mode);
     let queue = if channel.voice_mode == VoiceMode::Queue {
         submenu(
             "queue-speech",
             vec![
-                item("forbid-queue", move |app, _| {
-                    if let Some(channel) = app.store.channels.iter_mut().find(|channel| channel.id == id) {
-                        channel.forbid_queue = !channel.forbid_queue;
-                    }
-                })
-                .checked(channel.forbid_queue),
-                item("control-queue", |app, _| app.main_window_mut().toggle("queue-controlled")).checked(app.main_window().is("queue-controlled")),
+                item("forbid-queue", move |app, _| app.store.change_channel(id, |channel| channel.forbid_queue = !channel.forbid_queue)).checked(channel.forbid_queue),
+                item("control-queue", |app, _| app.store.control_queue()).checked(app.store.is_queue_controlled),
             ],
         )
     } else {
@@ -762,10 +735,7 @@ fn mic_button(app: &App, window: &Window) -> El {
                 vec![
                     item("take-mic-in-queue", |app, _| app.store.toggle_mic()),
                     separator(),
-                    item("take-mic-directly", |app, _| {
-                        let user = app.store.user.id;
-                        app.store.queue.insert(0, user);
-                    }),
+                    item("take-mic-directly", |app, _| app.store.take_mic_directly()),
                 ]
             };
             app.win().menu = Some(Menu::mic(event, items));

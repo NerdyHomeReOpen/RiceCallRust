@@ -167,7 +167,9 @@ enum End {
 fn stay_connected(address: &Address, token: &Token, version: &str, commands: &Sender<Command>, has_left: &AtomicBool, answers: &Answers, tell: &Tell) {
     let mut delay = Duration::from_secs(1);
     while !has_left.load(Ordering::Relaxed) {
-        let end = open(address, &token.lock().unwrap().clone(), version).map_or(End::Lost { was_connected: false }, |stream| read(stream, commands, answers, tell));
+        // A statement of its own, so that the lock is not held while connected.
+        let current = token.lock().unwrap().clone();
+        let end = open(address, &current, version).map_or(End::Lost { was_connected: false }, |stream| read(stream, commands, answers, tell));
         let _ = commands.send(Command::Detach);
         match end {
             End::Final => return,
@@ -297,10 +299,14 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     fn start() -> (TcpListener, Socket, Receiver<Signal>) {
+        start_with(Arc::new(Mutex::new("a+b".to_owned())))
+    }
+
+    fn start_with(token: Token) -> (TcpListener, Socket, Receiver<Signal>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() };
         let (tell, told) = mpsc::channel();
-        let socket = Socket::connect(address, Arc::new(Mutex::new("a+b".to_owned())), "0.5.1", move |signal| drop(tell.send(signal)));
+        let socket = Socket::connect(address, token, "0.5.1", move |signal| drop(tell.send(signal)));
         (listener, socket, told)
     }
 
@@ -319,6 +325,16 @@ mod tests {
 
     fn text(stream: &mut Stream) -> String {
         stream.read().unwrap().into_text().unwrap().to_string()
+    }
+
+    #[test]
+    fn requests_can_use_the_token_while_connected() {
+        let token: Token = Arc::new(Mutex::new("a".to_owned()));
+        let (listener, _socket, told) = start_with(token.clone());
+        let (mut stream, _) = accept(&listener);
+        stream.send(Message::text(r#"40{"sid":"y"}"#)).unwrap();
+        assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Connected));
+        assert!(token.try_lock().is_ok());
     }
 
     #[test]

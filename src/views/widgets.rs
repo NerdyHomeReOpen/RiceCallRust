@@ -44,7 +44,7 @@ fn badges(user: &User, max: usize, classes: &'static str) -> El {
 
 /// One badge; resting on it shows what it is.
 pub fn badge(user: &User, index: usize) -> El {
-    image(user.badges[index].icon, "w-[16px] h-[16px] shrink-0").hover(show_card(CardKind::Badge(user.id, index)))
+    image(user.badges[index].icon.clone(), "w-[16px] h-[16px] shrink-0").hover(show_card(CardKind::Badge(user.id, index)))
 }
 
 /// A button of a title bar: a sprite with a normal, a hovered and a pressed picture side by side.

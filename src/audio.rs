@@ -30,6 +30,19 @@ pub enum Sound {
 impl Sound {
     pub const ALL: [Self; 6] = [Self::EnterChannel, Self::LeaveChannel, Self::StartSpeaking, Self::StopSpeaking, Self::DirectMessage, Self::ChannelMessage];
 
+    /// The one that Main Service means.
+    pub fn by_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "enterVoiceChannel" => Self::EnterChannel,
+            "leaveVoiceChannel" => Self::LeaveChannel,
+            "startSpeaking" => Self::StartSpeaking,
+            "stopSpeaking" => Self::StopSpeaking,
+            "receiveDirectMessage" => Self::DirectMessage,
+            "receiveChannelMessage" => Self::ChannelMessage,
+            _ => return None,
+        })
+    }
+
     /// The setting that turns it on.
     pub fn setting(self) -> &'static str {
         match self {

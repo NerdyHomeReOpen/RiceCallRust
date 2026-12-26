@@ -105,6 +105,20 @@ pub fn tf(key: &str, args: &[&str]) -> String {
     text
 }
 
+/// Like [`t`], with `{{name}}` replaced by the word for `name`.
+pub fn named(key: &str, words: &[(String, String)]) -> String {
+    let text = t(key);
+    let (mut result, mut rest) = (String::new(), text.as_str());
+    while let Some((before, name, after)) = rest.split_once("{{").and_then(|(before, rest)| rest.split_once("}}").map(|(name, after)| (before, name, after))) {
+        result.push_str(before);
+        // i18next allows a sign that turns its own escaping off, and a format after a comma.
+        let name = name.trim().trim_start_matches('-').split(',').next().unwrap_or_default().trim();
+        result.push_str(words.iter().find(|(known, _)| known == name).map_or("", |(_, word)| word));
+        rest = after;
+    }
+    result + rest
+}
+
 /// Keys of one file in alphabetical order, without its prefix.
 pub fn keys(prefix: &str) -> Vec<String> {
     let mut keys: Vec<String> = TEXTS.with_borrow(|texts| texts.default.keys().filter_map(|key| key.strip_prefix(prefix)).map(str::to_owned).collect());
