@@ -1285,6 +1285,43 @@ mod tests {
         b.wait("being out", |app| app.store.server.is_none());
     }
 
+    /// The microphone of this computer, through the service, to somebody whose speaker is pretended. Only its loudness is told.
+    #[test]
+    #[ignore = "listens to the room"]
+    fn a_real_microphone_reaches_the_others() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
+        let hears = b.talk(&[]);
+        a.app.voice = Voice::start(&Context::default(), Hardware::Computer);
+        // Five times as loud and without a threshold, so that a quiet room is enough.
+        for (name, value) in [("isMicrophoneAmplificationEnabled", 1), ("micVolume", 100), ("voiceThreshold", -2), ("isEchoCancellationEnabled", 1), ("isNoiseCancellationEnabled", 0), ("isVoiceActivated", 1)] {
+            a.app.settings.set(name, value);
+        }
+        for person in [&mut a, &mut b] {
+            person.enter("80000001");
+            let channel = person.app.channel_named("聊天");
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        }
+        a.app.store.toggle_mic();
+        a.wait("the microphone", |app| app.store.has_microphone() && app.voice.round_trip() > 0);
+        let start = Instant::now();
+        let mut most = 0;
+        while start.elapsed() < Duration::from_secs(6) {
+            a.settle();
+            b.turn();
+            most = most.max(a.app.voice.percent());
+        }
+        a.app.store.toggle_mic();
+        a.wait("being without the microphone", |app| !app.store.has_microphone() && !app.voice.is_talking());
+        let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
+        let top = heard.iter().flatten().fold(0.0_f32, |top, side| top.max(side.abs()));
+        let sounding = heard.iter().filter(|frame| frame[0].abs() > 0.0005).count();
+        println!("note: the microphone was at most at {most} %; the other heard {sounding} frames with sound, the loudest {top:.4}");
+        assert!(top > 0.0);
+    }
+
     /// The other side for taking pictures: signs in as the second account, talks for a while and leaves.
     #[test]
     #[ignore = "needs the test stack"]

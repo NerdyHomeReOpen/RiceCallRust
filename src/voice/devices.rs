@@ -303,4 +303,24 @@ mod tests {
             assert!(devices.iter().all(|device| !device.name.is_empty() && !device.id.is_empty()));
         }
     }
+
+    /// Listens for three seconds and tells only how loud it was: `cargo test this_microphone -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "listens to the room"]
+    fn what_this_microphone_hears() {
+        use std::sync::mpsc;
+        let (tell, told) = mpsc::channel();
+        let line = listen(&Hardware::Computer, "", move |frames| {
+            let top = frames.iter().flatten().fold(0.0_f32, |top, side| top.max(side.abs()));
+            let _ = tell.send((frames.len(), top));
+        })
+        .unwrap();
+        thread::sleep(Duration::from_secs(3));
+        drop(line);
+        let pieces: Vec<(usize, f32)> = told.iter().collect();
+        let (count, top) = pieces.iter().fold((0, 0.0_f32), |(count, top), piece| (count + piece.0, top.max(piece.1)));
+        println!("{} pieces, {count} frames at 48 kHz, the loudest {top:.5}", pieces.len());
+        assert!((100_000..150_000).contains(&count), "{count}");
+        assert!(top > 0.0, "only silence: is the microphone allowed?");
+    }
 }

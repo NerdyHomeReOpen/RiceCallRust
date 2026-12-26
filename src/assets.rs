@@ -175,6 +175,19 @@ fn load(ctx: &Context, name: &str, gray: bool) -> Option<Loaded> {
     Some(Loaded { frames, size: vec2(width as f32, height as f32) })
 }
 
+/// How long to wait for the next frame of an animation, for a frame shown for `shown` seconds with `left` to go.
+///
+/// Animations change at common moments, so that one repaint of the window is enough for all of them.
+fn until_next(now: f64, shown: f64, left: f64) -> f64 {
+    const STEP: f64 = 0.1;
+    /// A little later than the moment itself: a repaint that comes too early would only be repeated.
+    const LATER: f64 = 0.002;
+    if shown < 0.08 {
+        return left.max(0.0) + LATER;
+    }
+    ((now + left) / STEP - 0.001).ceil() * STEP - now + LATER
+}
+
 /// Loads `name` and picks the frame for the current time. Unknown names give `None` and are reported once.
 pub fn texture(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
     if name.is_empty() || is_web(name) && web_size(name).is_none() {
@@ -200,7 +213,8 @@ pub fn texture(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
             time -= loaded.frames[index].1;
             index += 1;
         }
-        ctx.request_repaint_after(Duration::from_secs_f32((loaded.frames[index].1 - time).max(0.01)));
+        let shown = loaded.frames[index].1;
+        ctx.request_repaint_after(Duration::from_secs_f64(until_next(ctx.input(|i| i.time), shown.into(), (shown - time).into())));
     }
     Some(Texture { id: loaded.frames[index].0.id(), size: loaded.size })
 }
@@ -211,4 +225,30 @@ pub fn pixel(name: &str, place: Pos2) -> Option<Color32> {
     let at = |place: f32, size: u32| ((place * size as f32) as u32).min(size - 1);
     let [r, g, b, a] = image.get_pixel(at(place.x, image.width()), at(place.y, image.height())).0;
     Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How often the window is painted within ten seconds for animations with these seconds per frame.
+    fn repaints(animations: &[f64]) -> usize {
+        let (mut now, mut count) = (0.013, 0);
+        while now < 10.0 {
+            let next = animations.iter().map(|shown| until_next(now, *shown, shown - now % shown)).fold(f64::MAX, f64::min);
+            assert!(next > 0.0);
+            now += next;
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn animations_share_their_repaints() {
+        assert!((99..=101).contains(&repaints(&[0.1])));
+        assert!((99..=101).contains(&repaints(&[0.09, 0.1, 0.15, 0.2, 0.35])));
+        assert!((49..=51).contains(&repaints(&[0.2])));
+        // Fast ones keep their speed.
+        assert!((195..=205).contains(&repaints(&[0.05])));
+    }
 }

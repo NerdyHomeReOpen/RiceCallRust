@@ -104,13 +104,15 @@ struct Shooter {
     sound: Arc<Pretend>,
     /// The window's pixels, once they have been read.
     picture: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
+    /// The scene ends when its picture is here; until then it has to be drawn.
+    is_ending: bool,
 }
 
 pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>, is_film: bool) -> eframe::Result {
     let scenes: VecDeque<String> = scenes.iter().cloned().collect();
     std::fs::create_dir_all(&folder).expect("the folder for the pictures cannot be made");
     let options = eframe::NativeOptions {
-        viewport: app::window_builder(app::AUTH_SIZE, true).with_title("RiceCall shots").with_active(false).with_visible(is_film).with_mouse_passthrough(is_film).with_min_inner_size(vec2(100.0, 100.0)),
+        viewport: app::window_builder(app::AUTH_SIZE, true).with_title("RiceCall shots").with_active(false).with_visible(is_film).with_mouse_passthrough(is_film).with_icon(app::icon()).with_min_inner_size(vec2(100.0, 100.0)),
         renderer: eframe::Renderer::Glow,
         persist_window: false,
         ..Default::default()
@@ -138,6 +140,7 @@ pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>, is_film:
             server,
             sound: Default::default(),
             picture: Default::default(),
+            is_ending: false,
         }))
     };
     eframe::run_native("RiceCall shots", options, Box::new(start))
@@ -277,11 +280,11 @@ impl eframe::App for Shooter {
             && let Some(name) = self.is_saving.take()
         {
             self.save(&name, &image);
+            if std::mem::take(&mut self.is_ending) {
+                self.current = None;
+            }
         }
         if self.current.is_none() {
-            if self.is_saving.is_some() {
-                return;
-            }
             self.next_scene(&ctx);
             return;
         }
@@ -320,7 +323,8 @@ impl eframe::App for Shooter {
         match self.current.as_mut().and_then(|(_, steps)| steps.pop_front()) {
             Some(step) => self.step(&ctx, &step, now),
             None => {
-                let (name, _) = self.current.take().unwrap_or_default();
+                let name = self.current.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
+                self.is_ending = true;
                 self.save_as(&ctx, &name);
             }
         }

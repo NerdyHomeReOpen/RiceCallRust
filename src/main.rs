@@ -55,7 +55,7 @@ fn main() -> eframe::Result {
         return shots::run(folder.into(), scenes, address, command == "--film");
     }
     let options = eframe::NativeOptions {
-        viewport: app::window_builder(app::AUTH_SIZE, false).with_title("RiceCall"),
+        viewport: app::window_builder(app::AUTH_SIZE, false).with_title("RiceCall").with_icon(app::icon()),
         renderer: eframe::Renderer::Glow,
         centered: true,
         persist_window: false,

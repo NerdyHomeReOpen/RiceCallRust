@@ -616,6 +616,12 @@ impl App {
     }
 }
 
+/// The picture of the program in the Dock or the task bar.
+pub fn icon() -> egui::IconData {
+    let pixels = assets::decode(include_bytes!("../assets/app_icon.png")).expect("a picture");
+    egui::IconData { width: pixels.width(), height: pixels.height(), rgba: pixels.into_raw() }
+}
+
 /// Every window draws its own title bar.
 pub fn window_builder(size: Vec2, is_resizable: bool) -> ViewportBuilder {
     ViewportBuilder::default()
