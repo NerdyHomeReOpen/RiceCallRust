@@ -236,6 +236,8 @@ impl Shooter {
             "main" => self.is_main = true,
             "front" => self.is_main = false,
             "close" => self.app.close_popups(),
+            // As if the connection had been lost some time ago.
+            "offline" => self.app.offline_since = Some(now - 60.0),
             "save" => self.save_as(ctx, parts[1]),
             "snap" => self.native.push(Native::Picture(parts[1].to_owned())),
             "mouse" => self.native.push(Native::Mouse(pos2(number(1), number(2)), None)),

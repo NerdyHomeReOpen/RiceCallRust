@@ -1,6 +1,8 @@
 //! The connection to Main Service: requests, events, and handing what comes back to the App's thread.
 
 pub mod http;
+#[cfg(test)]
+pub mod middle;
 pub mod session;
 #[cfg_attr(not(feature = "voice"), allow(dead_code))]
 mod socket;

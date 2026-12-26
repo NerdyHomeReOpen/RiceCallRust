@@ -42,7 +42,11 @@ pub struct Offered {
 impl Remote {
     pub fn read(transport: &Value) -> Self {
         let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
-        Self { ice: transport["iceParameters"].clone(), candidates: list(&transport["iceCandidates"]), fingerprints: list(&transport["dtlsParameters"]["fingerprints"]) }
+        #[allow(unused_mut)]
+        let mut candidates = list(&transport["iceCandidates"]);
+        #[cfg(test)]
+        crate::net::middle::lead_around(&mut candidates);
+        Self { ice: transport["iceParameters"].clone(), candidates, fingerprints: list(&transport["dtlsParameters"]["fingerprints"]) }
     }
 
     /// The server offers the sound of others.

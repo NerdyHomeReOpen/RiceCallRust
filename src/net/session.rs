@@ -582,12 +582,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{ErrorKind, Read, Write},
-        net::{Shutdown, TcpListener, TcpStream},
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-        },
+        sync::{Arc, Mutex},
         thread,
         time::{Duration, Instant},
     };
@@ -595,6 +590,7 @@ mod tests {
     use super::*;
     use crate::{
         data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time},
+        net::{http::Service, middle::{Detour, Middleman}},
         voice::{Frame, Hardware, Pretend, Voice, devices, recorder},
     };
 
@@ -679,6 +675,16 @@ mod tests {
             sound
         }
 
+        /// Uploads a picture of 900 x 300 as if for a message, and returns its address.
+        fn upload_picture(&mut self) -> String {
+            let picture = image::RgbaImage::from_fn(900, 300, |x, y| if (x / 50 + y / 50) % 2 == 0 { image::Rgba([240, 140, 40, 255]) } else { image::Rgba([40, 110, 200, 255]) });
+            self.app.send_picture("test", "sample.png".to_owned(), assets::png(&picture));
+            self.wait("the uploaded picture", |app| !app.inputs.get("test").is_empty());
+            let html = rich::to_html(&self.app.inputs.rich("test"));
+            self.app.inputs.set("test", "");
+            html.split('"').nth(1).unwrap().replace("&amp;", "&")
+        }
+
         #[track_caller]
         fn enter(&mut self, number: &str) {
             self.wait("the voice group", |app| app.store.servers.iter().any(|server| server.display_id == number));
@@ -688,6 +694,11 @@ mod tests {
 
         #[track_caller]
         fn wait(&mut self, what: &str, is_there: impl Fn(&App) -> bool) {
+            self.wait_long(what, 8, is_there);
+        }
+
+        #[track_caller]
+        fn wait_long(&mut self, what: &str, seconds: u64, is_there: impl Fn(&App) -> bool) {
             let start = Instant::now();
             loop {
                 self.turn();
@@ -695,7 +706,7 @@ mod tests {
                     return println!("{:>5} ms  {}: {what}", start.elapsed().as_millis(), self.app.store.user.name);
                 }
                 let dialogs: Vec<String> = self.app.popups().map(|(_, popup)| popup.dialog_text().map_or_else(|| popup.title(&self.app), str::to_owned)).collect();
-                assert!(start.elapsed() < Duration::from_secs(8), "{}: waited for {what}; open: {dialogs:?}", self.app.store.user.name);
+                assert!(start.elapsed() < Duration::from_secs(seconds), "{}: waited for {what}; open: {dialogs:?}", self.app.store.user.name);
                 thread::sleep(Duration::from_millis(5));
             }
         }
@@ -909,57 +920,14 @@ mod tests {
         a.wait("the event that the other one left", |app| app.store.channel_events.first().is_some_and(|event| event.kind == EventKind::Leave));
     }
 
-    /// Passes everything on to the service until it is cut.
-    struct Proxy {
-        port: u16,
-        is_cut: Arc<AtomicBool>,
-    }
-
-    impl Proxy {
-        fn start() -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let proxy = Self { port: listener.local_addr().unwrap().port(), is_cut: Arc::default() };
-            let is_cut = proxy.is_cut.clone();
-            thread::spawn(move || {
-                for incoming in listener.incoming().filter_map(Result::ok) {
-                    if is_cut.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let service = TcpStream::connect("127.0.0.1:4500").or_else(|_| TcpStream::connect("localhost:4500")).unwrap();
-                    for (mut from, mut to) in [(incoming.try_clone().unwrap(), service.try_clone().unwrap()), (service, incoming)] {
-                        let is_cut = is_cut.clone();
-                        from.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-                        thread::spawn(move || {
-                            let mut bytes = [0; 4096];
-                            while !is_cut.load(Ordering::Relaxed) {
-                                match from.read(&mut bytes) {
-                                    Ok(0) => break,
-                                    Ok(count) if to.write_all(&bytes[..count]).is_err() => break,
-                                    Err(error) if !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
-                                    _ => {}
-                                }
-                            }
-                            let _ = to.shutdown(Shutdown::Both);
-                        });
-                    }
-                }
-            });
-            proxy
-        }
-
-        fn cut(&self, is_cut: bool) {
-            self.is_cut.store(is_cut, Ordering::Relaxed);
-        }
-    }
-
     /// What `two_people` leaves out.
     #[test]
     #[ignore = "needs the test stack"]
     fn rarer_actions() {
         let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
         let (one, two) = logins.split_once(',').expect("two accounts");
-        let proxy = Proxy::start();
-        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in_at(two, &format!("http://localhost:{}", proxy.port)));
+        let proxy = Middleman::start();
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in_at(two, &proxy.address()));
         let b_name = b.app.store.user.name.clone();
         a.enter("80000001");
         b.enter("80000001");
@@ -1283,6 +1251,164 @@ mod tests {
         b.wait("silence without the other", |app| !app.is_talking(speaker));
         b.app.store.leave_server();
         b.wait("being out", |app| app.store.server.is_none());
+    }
+
+    /// `cargo test a_lost_voice -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn a_lost_voice_comes_back() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (middle, detour) = (Middleman::start(), Detour::start());
+        let (mut a, mut b) = (Person::sign_in_at(one, &middle.address()), Person::sign_in_at(two, &middle.address()));
+        let (says, hears) = (a.talk(&[]), b.talk(&[]));
+        for person in [&mut a, &mut b] {
+            person.enter("80000001");
+            let channel = person.app.channel_named("聊天");
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        }
+        let name = a.app.store.user.name.clone();
+        b.wait("seeing the other", |app| app.member_named(&name).is_some());
+        let speaker = b.app.member_named(&name).unwrap().user.id;
+        a.app.store.toggle_mic();
+
+        let reaches = |a: &mut Person, b: &mut Person, when: &str| {
+            a.wait_long("the connection for speaking", 20, |app| app.voice.round_trip() > 0);
+            b.wait_long("the connection for hearing", 20, |app| app.voice.round_trip() > 0);
+            hears.heard.as_ref().unwrap().lock().unwrap().clear();
+            let melody = devices::melody(2.0);
+            *says.says.lock().unwrap() = melody.clone();
+            b.wait("the voice", |app| app.is_talking(speaker));
+            b.wait("silence", |app| !app.is_talking(speaker));
+            let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
+            let (_, alike, same) = compare(&melody, &heard);
+            println!("{when}: {same} of 16 notes, {:.1} % alike", alike * 100.0);
+            assert!(same >= 14, "{when}: {same} of 16 notes");
+        };
+        reaches(&mut a, &mut b, "before");
+
+        // Only the voice is lost, and comes back by itself.
+        detour.cut(true);
+        for person in [&mut a, &mut b] {
+            person.wait_long("that the voice is lost", 20, |app| app.voice.round_trip() == 0);
+            assert!(person.app.offline_since.is_none());
+        }
+        detour.cut(false);
+        reaches(&mut a, &mut b, "after the voice was lost");
+
+        // Everything is lost for longer than the App waits before it says so, but not as long as the service waits.
+        detour.cut(true);
+        middle.cut(true);
+        a.wait("that the connection is lost", |app| app.offline_since.is_some());
+        a.wait_long("saying so", 40, App::is_offline);
+        detour.cut(false);
+        middle.cut(false);
+        for person in [&mut a, &mut b] {
+            person.wait_long("the connection", 20, |app| app.offline_since.is_none());
+            person.wait("the voice group", |app| app.store.server.is_some() && app.member_named(&name).is_some());
+        }
+        println!("has the microphone: {}", a.app.store.has_microphone());
+        reaches(&mut a, &mut b, "after everything was lost");
+    }
+
+    /// `cargo test seldom_said -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`: the bit rate of a channel,
+    /// a new token, and an announcement with pictures.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn what_is_seldom_said() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (middle, detour) = (Middleman::start(), Detour::start());
+        let mut a = Person::sign_in(one);
+        let picture = a.upload_picture();
+        show_in_announcements(&middle, &picture);
+        let mut b = Person::sign_in_at(two, &middle.address());
+
+        // Announcements with pictures
+        b.wait("the announcement", |app| app.store.announcements.iter().any(|announcement| announcement.image == picture));
+        for address in [picture.clone(), format!("{picture}&text")] {
+            b.wait("its picture", |_| assets::web_size(&address).is_some_and(|size| size.x == 900.0));
+        }
+
+        // A louder or better sound for everybody in the channel
+        let _says = b.talk(&devices::melody(60.0));
+        for person in [&mut a, &mut b] {
+            person.enter("80000001");
+            let channel = person.app.channel_named("聊天");
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        }
+        b.app.store.toggle_mic();
+        b.wait("the connection for speaking", |app| app.voice.round_trip() > 0 && app.voice.is_talking());
+        let channel = a.app.store.channel;
+        let was = a.app.store.current_channel().bitrate;
+        let mut rates = Vec::new();
+        for bitrate in [64_000, 256_000, 64_000, was] {
+            a.app.store.change_channel(channel, |channel| channel.bitrate = bitrate);
+            for person in [&mut a, &mut b] {
+                person.wait("the bit rate", |app| app.store.current_channel().bitrate == bitrate);
+            }
+            for _ in 0..10 {
+                b.settle();
+            }
+            detour.take_sent();
+            let start = Instant::now();
+            for _ in 0..20 {
+                b.settle();
+            }
+            rates.push((detour.take_sent() * 8) as f32 / start.elapsed().as_secs_f32() / 1000.0);
+            println!("a channel of {bitrate}: {:.0} kbit/s on the way", rates.last().unwrap());
+        }
+        assert!(rates[1] > rates[0] * 1.5 && rates[2] < rates[1] / 1.5, "{rates:?}");
+        b.app.store.toggle_mic();
+
+        // The service has a new token. Requests use it at once, and the next connection too.
+        let (account, password) = two.split_once(':').unwrap();
+        let old = middle.tokens("/socket.io/").pop().unwrap();
+        // Tokens of the same second are the same.
+        let new = loop {
+            let data = Service::new(&Address::parse("http://localhost:4500").unwrap()).post("/account/login", &json!({ "account": account, "password": password, "version": APP_VERSION })).unwrap();
+            let new = data["token"].as_str().unwrap().to_owned();
+            if new != old {
+                break new;
+            }
+            thread::sleep(Duration::from_secs(1));
+        };
+        middle.say("tokenUpdate", json!({ "token": new }));
+        b.wait("the new token", |app| *app.store.live.as_ref().unwrap().link.service.token.lock().unwrap() == new);
+        b.app.load_user();
+        b.settle();
+        assert!(middle.tokens("/user").pop().unwrap() == new, "the request used the old token");
+        middle.cut(true);
+        b.wait("that the connection is lost", |app| app.offline_since.is_some());
+        middle.cut(false);
+        b.wait("the connection", |app| app.offline_since.is_none());
+        assert!(middle.tokens("/socket.io/").pop().unwrap() == new, "the connection used the old token");
+        b.wait("the voice group", |app| app.store.server.is_some());
+    }
+
+    /// Gives every announcement a picture, above its text and in it.
+    fn show_in_announcements(middle: &Middleman, picture: &str) {
+        let picture = picture.to_owned();
+        middle.change("/announcements", move |announcements| {
+            for announcement in announcements.as_array_mut().unwrap() {
+                announcement["attachmentUrl"] = json!(picture);
+                announcement["content"] = json!(format!("{}\n\n![圖]({picture}&text)\n\n圖片下面的字", announcement["content"].as_str().unwrap()));
+            }
+        });
+    }
+
+    /// Stands between the service and an App that is started by hand, at port 4600: `cargo test stand_between -- --ignored`.
+    #[test]
+    #[ignore = "waits for an App"]
+    fn stand_between() {
+        let login = std::env::var("RICECALL_LOGIN").expect("RICECALL_LOGIN");
+        let picture = Person::sign_in(&login).upload_picture();
+        let middle = Middleman::start_at(4600);
+        show_in_announcements(&middle, &picture);
+        println!("ready");
+        thread::sleep(Duration::from_secs(40));
     }
 
     /// The microphone of this computer, through the service, to somebody whose speaker is pretended. Only its loudness is told.
