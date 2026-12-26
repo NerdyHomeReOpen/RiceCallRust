@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::{
-    Frame, Hardware, Outlet, Shared, Wanted,
+    Frame, Hardware, Outlet, Shared, Source, Wanted,
     clean::Cleaner,
     devices::{self, BLOCK, Line},
     level::Meter,
@@ -94,6 +94,7 @@ impl Worker {
             // The others get silence instead of noise.
             block.fill([0.0; 2]);
         }
+        self.shared.record(Source::Microphone, block);
         if let Some(outlet) = &mut *self.outlet.lock().unwrap() {
             outlet(block);
         }

@@ -595,7 +595,7 @@ mod tests {
     use super::*;
     use crate::{
         data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time},
-        voice::{Frame, Hardware, Pretend, Voice, devices},
+        voice::{Frame, Hardware, Pretend, Voice, devices, recorder},
     };
 
     impl App {
@@ -1057,6 +1057,87 @@ mod tests {
         drop(other);
     }
 
+    /// The order of the queue, two voices at once, and applications that are refused. `RICECALL_LOGINS` has three accounts.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn three_people() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let mut people: Vec<Person> = logins.split(',').map(Person::sign_in).collect();
+        let [a, b, c] = people.as_mut_slice() else { panic!("three accounts") };
+        for person in [&mut *a, &mut *b, &mut *c] {
+            person.enter("80000001");
+        }
+        let (b_name, c_name) = (b.app.store.user.name.clone(), c.app.store.user.name.clone());
+        a.wait("the others", |app| [&b_name, &c_name].iter().all(|name| app.member_named(name).is_some()));
+        let [b_id, c_id] = [&b_name, &c_name].map(|name| a.app.member_named(name).unwrap().user.id);
+
+        // An application to become a member
+        let server = c.app.store.server.unwrap();
+        if c.app.store.current_server().permission >= MEMBER {
+            c.app.store.terminate(c.app.store.user.id, server);
+            c.wait("being a guest", |app| app.store.current_server().permission < MEMBER);
+        }
+        c.app.store.apply_member(server, "不會被接受");
+        a.app.open(Popup::ServerSetting(a.app.store.server.unwrap()));
+        a.wait("the application", |app| app.store.member_applications.iter().any(|application| application.sender.id == c_id));
+        a.app.store.answer_member(c_id, false);
+        a.wait("no application", |app| app.store.member_applications.iter().all(|application| application.sender.id != c_id));
+        c.settle();
+        assert!(c.app.store.current_server().permission < MEMBER);
+        a.app.close_popups();
+        make_member(a, c);
+
+        let go = |person: &mut Person, name: &str| {
+            let channel = person.app.channel_named(name);
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        };
+        for person in [&mut *a, &mut *b, &mut *c] {
+            go(person, "排麥");
+        }
+        a.settle();
+        a.app.store.clear_queue();
+        a.settle();
+        for (place, person) in [&mut *a, &mut *b, &mut *c].into_iter().enumerate() {
+            person.app.store.toggle_mic();
+            person.wait("the place in the queue", |app| app.store.queue_position() == Some(place));
+        }
+        a.wait("the whole queue", |app| app.store.queue.len() == 3);
+        for (from, to) in [(2, 1), (1, 2)] {
+            a.app.store.move_in_queue(c_id, from, to);
+            c.wait("the new place", |app| app.store.queue_position() == Some(to));
+            b.wait("the new place of the other", |app| app.store.queue_position() == Some(from));
+        }
+        a.app.store.clear_queue();
+        c.wait("an empty queue", |app| app.store.queue.is_empty());
+
+        // Two speak at the same time.
+        let (says, also_says, _hears) = (b.talk(&[]), c.talk(&[]), a.talk(&[]));
+        for person in [&mut *a, &mut *b, &mut *c] {
+            go(person, "聊天");
+        }
+        for person in [&mut *b, &mut *c] {
+            person.app.store.toggle_mic();
+            person.wait("the microphone", |app| app.store.has_microphone() && app.voice.round_trip() > 0);
+        }
+        a.wait("the connection for hearing", |app| app.voice.round_trip() > 0);
+        *says.says.lock().unwrap() = devices::melody(4.0);
+        *also_says.says.lock().unwrap() = devices::melody(2.0);
+        a.wait("both voices", |app| app.is_talking(b_id) && app.is_talking(c_id));
+        a.wait("only one voice", |app| app.is_talking(b_id) && !app.is_talking(c_id));
+        a.wait("silence", |app| !app.is_talking(b_id));
+
+        // An application to become a friend
+        let a_id = c.app.member_named(&a.app.store.user.name).unwrap().user.id;
+        assert!(c.app.store.friend(a_id).is_none(), "they are friends already");
+        c.app.store.apply_friend(a_id, "不會被接受", None);
+        a.wait("the application of a friend", |app| app.store.friend_applications.iter().any(|application| application.sender.id == c_id));
+        a.app.store.reject_friends(&[c_id]);
+        a.wait("no application of a friend", |app| app.store.friend_applications.is_empty());
+        c.settle();
+        assert!(c.app.store.friend(a_id).is_none_or(|friend| friend.relation != crate::data::Relation::Friend));
+    }
+
     /// Two accounts of the test stack that are not like others: a name with HTML and a suspended one.
     #[test]
     #[ignore = "needs the test stack"]
@@ -1142,6 +1223,10 @@ mod tests {
         a.wait("the microphone", |app| app.store.has_microphone());
         a.wait("the connection for speaking", |app| app.voice.round_trip() > 0);
         b.wait("the connection for hearing", |app| app.voice.round_trip() > 0);
+        let folder = std::env::temp_dir().join(format!("ricecall-rust-recording-{}", std::process::id()));
+        b.app.settings.set_text("recordSavePath", &folder.to_string_lossy());
+        b.app.toggle_recording();
+        assert!(b.app.recording_since.is_some());
         let melody = devices::melody(4.0);
         *says.says.lock().unwrap() = melody.clone();
         a.wait("the own voice", |app| app.voice.is_talking() && app.voice.step() > 0);
@@ -1151,6 +1236,15 @@ mod tests {
         let (start, alike, same) = compare(&melody, &heard);
         println!("heard {:.1} s; the melody starts after {} ms, {:.1} % alike, {same} of 32 notes", heard.len() as f32 / 48_000.0, start / 48, alike * 100.0);
         assert!(same >= 30, "{same} of 32 notes");
+        b.app.toggle_recording();
+        let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+        // The rest is written a moment later.
+        thread::sleep(Duration::from_millis(300));
+        let recorded = recorder::read(&std::fs::read(&file).unwrap());
+        let (_, alike, same) = compare(&melody, &recorded);
+        println!("recorded {:.1} s in {:?}, {:.1} % alike, {same} of 32 notes", recorded.len() as f32 / 48_000.0, file.file_name().unwrap(), alike * 100.0);
+        assert!(same >= 30, "{same} of 32 notes");
+        std::fs::remove_dir_all(folder).unwrap();
 
         // Who is muted here is not heard, and neither is who has given back the microphone.
         b.app.muted.insert(speaker);
@@ -1178,6 +1272,8 @@ mod tests {
         }
         a.app.store.toggle_mic();
         a.wait("the microphone in the other channel", |app| app.store.has_microphone());
+        // The voice goes on while the user looks at another page.
+        a.app.screen = Screen::Home;
         *says.says.lock().unwrap() = devices::melody(3.0);
         b.wait("the voice in the other channel", |app| app.is_talking(speaker));
 

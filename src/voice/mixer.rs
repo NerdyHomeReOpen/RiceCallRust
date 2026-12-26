@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering::Relaxed, mpsc::Sender},
 };
 
-use super::{Frame, Shared, level::Meter, microphone::Piece};
+use super::{Frame, Shared, Source, level::Meter, microphone::Piece};
 
 /// When more than this waits for the speaker (60 ms), the user hears the others too late…
 const MOST: usize = 48 * 60;
@@ -68,6 +68,7 @@ impl Mixer {
         for frame in out.iter_mut() {
             *frame = frame.map(|side| (side * volume).clamp(-1.0, 1.0));
         }
+        self.shared.record(Source::Speaker, out);
         if let Some(echo) = &*self.echo.lock().unwrap() {
             let _ = echo.send(Piece::Played(out.to_vec()));
         }

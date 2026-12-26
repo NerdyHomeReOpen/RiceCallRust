@@ -620,7 +620,7 @@ fn toolbar(app: &App, window: &Window) -> El {
     let channel = app.store.current_channel();
     let is_moderator = app.store.current_server().permission >= CHANNEL_MOD;
     let is_mixing = window.is("mixing");
-    let is_recording = window.is("recording");
+    let is_recording = app.recording_since.is_some();
     div("flex shrink-0 items-center justify-between w-full h-[55px] px-[10px] py-[4px] bg-[url('/channel/chn_toolbar_bg.svg')]")
         .child(div("flex gap-[10px] items-center justify-between").when(is_moderator, |el| {
             el.child(
@@ -660,14 +660,9 @@ fn toolbar(app: &App, window: &Window) -> El {
                             div("relative w-[18px] h-[18px] cursor-pointer")
                                 .when(is_recording, |el| el.child(div("absolute top-[-5px] left-[-5px] w-[28px] h-[28px] bg-[url('/channel/recorder_bg.svg')] bg-no-repeat")))
                                 .child(div("absolute top-0 left-0 w-[18px] h-[18px] bg-[url('/channel/recorder.svg')] bg-no-repeat").class(if is_recording { "bg-[position:-18px_0]" } else { "bg-[position:0_0]" }))
-                                .click(|app, _| {
-                                    let now = app.now as i64;
-                                    let window = app.win();
-                                    window.toggle("recording");
-                                    window.set("recording-since", now);
-                                }),
+                                .click(|app, _| app.toggle_recording()),
                         )
-                        .when(is_recording, |el| el.child(div("ml-[5px] text-text-color-quaternary").text(time::duration(app.now as i64 - window.get("recording-since"))))),
+                        .when(is_recording, |el| el.child(div("ml-[5px] text-text-color-quaternary").text(time::duration((app.now - app.recording_since.unwrap_or(app.now)) as i64)))),
                 ),
         )
 }

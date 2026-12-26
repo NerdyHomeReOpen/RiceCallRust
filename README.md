@@ -25,6 +25,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `RICECALL_LOGIN=<帳號:密碼> cargo run -- --server --shots <資料夾> live@login,wait:1,main,save:home` | 登入後照步驟操作並存圖 |
 | `RICECALL_LOGINS=<帳號:密碼>,<帳號:密碼> cargo test two_people -- --ignored --nocapture` | 兩個帳號在測試用的 Main Service 上互動 |
 | `RICECALL_LOGINS=… cargo test a_voice_reaches -- --ignored --nocapture` | 一個帳號說話、另一個聽，比對聲音；不使用真的麥克風與喇叭 |
+| `RICECALL_LOGINS=<三個帳號> cargo test three_people -- --ignored --nocapture` | 排麥順序、兩人同時說話、拒絕申請 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖轉成 `assets/img` |
 | `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 9 種語言的文字 |

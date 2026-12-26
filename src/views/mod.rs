@@ -207,6 +207,10 @@ pub fn tick(app: &mut App, ctx: &Context) {
         }
         is_due
     };
+    if app.recording_since.is_some() {
+        // Its length is shown.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
     if app.screen == Screen::LoggingIn && !app.store.is_live() && wait(app.login_done_at) {
         app.go(ctx, Screen::Home);
     }

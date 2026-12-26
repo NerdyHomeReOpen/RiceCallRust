@@ -144,6 +144,8 @@ pub struct App {
     saved: Option<Value>,
     pub player: Player,
     pub voice: Voice,
+    /// When the recording of the channel began.
+    pub recording_since: Option<f64>,
     pub videos: Videos,
     /// The devices of this computer are shown, not made-up ones.
     pub has_devices: bool,
@@ -163,11 +165,11 @@ pub struct App {
     pub address: Option<Address>,
     /// What the threads of the session have to say.
     pub inbox: Option<Receiver<Incoming>>,
-    /// When the connection was lost.
     /// The remembered account names, until a service is used.
     pub accounts: Vec<String>,
     /// A picture that an editor showed as missing has come.
     pub has_new_pictures: bool,
+    /// When the connection was lost.
     pub offline_since: Option<f64>,
     /// When to look for voice groups with the typed text.
     pub search_at: Option<f64>,
@@ -208,6 +210,7 @@ impl App {
             saved: None,
             player: Player::default(),
             voice: Voice::default(),
+            recording_since: None,
             videos: Videos::default(),
             has_devices: false,
             tray: None,
@@ -493,7 +496,6 @@ impl App {
         roots
     }
 
-    /// Lays out and draws window `index` and runs the handlers of what happened in it.
     /// Puts a picture into an editor; with a service it goes there first.
     pub fn send_picture(&mut self, key: &str, name: String, file: Vec<u8>) {
         const MOST: usize = 5 * 1024 * 1024;
@@ -521,6 +523,7 @@ impl App {
         );
     }
 
+    /// Lays out and draws window `index` and runs the handlers of what happened in it.
     pub fn show(&mut self, ui: &mut Ui, index: usize) {
         if std::mem::take(&mut self.has_new_pictures) {
             // Editors keep the drawn characters, a picture that was missing among them.

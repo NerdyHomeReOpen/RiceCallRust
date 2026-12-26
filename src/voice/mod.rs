@@ -9,6 +9,7 @@ mod level;
 mod microphone;
 #[cfg_attr(not(feature = "voice"), allow(dead_code))]
 mod mixer;
+pub mod recorder;
 #[cfg(feature = "voice")]
 mod room;
 #[cfg(feature = "voice")]
@@ -18,6 +19,7 @@ mod sfu;
 
 use std::{
     collections::HashSet,
+    fs::File,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed},
@@ -34,6 +36,7 @@ use self::{
     devices::{BLOCK, Line},
     microphone::Microphone,
     mixer::Mixer,
+    recorder::{Source, Tape},
 };
 use crate::net::Asker;
 
@@ -78,10 +81,18 @@ pub struct Shared {
     talking: Mutex<HashSet<String>>,
     /// Milliseconds to the service and back.
     round_trip: AtomicU32,
+    /// What is said and heard is recorded there.
+    tape: Mutex<Option<Tape>>,
     ctx: Context,
 }
 
 impl Shared {
+    fn record(&self, source: Source, frames: &[Frame]) {
+        if let Some(tape) = &*self.tape.lock().unwrap() {
+            tape.add(source, frames);
+        }
+    }
+
     fn new(ctx: &Context) -> Self {
         Self {
             microphone_volume: AtomicU32::new(1.0_f32.to_bits()),
@@ -93,6 +104,7 @@ impl Shared {
             is_talking: AtomicBool::new(false),
             talking: Default::default(),
             round_trip: AtomicU32::new(0),
+            tape: Default::default(),
             ctx: ctx.clone(),
         }
     }
@@ -166,6 +178,20 @@ impl Voice {
 
     pub fn remove(&self, producer: &str) {
         self.send(Command::Remove { producer: producer.to_owned() });
+    }
+
+    /// Records what the user says and hears into this file, from now on until the next call.
+    pub fn record(&self, file: Option<File>) -> std::io::Result<()> {
+        let tape = file.map(Tape::start).transpose()?;
+        if let Some((_, shared)) = &self.link {
+            *shared.tape.lock().unwrap() = tape;
+        }
+        Ok(())
+    }
+
+    /// Without the threads for sound there is nothing to record.
+    pub fn has_sound(&self) -> bool {
+        self.link.is_some()
     }
 
     /// How loud the user speaks, from 0 to 100. 0 means that nothing is sent.

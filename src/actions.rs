@@ -1,11 +1,14 @@
 //! What happens without a click on a screen: hot keys, and the status after a while without the mouse.
 
+use std::{fs::File, path::Path};
+
 use eframe::egui::{Context, Event, Key, Modifiers};
 
 use crate::{
     app::{App, Screen},
     audio::Sound,
-    data::{Id, Status},
+    data::{Id, Status, time},
+    popups::{DialogKind, Popup},
     voice::{Dials, Wanted},
 };
 
@@ -101,7 +104,8 @@ impl App {
     /// Tells the sound's threads how things should be.
     pub fn tell_voice(&mut self) {
         let settings = &self.settings;
-        let has_channel = self.screen == Screen::Server && self.store.server.is_some();
+        // The sound goes on while the user looks at another page.
+        let has_channel = !self.screen.is_auth() && self.store.server.is_some();
         self.voice.want(Wanted {
             is_taken: has_channel && self.store.has_microphone(),
             microphone: settings.text("inputAudioDevice").to_owned(),
@@ -119,6 +123,26 @@ impl App {
             is_open: settings.is("isVoiceActivated") || self.is_speaking_key_pressed,
             muted: self.muted.iter().map(|id| self.store.name_of(*id)).collect(),
         });
+        if !has_channel && self.recording_since.is_some() {
+            self.toggle_recording();
+        }
+    }
+
+    /// Begins a recording of the channel in the folder of the settings, or ends it.
+    pub fn toggle_recording(&mut self) {
+        if self.recording_since.take().is_some() {
+            let _ = self.voice.record(None);
+            return;
+        }
+        if self.voice.has_sound() {
+            let folder = Path::new(self.settings.text("recordSavePath"));
+            let name = format!("recording-{}.wav", time::date_and_clock(time::now()).replace([' ', ':'], "-"));
+            let start = std::fs::create_dir_all(folder).and_then(|()| File::create_new(folder.join(name))).and_then(|file| self.voice.record(Some(file)));
+            if let Err(error) = start {
+                return self.open(Popup::dialog(DialogKind::Error, error.to_string()));
+            }
+        }
+        self.recording_since = Some(self.now);
     }
 
     /// Whether somebody can be heard right now; the others only with a service.

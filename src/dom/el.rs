@@ -163,12 +163,12 @@ pub fn image(name: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> 
     new(classes.into(), Kind::Image(name.into()))
 }
 
-/// Text with pictures, links and mixed styles.
 /// One of the symbols of `assets/img/icon`, as high as `size-[…]` in `classes` says.
 pub fn icon(name: &str, classes: impl Into<Cow<'static, str>>) -> El {
     new(classes.into(), Kind::Icon(format!("icon/{name}.png")))
 }
 
+/// Text with pictures, links and mixed styles.
 pub fn rich(runs: Vec<Run>, classes: impl Into<Cow<'static, str>>) -> El {
     new(classes.into(), Kind::Rich(runs))
 }
