@@ -1,6 +1,6 @@
 # RiceCall Rust
 
-RiceCall 桌面 App 的試作版：整個畫面都用 Rust 畫，不含瀏覽器核心。目前只有畫面和假資料，不會連線到任何服務。
+RiceCall 桌面 App 的試作版：整個畫面都用 Rust 畫，不含瀏覽器核心。資料是寫死的假資料，不會連線到任何服務。做到哪裡看 [PROGRESS.md](PROGRESS.md)。
 
 ## 執行
 
@@ -18,6 +18,9 @@ cargo run --release
 | `cargo run -- --shots <資料夾> [場景…]` | 不開視窗，把畫面存成 PNG；場景後面可以接動作，例如 `server@menu:80:233,wait:0.2` |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖轉成 `assets/img` |
+| `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 9 種語言的文字 |
+
+設定存在系統的設定資料夾（macOS 是 `~/Library/Application Support/RiceCallRust/settings.json`）。想用另一份設定試，就設環境變數 `RICECALL_RUST_DATA=<資料夾>`。
 
 ## 程式怎麼分
 
@@ -26,6 +29,8 @@ cargo run --release
 | `src/data/` | 資料型別、`Store` 和假資料。換成真的連線時只改這裡 |
 | `src/views/` | 主視窗的畫面；每個畫面是「狀態 → 元素樹」的函式 |
 | `src/popups/` | 彈窗，每一種是一個獨立的系統視窗 |
+| `src/text/` | 訊息與公告的 HTML、Markdown，以及輸入框裡每個字的樣子 |
+| `src/actions.rs`、`audio.rs`、`tray.rs`、`storage.rs` | 快捷鍵、音效、系統匣、設定檔 |
 | `src/dom/` | 很薄的排版層：元素樹、Tailwind 樣式名稱、Flexbox、捲軸、滑鼠與輸入框 |
 | `src/app.rs` | 開了哪些視窗、每一格的流程 |
 
@@ -52,6 +57,11 @@ cargo run --release
 | image | 讀 PNG、JPEG、WebP、GIF | MIT 或 Apache-2.0 |
 | pulldown-cmark | 解析 Markdown | MIT |
 | rfd | 系統的選檔、存檔視窗 | MIT |
-| serde_json | 讀語言檔 | MIT 或 Apache-2.0 |
+| serde_json | 讀寫設定、讀語言檔 | MIT 或 Apache-2.0 |
+| cpal | 播放聲音 | Apache-2.0 |
+| nanomp3 | 解開 MP3 音效 | MIT 或 Apache-2.0 |
+| tray-icon（含 muda） | 系統匣圖示與選單（macOS、Windows） | MIT 或 Apache-2.0 |
+| sys-locale | 系統語言 | MIT 或 Apache-2.0 |
+| miniz_oxide | 壓縮內嵌的語言檔 | MIT、Zlib 或 Apache-2.0 |
 
-圖片與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號是 Font Awesome 5 Free（CC BY 4.0），用 `tools/convert_icons.py` 從 App 的 react-icons 轉出。
+圖片、音效與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號是 Font Awesome 5 Free（CC BY 4.0），用 `tools/convert_icons.py` 從 App 的 react-icons 轉出。

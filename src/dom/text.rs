@@ -1,6 +1,6 @@
 //! Measures and places text the way Chrome does with `font-family: arial, sans-serif`.
 
-use std::{borrow::Cow, cell::Cell, sync::Arc};
+use std::{cell::Cell, sync::Arc};
 
 use eframe::egui::{
     self, Color32, Context, FontId, Galley, Painter, Rect, Stroke, Vec2,
@@ -273,7 +273,7 @@ pub struct Flow {
     pub size: Vec2,
 }
 
-fn run_style(classes: &Cow<'static, str>, base: &TextStyle) -> (TextStyle, Color32) {
+fn run_style(classes: &str, base: &TextStyle) -> (TextStyle, Color32) {
     let mut computed = Computed { text: base.clone(), ..Default::default() };
     for rule in &sheet(classes).rules {
         if rule.target == Target::Own && rule.when == When::Always {

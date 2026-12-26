@@ -390,11 +390,6 @@ impl El {
         self
     }
 
-    pub fn max_h(mut self, value: f32) -> Self {
-        self.inline.max_height = Some(value);
-        self
-    }
-
     pub fn left(mut self, value: f32) -> Self {
         self.inline.left = Some(value);
         self
@@ -402,16 +397,6 @@ impl El {
 
     pub fn top(mut self, value: f32) -> Self {
         self.inline.top = Some(value);
-        self
-    }
-
-    pub fn right(mut self, value: f32) -> Self {
-        self.inline.right = Some(value);
-        self
-    }
-
-    pub fn bottom(mut self, value: f32) -> Self {
-        self.inline.bottom = Some(value);
         self
     }
 
@@ -425,18 +410,9 @@ impl El {
         self
     }
 
-    pub fn color(mut self, color: Color32) -> Self {
-        self.inline.color = Some(color);
-        self
-    }
-
     pub fn bg_pos(mut self, x: f32, y: f32) -> Self {
         self.inline.bg_pos = Some(Vec2::new(x, y));
         self
     }
 
-    pub fn opacity(mut self, value: f32) -> Self {
-        self.inline.opacity = Some(value);
-        self
-    }
 }

@@ -316,8 +316,8 @@ fn mark(line: &[Char]) -> Option<(Mark, usize)> {
     if text.starts_with("- ") || text.starts_with("* ") || text.starts_with("+ ") {
         return Some((Mark::Item { is_ordered: false, start: 1 }, space + 2));
     }
-    if text.starts_with('>') {
-        return Some((Mark::Quote, space + 1 + usize::from(text[1..].starts_with(' '))));
+    if let Some(quoted) = text.strip_prefix('>') {
+        return Some((Mark::Quote, space + 1 + usize::from(quoted.starts_with(' '))));
     }
     let digits = text.chars().take_while(char::is_ascii_digit).count();
     if (1..=9).contains(&digits) && text[digits..].starts_with(". ") {

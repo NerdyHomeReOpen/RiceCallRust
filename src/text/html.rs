@@ -34,7 +34,7 @@ impl Element {
     /// A property of the attribute `style`.
     pub fn style(&self, name: &str) -> Option<&str> {
         let declarations = self.attribute("style")?.split(';').filter_map(|part| part.split_once(':'));
-        declarations.filter(|(key, _)| key.trim().eq_ignore_ascii_case(name)).last().map(|(_, value)| value.trim())
+        declarations.rev().find(|(key, _)| key.trim().eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
     }
 }
 

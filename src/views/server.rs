@@ -600,7 +600,7 @@ fn widget_bar(window: &Window, has_announcement: bool) -> El {
 
 fn message_box(app: &App) -> El {
     let length = rich::length(app.inputs.get("message"));
-    let max = 3000;
+    let max = app.store.text_max();
     let is_too_long = length > max;
     div("relative flex shrink-0 h-[70px] px-[10px] pb-[10px]")
         .when(app.store.action_message.is_some(), |el| {
@@ -619,7 +619,7 @@ fn message_box(app: &App) -> El {
                 .child(emoji::button(true, Tools::Font, "message"))
                 .child(textarea("message", "flex-1 h-full text-[13px] leading-[1.5] break-all").styled().enter(move |app, _| {
                     let chars = app.inputs.rich("message");
-                    if !is_too_long && !chars.is_empty() {
+                    if !is_too_long && !chars.is_empty() && app.store.may_write(time::now()) {
                         app.store.send_channel_message(&rich::to_html(&chars));
                         app.inputs.set("message", "");
                     }

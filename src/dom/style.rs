@@ -561,11 +561,11 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
     }
     if let Some(value) = bracket(name, "grid-cols-") {
         let columns = grid_columns(value)?;
-        return boxed(0, move |c| c.layout.grid_template_columns = columns.clone().into());
+        return boxed(0, move |c| c.layout.grid_template_columns = columns.clone());
     }
     if let Some(value) = bracket(name, "auto-rows-") {
         let px = len(value)?.px;
-        return boxed(0, move |c| c.layout.grid_auto_rows = vec![length(px)].into());
+        return boxed(0, move |c| c.layout.grid_auto_rows = vec![length(px)]);
     }
     if let Some(value) = name.strip_prefix("col-span-") {
         let span: u16 = value.parse().ok()?;

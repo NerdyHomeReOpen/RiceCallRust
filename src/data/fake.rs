@@ -332,6 +332,8 @@ pub fn store() -> Store {
         ],
         channel_events,
         messages,
+        channel_joined_at: now(),
+        last_message_at: 0,
         action_message: None,
         direct_messages,
         queue: vec![12, 10, 13],
@@ -346,5 +348,40 @@ pub fn store() -> Store {
         output_devices: ["內建喇叭", "USB 耳機"].map(Into::into).to_vec(),
         friends,
         members,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The user in a channel with these settings and this permission.
+    fn writer(permission: u8, change: impl FnOnce(&mut Channel)) -> Store {
+        let mut store = store();
+        let id = store.servers[0].id;
+        store.join_server(id);
+        store.servers[0].permission = permission;
+        let channel = store.channel;
+        change(store.channels.iter_mut().find(|other| other.id == channel).unwrap());
+        store
+    }
+
+    #[test]
+    fn guests_wait_before_they_write() {
+        let mut store = writer(permission::GUEST, |channel| (channel.guest_text_wait, channel.guest_text_gap, channel.guest_text_max) = (10, 5, 100));
+        let start = store.channel_joined_at;
+        assert_eq!((store.may_write(start + 9), store.may_write(start + 10), store.text_max()), (false, true, 100));
+        store.last_message_at = start + 20;
+        assert_eq!((store.may_write(start + 24), store.may_write(start + 25)), (false, true));
+        assert!(writer(permission::MEMBER, |channel| channel.guest_text_wait = 10).may_write(start));
+    }
+
+    #[test]
+    fn a_channel_can_be_closed_for_texts() {
+        let late = now() + 1000;
+        assert!(!writer(permission::GUEST, |channel| channel.forbid_guest_text = true).may_write(late));
+        assert!(writer(permission::MEMBER, |channel| channel.forbid_guest_text = true).may_write(late));
+        assert!(!writer(permission::MEMBER, |channel| channel.forbid_text = true).may_write(late));
+        assert!(writer(permission::CHANNEL_MOD, |channel| channel.forbid_text = true).may_write(late));
     }
 }

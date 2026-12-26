@@ -377,6 +377,9 @@ pub struct Store {
     pub member_applications: Vec<Application>,
     pub channel_events: Vec<ChannelEvent>,
     pub messages: Vec<Message>,
+    /// When the user came into the channel and last wrote there; guests have to wait after both.
+    pub channel_joined_at: i64,
+    pub last_message_at: i64,
     /// The latest notice over the message field.
     pub action_message: Option<Message>,
     pub direct_messages: Vec<(Id, Message)>,
@@ -387,6 +390,9 @@ pub struct Store {
     pub input_devices: Vec<String>,
     pub output_devices: Vec<String>,
 }
+
+/// The most characters a member may write in a channel at once.
+const MEMBER_TEXT_MAX: usize = 3000;
 
 impl Store {
     pub fn server_by_id(&self, id: Id) -> Option<&Server> {
@@ -460,7 +466,7 @@ impl Store {
                 favorite: Some(list(&|server| server.is_favorite && server.permission < permission::SERVER_ADMIN)),
             };
         }
-        let some = |step: Id| list(&|server| (server.id + id) % step == 0);
+        let some = |step: Id| list(&|server| (server.id + id).is_multiple_of(step));
         SharedServers {
             recent: Some(some(4).into_iter().take(4).collect()),
             joined: (id % 5 != 0).then(|| some(3)),
@@ -567,7 +573,23 @@ impl Store {
         if !content.is_empty() {
             let message = Message { kind: MessageKind::General, sender: Some(self.sender()), content: content.to_owned(), at: time::now() };
             self.messages.push(message);
+            self.last_message_at = time::now();
         }
+    }
+
+    /// The most characters the user may write in the channel at once.
+    pub fn text_max(&self) -> usize {
+        if self.current_server().permission < permission::MEMBER { self.current_channel().guest_text_max as usize } else { MEMBER_TEXT_MAX }
+    }
+
+    /// Whether the user may write in the channel at the moment `now`.
+    pub fn may_write(&self, now: i64) -> bool {
+        let (channel, permission) = (self.current_channel(), self.current_server().permission);
+        let is_guest = permission < permission::MEMBER;
+        let is_muted = self.member(self.user.id).is_some_and(|member| member.is_text_muted);
+        let is_forbidden = channel.forbid_text && permission < permission::CHANNEL_MOD || channel.forbid_guest_text && is_guest;
+        let is_too_soon = now - self.channel_joined_at < channel.guest_text_wait.into() || now - self.last_message_at < channel.guest_text_gap.into();
+        !is_muted && !is_forbidden && !(is_guest && is_too_soon)
     }
 
     pub fn send_direct_message(&mut self, to: Id, content: &str) {
@@ -580,6 +602,8 @@ impl Store {
 
     pub fn join_server(&mut self, id: Id) {
         self.server = Some(id);
+        self.channel_joined_at = time::now();
+        self.last_message_at = 0;
         if let Some(server) = self.servers.iter_mut().find(|server| server.id == id) {
             server.is_recent = true;
         }
@@ -674,6 +698,8 @@ impl Store {
         }
         if user == self.user.id {
             self.channel = to;
+            self.channel_joined_at = time::now();
+            self.last_message_at = 0;
             self.queue.retain(|id| *id != user);
         }
         self.channel_events.insert(0, ChannelEvent { kind: EventKind::Move, member: user, from, to: Some(to), at: time::now() });
