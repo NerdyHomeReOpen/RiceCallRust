@@ -9,6 +9,7 @@ mod data;
 mod dom;
 mod fonts;
 mod i18n;
+mod net;
 mod popups;
 mod shots;
 mod storage;

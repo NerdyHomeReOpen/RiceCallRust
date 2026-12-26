@@ -1,0 +1,375 @@
+//! A client for Socket.IO 4 over a WebSocket, as far as the App uses it: events both ways, answers to events, and
+//! connecting again.
+//!
+//! One thread reads, one writes; both sleep until there is something to do.
+
+use std::{
+    collections::HashMap,
+    io,
+    net::{Shutdown, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use tungstenite::{Message, WebSocket, protocol::Role};
+
+use super::http::{Address, Failure, Token};
+
+const HEARTBEAT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest wait before connecting again.
+const MAX_DELAY: Duration = Duration::from_secs(20);
+
+/// What the connection tells the App.
+#[derive(Debug, PartialEq)]
+pub enum Signal {
+    Connected,
+    /// The connection is lost. It comes back by itself unless the service ended it.
+    Disconnected,
+    /// The service does not let the user in, and the client stops trying.
+    Refused(Failure),
+    Event(String, Vec<Value>),
+    /// How many milliseconds an answer took.
+    Latency(u32),
+}
+
+type Answer = Box<dyn FnOnce(Value) + Send>;
+type Stream = WebSocket<TcpStream>;
+
+enum Command {
+    /// A new connection to write to.
+    Attach(Stream),
+    Detach,
+    Raw(&'static str),
+    Emit(&'static str, Vec<Value>, Option<Answer>),
+    Leave,
+}
+
+pub struct Socket {
+    commands: Sender<Command>,
+    has_left: Arc<AtomicBool>,
+    reader: JoinHandle<()>,
+}
+
+impl Socket {
+    pub fn connect(address: Address, token: Token, version: &'static str, tell: impl Fn(Signal) + Send + Sync + 'static) -> Self {
+        let (commands, inbox) = mpsc::channel();
+        let has_left = Arc::new(AtomicBool::new(false));
+        let answers: Answers = Default::default();
+        let tell: Arc<Tell> = Arc::new(tell);
+        thread::spawn({
+            let (answers, tell) = (answers.clone(), tell.clone());
+            move || write(&inbox, &answers, &tell)
+        });
+        let reader = thread::spawn({
+            let (commands, has_left) = (commands.clone(), has_left.clone());
+            move || stay_connected(&address, &token, version, &commands, &has_left, &answers, &*tell)
+        });
+        Self { commands, has_left, reader }
+    }
+
+    /// Without a connection the event waits for the next one, as in Socket.IO.
+    pub fn emit(&self, event: &'static str, payloads: Vec<Value>) {
+        let _ = self.commands.send(Command::Emit(event, payloads, None));
+    }
+
+    /// Tells the service that the user leaves and waits a moment for it to close the connection.
+    pub fn leave(self) {
+        self.has_left.store(true, Ordering::Relaxed);
+        let _ = self.commands.send(Command::Leave);
+        let end = Instant::now() + Duration::from_secs(1);
+        while !self.reader.is_finished() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+type Tell = dyn Fn(Signal) + Send + Sync;
+type Answers = Arc<Mutex<HashMap<u64, Answer>>>;
+
+fn write(inbox: &Receiver<Command>, answers: &Answers, tell: &Arc<Tell>) {
+    let mut stream: Option<Stream> = None;
+    let mut waiting: Vec<String> = Vec::new();
+    let (mut next_id, mut beats) = (0, 0);
+    let mut beat_at = Instant::now();
+    loop {
+        let command = match &stream {
+            Some(_) => inbox.recv_timeout(beat_at.saturating_duration_since(Instant::now())),
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let command = match command {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                beat_at = Instant::now() + HEARTBEAT;
+                beats += 1;
+                let (start, tell) = (Instant::now(), tell.clone());
+                Command::Emit("heartbeat", vec![json!({ "seq": beats })], Some(Box::new(move |_| tell(Signal::Latency(start.elapsed().as_millis() as u32)))))
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // A failed write shows in the reading thread, which connects again.
+        match command {
+            Command::Attach(new) => {
+                let new = stream.insert(new);
+                beat_at = Instant::now();
+                for text in waiting.drain(..) {
+                    let _ = new.send(Message::text(text));
+                }
+            }
+            Command::Detach => {
+                stream = None;
+                answers.lock().unwrap().clear();
+            }
+            Command::Raw(text) => {
+                if let Some(stream) = &mut stream {
+                    let _ = stream.send(Message::text(text));
+                }
+            }
+            Command::Emit(event, payloads, answer) => {
+                let id = answer.map(|answer| {
+                    next_id += 1;
+                    answers.lock().unwrap().insert(next_id, answer);
+                    next_id
+                });
+                let content = Value::Array(std::iter::once(json!(event)).chain(payloads).collect());
+                let text = format!("42{}{content}", id.map_or(String::new(), |id| id.to_string()));
+                match &mut stream {
+                    Some(stream) => drop(stream.send(Message::text(text))),
+                    None => waiting.push(text),
+                }
+            }
+            Command::Leave => {
+                if let Some(stream) = &mut stream {
+                    // The service closes the connection when it knows that the user left.
+                    let _ = stream.send(Message::text(r#"42["disconnectUser"]"#));
+                    let _ = stream.get_ref().set_read_timeout(Some(Duration::from_millis(800)));
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// How a connection ended.
+enum End {
+    /// Never there or lost: try again.
+    Lost { was_connected: bool },
+    /// The service ended it, and Socket.IO does not come back from that.
+    Final,
+}
+
+fn stay_connected(address: &Address, token: &Token, version: &str, commands: &Sender<Command>, has_left: &AtomicBool, answers: &Answers, tell: &Tell) {
+    let mut delay = Duration::from_secs(1);
+    while !has_left.load(Ordering::Relaxed) {
+        let end = open(address, &token.lock().unwrap().clone(), version).map_or(End::Lost { was_connected: false }, |stream| read(stream, commands, answers, tell));
+        let _ = commands.send(Command::Detach);
+        match end {
+            End::Final => return,
+            End::Lost { was_connected: true } => {
+                tell(Signal::Disconnected);
+                delay = Duration::from_secs(1);
+            }
+            End::Lost { .. } => {}
+        }
+        if has_left.load(Ordering::Relaxed) {
+            return;
+        }
+        thread::sleep(delay);
+        delay = (delay * 2).min(MAX_DELAY);
+    }
+}
+
+fn open(address: &Address, token: &str, version: &str) -> Option<Stream> {
+    use std::net::ToSocketAddrs;
+    let host = format!("{}:{}", address.host, address.port);
+    let url = format!("ws://{host}/socket.io/?EIO=4&transport=websocket&token={}&version={version}", encoded(token));
+    // "localhost" can be two addresses, of which the service may listen on one.
+    let stream = host.to_socket_addrs().ok()?.filter(|address| address.ip().is_loopback()).find_map(|address| TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).ok())?;
+    stream.set_nodelay(true).ok()?;
+    stream.set_read_timeout(Some(CONNECT_TIMEOUT)).ok()?;
+    Some(tungstenite::client(url, stream).ok()?.0)
+}
+
+fn read(mut stream: Stream, commands: &Sender<Command>, answers: &Answers, tell: &Tell) -> End {
+    let mut is_connected = false;
+    let end = loop {
+        let text = match stream.read() {
+            Ok(Message::Text(text)) => text,
+            Ok(Message::Close(_)) | Err(_) => break End::Lost { was_connected: is_connected },
+            Ok(_) => continue,
+        };
+        let (kind, rest) = text.split_at_checked(1).unwrap_or(("", ""));
+        match kind {
+            // The connection is open; ask for the namespace. Silence for longer than this means that it is lost.
+            "0" => {
+                let open: Value = serde_json::from_str(rest).unwrap_or_default();
+                let silence = open["pingInterval"].as_u64().unwrap_or(25_000) + open["pingTimeout"].as_u64().unwrap_or(20_000);
+                let writer = stream.get_ref().set_read_timeout(Some(Duration::from_millis(silence))).and_then(|()| stream.get_ref().try_clone());
+                if stream.send(Message::text("40")).is_err() || writer.is_err() {
+                    break End::Lost { was_connected: false };
+                }
+            }
+            "1" => break End::Lost { was_connected: is_connected },
+            "2" => drop(commands.send(Command::Raw("3"))),
+            "4" => match packet(rest) {
+                Some(Packet::Connected) => {
+                    let Ok(writer) = writer_of(&stream) else { break End::Lost { was_connected: false } };
+                    is_connected = true;
+                    let _ = commands.send(Command::Attach(writer));
+                    tell(Signal::Connected);
+                }
+                Some(Packet::Refused(failure)) => {
+                    tell(Signal::Refused(failure));
+                    break End::Final;
+                }
+                Some(Packet::Disconnected) => {
+                    tell(Signal::Disconnected);
+                    break End::Final;
+                }
+                Some(Packet::Event(name, payloads)) => tell(Signal::Event(name, payloads)),
+                Some(Packet::Answer(id, value)) => {
+                    let answer = answers.lock().unwrap().remove(&id);
+                    if let Some(answer) = answer {
+                        answer(value);
+                    }
+                }
+                None => {}
+            },
+            _ => {}
+        }
+    };
+    let _ = stream.get_ref().shutdown(Shutdown::Both);
+    end
+}
+
+/// A second end of the same connection, for the thread that writes.
+fn writer_of(stream: &Stream) -> io::Result<Stream> {
+    Ok(WebSocket::from_raw_socket(stream.get_ref().try_clone()?, Role::Client, None))
+}
+
+#[derive(Debug, PartialEq)]
+enum Packet {
+    Connected,
+    Disconnected,
+    Event(String, Vec<Value>),
+    Answer(u64, Value),
+    Refused(Failure),
+}
+
+/// Reads a Socket.IO packet, such as `2["name",{…}]`. Packets with binary parts are not used.
+fn packet(text: &str) -> Option<Packet> {
+    let (kind, rest) = text.split_at_checked(1)?;
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (id, content) = rest.split_at(digits);
+    let content: Value = serde_json::from_str(content).unwrap_or_default();
+    match kind {
+        "0" => Some(Packet::Connected),
+        "1" => Some(Packet::Disconnected),
+        "2" => {
+            let Value::Array(mut parts) = content else { return None };
+            let payloads = parts.split_off(1.min(parts.len()));
+            Some(Packet::Event(parts.first()?.as_str()?.to_owned(), payloads))
+        }
+        "3" => Some(Packet::Answer(id.parse().ok()?, content.get(0).cloned().unwrap_or_default())),
+        "4" => Some(Packet::Refused(Failure::from_body(content["data"]["status"].as_u64().unwrap_or(0) as u16, &content["data"]))),
+        _ => None,
+    }
+}
+
+fn encoded(text: &str) -> String {
+    text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn start() -> (TcpListener, Socket, Receiver<Signal>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() };
+        let (tell, told) = mpsc::channel();
+        let socket = Socket::connect(address, Arc::new(Mutex::new("a+b".to_owned())), "0.5.1", move |signal| drop(tell.send(signal)));
+        (listener, socket, told)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn accept(listener: &TcpListener) -> (Stream, String) {
+        let mut path = String::new();
+        let look = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+            path = request.uri().to_string();
+            Ok(response)
+        };
+        let mut stream = tungstenite::accept_hdr(listener.accept().unwrap().0, look).unwrap();
+        stream.send(Message::text(r#"0{"sid":"x","pingInterval":25000,"pingTimeout":20000}"#)).unwrap();
+        assert_eq!(text(&mut stream), "40");
+        (stream, path)
+    }
+
+    fn text(stream: &mut Stream) -> String {
+        stream.read().unwrap().into_text().unwrap().to_string()
+    }
+
+    #[test]
+    fn events_go_both_ways() {
+        let (listener, socket, told) = start();
+        socket.emit("early", vec![]);
+        let (mut stream, path) = accept(&listener);
+        assert_eq!(path, "/socket.io/?EIO=4&transport=websocket&token=a%2Bb&version=0.5.1");
+        stream.send(Message::text(r#"40{"sid":"y"}"#)).unwrap();
+        assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Connected));
+        // What was sent before there was a connection comes first, then the heartbeat, whose answer gives the latency.
+        assert_eq!(text(&mut stream), r#"42["early"]"#);
+        assert_eq!(text(&mut stream), r#"421["heartbeat",{"seq":1}]"#);
+        stream.send(Message::text(r#"431[{"seq":1,"t":5}]"#)).unwrap();
+        assert!(matches!(told.recv_timeout(WAIT), Ok(Signal::Latency(_))));
+        stream.send(Message::text("2")).unwrap();
+        assert_eq!(text(&mut stream), "3");
+        stream.send(Message::text(r#"42["friendAdd",{"data":1},{"data":2}]"#)).unwrap();
+        assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Event("friendAdd".into(), vec![json!({ "data": 1 }), json!({ "data": 2 })])));
+        socket.emit("connectServer", vec![json!({ "serverId": "s" })]);
+        assert_eq!(text(&mut stream), r#"42["connectServer",{"serverId":"s"}]"#);
+        let server = thread::spawn(move || text(&mut stream));
+        socket.leave();
+        assert_eq!(server.join().unwrap(), r#"42["disconnectUser"]"#);
+    }
+
+    #[test]
+    fn a_lost_connection_comes_back() {
+        let (listener, socket, told) = start();
+        let (mut stream, _) = accept(&listener);
+        stream.send(Message::text("40")).unwrap();
+        assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Connected));
+        drop(stream);
+        assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Disconnected));
+        let (mut stream, _) = accept(&listener);
+        stream.send(Message::text("40")).unwrap();
+        assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Connected));
+        drop(stream);
+        socket.leave();
+    }
+
+    #[test]
+    fn a_refused_user_is_not_tried_again() {
+        let (listener, socket, told) = start();
+        let (mut stream, _) = accept(&listener);
+        stream.send(Message::text(r#"44{"message":"x","data":{"status":401,"message":"message:login-required"}}"#)).unwrap();
+        let Ok(Signal::Refused(failure)) = told.recv_timeout(WAIT) else { panic!("not refused") };
+        assert!(failure.is_session() && failure.status == 401);
+        listener.set_nonblocking(true).unwrap();
+        thread::sleep(Duration::from_millis(1200));
+        assert!(listener.accept().is_err());
+        socket.leave();
+    }
+}
