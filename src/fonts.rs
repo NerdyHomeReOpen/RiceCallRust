@@ -14,6 +14,7 @@ use fontique::{
 use skrifa::MetadataProvider as _;
 
 const LATIN: &[&str] = &["Arial", "Liberation Sans", "Arimo", "Helvetica"];
+const MONOSPACE: &[&str] = &["SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Liberation Mono"];
 const CHINESE: &[&str] = &["PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", "Heiti TC"];
 
 pub fn bold() -> FontFamily {
@@ -64,7 +65,7 @@ impl SystemFonts {
 
 impl FontProvider for SystemFonts {
     fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
-        let latin = self.find('a', family, LATIN);
+        let latin = self.find('a', family, if *family == FontFamily::Monospace { MONOSPACE } else { LATIN });
         let chinese = self.find('語', family, CHINESE);
         latin.into_iter().chain(chinese).collect()
     }

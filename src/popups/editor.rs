@@ -16,7 +16,7 @@ const FONTS: [&str; 6] = ["Arial", "Arial Black", "Comic Sans MS", "Courier New"
 pub fn view(app: &App, window: &Window, is_preview: bool) -> El {
     let key = window.key("announcement");
     if is_preview {
-        let text = markdown::view(app.inputs.get(&key), markdown::Size::Big);
+        let text = markdown::view(app.inputs.get(&key));
         return div("w-full h-[380px] p-[2px] overflow-y-auto bg-background border border-border").child(text);
     }
     let wrap = |before: &'static str, after: &'static str| {

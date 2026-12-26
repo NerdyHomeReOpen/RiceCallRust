@@ -9,5 +9,5 @@ mod run;
 pub mod style;
 mod text;
 
-pub use el::{Act, Anchor, El, Event, InputSpec, Run, div, image, input, rich, select, textarea, txt};
+pub use el::{Act, Anchor, El, Event, InputSpec, Run, div, icon, image, input, rich, select, textarea, txt};
 pub use run::{Dom, Inputs};

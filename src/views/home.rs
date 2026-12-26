@@ -262,7 +262,7 @@ fn announcement_view(announcement: &Announcement) -> El {
                         .child(div("flex-5 text-[16px]").text(announcement.title.clone()))
                         .child(div("flex-1 text-[12px] text-text-color-quinary text-right").text(time::date(announcement.at))),
                 )
-                .child(div("flex-1 p-[10px]").child(markdown::view(&announcement.content, markdown::Size::Big)))
+                .child(div("flex-1 p-[10px]").child(markdown::view(&announcement.content)))
                 .click(|_, _| {}),
         )
 

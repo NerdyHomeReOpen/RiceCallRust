@@ -1,10 +1,19 @@
 //! The popups. Each one is a window of its own, like in the App.
 
+mod about;
+mod change_theme;
+mod channel_event;
+mod channel_order;
 mod channel_setting;
+mod chat_history;
+mod create_server;
+mod diagnosis;
 mod direct_message;
 mod editor;
 mod forms;
+pub mod image_cropper;
 mod parts;
+mod requests;
 mod server_setting;
 mod system_setting;
 mod user_info;
@@ -68,7 +77,7 @@ pub enum Popup {
     EditFriendNote(Id),
     EditNickname(Id),
     FriendVerification,
-    ImageCropper,
+    ImageCropper(image_cropper::Source),
     InviteFriend(Id),
     InviteMember(Id),
     KickFromChannel(Id),
@@ -190,7 +199,7 @@ impl Popup {
             Self::EditFriendNote(_) => ("editFriendNote", vec2(380.0, 200.0), "edit-friend-note"),
             Self::EditNickname(_) => ("editNickname", vec2(380.0, 200.0), "edit-nickname"),
             Self::FriendVerification => ("friendVerification", vec2(500.0, 550.0), "friend-verification"),
-            Self::ImageCropper => ("imageCropper", vec2(610.0, 520.0), "image-cropper"),
+            Self::ImageCropper(_) => ("imageCropper", vec2(610.0, 520.0), "image-cropper"),
             Self::InviteFriend(_) => ("inviteFriend", vec2(490.0, 375.0), "invite-friend"),
             Self::InviteMember(_) => ("inviteMember", vec2(490.0, 300.0), "invite-member"),
             Self::KickFromChannel(_) => ("kickMemberFromChannel", vec2(400.0, 250.0), "kick-channel"),
@@ -238,7 +247,7 @@ impl Popup {
             Self::EditFriendNote(friend),
             Self::EditNickname(member),
             Self::FriendVerification,
-            Self::ImageCropper,
+            Self::ImageCropper(image_cropper::sample()),
             Self::InviteFriend(1),
             Self::InviteMember(member),
             Self::KickFromChannel(member),
@@ -291,6 +300,9 @@ impl Popup {
     /// Fills the text fields before the popup is seen for the first time.
     pub fn prepare(&self, app: &mut App, window: &mut Window) {
         match self {
+            Self::ChatHistory(id) => chat_history::prepare(window, *id),
+            Self::EditChannelOrder => channel_order::prepare(app, window),
+            Self::ImageCropper(source) => image_cropper::prepare(window, source),
             Self::ChannelSetting(id) => channel_setting::prepare(app, window, *id),
             Self::ServerSetting(id) => server_setting::prepare(app, window, *id),
             Self::SystemSetting => system_setting::prepare(app, window),
@@ -322,7 +334,17 @@ impl Popup {
 
     fn content(&self, app: &App, window: &Window) -> El {
         match self {
+            Self::AboutUs => about::view(app, window),
+            Self::ChangeTheme => change_theme::view(app, window),
+            Self::ChannelEvent => channel_event::view(app, window),
+            Self::ChatHistory(_) => chat_history::view(app, window),
+            Self::CreateServer => create_server::view(app, window),
             Self::Dialog(dialog) => dialog_view(dialog),
+            Self::EditChannelOrder => channel_order::view(app, window),
+            Self::FriendVerification => requests::friends(app),
+            Self::ImageCropper(source) => image_cropper::view(window, source),
+            Self::MemberInvitation => requests::invitations(app),
+            Self::NetworkDiagnosis => diagnosis::view(app, window),
             Self::ChannelSetting(_) => channel_setting::view(app, window),
             Self::ServerSetting(_) => server_setting::view(app, window),
             Self::SystemSetting => system_setting::view(app, window),
@@ -368,7 +390,7 @@ fn dialog_view(dialog: &Dialog) -> El {
     wrapper(
         div("dialog-content max-h-full overflow-y-auto")
             .child(dialog_icon(dialog.kind))
-            .child(div("dialog-message min-w-0").child(markdown::view(&text, markdown::Size::Small).class("leading-[normal]"))),
+            .child(div("dialog-message min-w-0").child(markdown::view(&text).class("leading-[normal]"))),
         vec![
             button("confirm", move |app, _| {
                 app.close();

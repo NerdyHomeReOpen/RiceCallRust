@@ -12,6 +12,8 @@ pub struct Event {
     pub pos: Pos2,
     /// The element that has the handler.
     pub rect: Rect,
+    /// The pointer only rests here. Such a handler asks for a new frame itself when it changed something.
+    pub is_hover: bool,
 }
 
 pub type Act = Box<dyn FnOnce(&mut App, &Event)>;
@@ -55,6 +57,8 @@ pub(super) enum Kind {
     Text(String),
     Rich(Vec<Run>),
     Image(String),
+    /// A white picture that takes the text colour.
+    Icon(String),
     Input(InputSpec),
     Select { options: Vec<String>, selected: usize, on_select: Option<Box<dyn FnOnce(&mut App, usize)>> },
     Paint(Option<Paint>),
@@ -89,6 +93,8 @@ pub(super) struct Inline {
     pub color: Option<Color32>,
     pub bg_pos: Option<Vec2>,
     pub opacity: Option<f32>,
+    /// Top and bottom colour of the background.
+    pub gradient: Option<[Color32; 2]>,
 }
 
 /// Where a floating element goes. It is moved back into the window when it would leave it.
@@ -148,6 +154,11 @@ pub fn image(name: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> 
 }
 
 /// Text with pictures, links and mixed styles.
+/// One of the symbols of `assets/img/icon`, as high as `size-[…]` in `classes` says.
+pub fn icon(name: &str, classes: impl Into<Cow<'static, str>>) -> El {
+    new(classes.into(), Kind::Icon(format!("icon/{name}.png")))
+}
+
 pub fn rich(runs: Vec<Run>, classes: impl Into<Cow<'static, str>>) -> El {
     new(classes.into(), Kind::Rich(runs))
 }
@@ -391,6 +402,11 @@ impl El {
 
     pub fn bg(mut self, color: Color32) -> Self {
         self.inline.bg = Some(color);
+        self
+    }
+
+    pub fn gradient(mut self, top: Color32, bottom: Color32) -> Self {
+        self.inline.gradient = Some([top, bottom]);
         self
     }
 

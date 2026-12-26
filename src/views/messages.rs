@@ -58,7 +58,7 @@ fn from_sender(sender: &Sender, group: &Group, is_channel: bool) -> El {
                     })
                 }),
         )
-        .children(group.contents.iter().map(|content| markdown::view(content, markdown::Size::Small)))
+        .children(group.contents.iter().map(|content| markdown::view(content)))
 }
 
 pub fn notice(message: &Message) -> El {
@@ -69,7 +69,7 @@ pub fn notice(message: &Message) -> El {
     };
     div("flex flex-row gap-[3px] items-start justify-start shrink-0 min-w-0")
         .child(div("w-[12px] min-w-[12px] h-[12px] mt-[4px] bg-no-repeat bg-center").class(icon))
-        .child(markdown::view(&message.content, markdown::Size::Small))
+        .child(markdown::view(&message.content))
 }
 
 fn sender_menu(app: &App, id: Id) -> Vec<super::menu::Item> {

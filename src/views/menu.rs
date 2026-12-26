@@ -278,6 +278,9 @@ pub enum CardKind {
     Badge(Id, usize),
 }
 
+/// Seconds the pointer rests on something before its card opens.
+const CARD_DELAY: f64 = 0.2;
+
 /// Handler for `El::hover` that shows `kind` beside the element after a moment.
 pub fn show_card(kind: CardKind) -> impl FnOnce(&mut App, &Event) {
     move |app, event| {
@@ -287,14 +290,17 @@ pub fn show_card(kind: CardKind) -> impl FnOnce(&mut App, &Event) {
             Some(card) if card.kind == kind => card.is_hovered = true,
             // A badge lies on the row of its member; the badge comes first.
             Some(card) if card.is_hovered => {}
-            card => *card = Some(Card { kind, anchor: event.rect, since: now, is_hovered: true }),
+            card => {
+                *card = Some(Card { kind, anchor: event.rect, since: now, is_hovered: true });
+                event.ctx.request_repaint_after(std::time::Duration::from_secs_f64(CARD_DELAY));
+            }
         }
     }
 }
 
 impl Card {
     pub fn is_due(&self, now: f64) -> bool {
-        now - self.since >= 0.2
+        now - self.since >= CARD_DELAY
     }
 
     pub fn view(&self, app: &App) -> Option<El> {

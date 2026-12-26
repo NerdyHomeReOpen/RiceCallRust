@@ -160,6 +160,16 @@ pub enum ServerKind {
     Other,
 }
 
+impl ServerKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Game => "game",
+            Self::Entertainment => "entertainment",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Server {
     pub id: Id,
@@ -340,6 +350,15 @@ pub struct SharedServers {
     pub favorite: Option<Vec<Server>>,
 }
 
+/// Someone of the team, for the "about" popup.
+pub struct Staff {
+    pub title: &'static str,
+    pub contact: &'static str,
+    pub ricecall: &'static str,
+    pub github: &'static str,
+    pub discord: &'static str,
+}
+
 pub struct Store {
     pub user: User,
     pub accounts: Vec<String>,
@@ -364,6 +383,7 @@ pub struct Store {
     /// Users waiting for or holding the microphone, in order; the first one speaks.
     pub queue: Vec<Id>,
     pub latency: u32,
+    pub staff: Vec<Staff>,
     pub input_devices: Vec<String>,
     pub output_devices: Vec<String>,
 }
@@ -466,6 +486,37 @@ impl Store {
         if let Some(old) = self.channels.iter_mut().find(|old| old.id == channel.id) {
             *old = channel;
         }
+    }
+
+    pub fn create_server(&mut self, name: String, slogan: String, kind: ServerKind, avatar: String) {
+        let id = self.next_id();
+        self.servers.push(Server {
+            id,
+            name,
+            slogan,
+            kind,
+            avatar,
+            display_id: (10_000 + id).to_string(),
+            level: 1,
+            visibility: "public",
+            receive_apply: true,
+            founded_at: time::now(),
+            is_owned: true,
+            permission: permission::SERVER_OWNER,
+            ..Default::default()
+        });
+    }
+
+    pub fn answer_invitation(&mut self, id: Id, is_accepted: bool) {
+        self.invitations.retain(|invitation| invitation.server != id);
+        if let Some(server) = self.servers.iter_mut().find(|server| is_accepted && server.id == id) {
+            server.permission = server.permission.max(permission::MEMBER);
+        }
+    }
+
+    /// Puts the channels in the order of `ids`.
+    pub fn order_channels(&mut self, ids: &[Id]) {
+        self.channels.sort_by_key(|channel| ids.iter().position(|id| *id == channel.id).unwrap_or(usize::MAX));
     }
 
     /// Accepts or refuses someone who asked to become a member.

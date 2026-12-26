@@ -82,7 +82,7 @@ fn rtc_disconnect() -> El {
     wrapper(
         div("dialog-content max-h-full overflow-y-auto")
             .child(dialog_icon(DialogKind::Info))
-            .child(div("dialog-message min-w-0").child(markdown::view(&tf("rtc-disconnect-message", &["1"]), markdown::Size::Small))),
+            .child(div("dialog-message min-w-0").child(markdown::view(&tf("rtc-disconnect-message", &["1"])))),
         vec![button("confirm", close)],
     )
 }
@@ -612,6 +612,6 @@ fn server_announcement(app: &App) -> El {
                 ),
         )
         .child(
-            div("flex flex-1 flex-col min-h-0 p-[10px] overflow-y-auto bg-background").child(markdown::view(&app.store.current_server().announcement, markdown::Size::Big)),
+            div("flex flex-1 flex-col min-h-0 p-[10px] overflow-y-auto bg-background").child(markdown::view(&app.store.current_server().announcement)),
         )
 }

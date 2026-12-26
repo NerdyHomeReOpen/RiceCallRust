@@ -114,6 +114,8 @@ pub struct Computed {
     pub sticky: bool,
     pub translate: [Len; 2],
     pub rotate: f32,
+    /// One turn a second.
+    pub spin: bool,
     pub gray: bool,
     pub cursor: Option<CursorIcon>,
     pub invisible: bool,
@@ -144,6 +146,7 @@ impl Default for Computed {
             sticky: false,
             translate: [Len::default(); 2],
             rotate: 0.0,
+            spin: false,
             gray: false,
             cursor: None,
             invisible: false,
@@ -679,6 +682,7 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
             "drop" => outer(0.0, 1.0, 1.0, 0.0, 0x00000080),
             "card" => outer(0.0, 0.0, 5.0, 1.0, 0x0000001a),
             "focus" => outer(0.0, 0.0, 0.0, 2.0, 0x6496fa4d),
+            "white" => outer(0.0, 0.0, 3.0, 6.0, 0xffffffff),
             "marker" => outer(0.0, 0.0, 0.0, 1.0, 0x00000099),
             "input-inset" => Shadow::Inset,
             _ => return None,
@@ -879,6 +883,7 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         "gradient-select-active" => |c| {
             c.gradient = Some(vec![theme::color("select-gradient-end"), theme::color("select-gradient-mid"), theme::color("select-gradient-start")]);
         },
+        "animate-spin" => |c| c.spin = true,
         "grayscale" => |c| c.gray = true,
         "pointer-events-none" => |c| c.ignore_pointer = true,
         "cursor-pointer" => |c| c.cursor = Some(CursorIcon::PointingHand),

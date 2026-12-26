@@ -1,6 +1,6 @@
 //! The profile of a user: about, voice groups and, for the signed-in user, the form to change it.
 
-use super::{Popup, button, button_if, forms::FIELD};
+use super::{Popup, button, button_if, forms::FIELD, image_cropper};
 use crate::{
     app::{App, Window, close},
     data::{Gender, Id, Server, User, time},
@@ -116,7 +116,12 @@ fn head(user: &User, is_self: bool, tab: i64) -> El {
                 .class_if(is_self, "cursor-pointer hover:rounded-[3px] hover:shadow-white")
                 .child(image(user.avatar.clone(), "w-[74px] h-[74px]"))
                 .child(div("absolute -top-[7px] -left-[7px] z-1 w-[88px] h-[88px] bg-[url('/im/avatar_border.svg')] bg-no-repeat bg-position-[0_0]"))
-                .when(is_self, |el| el.click(|app, _| app.open(Popup::ImageCropper))),
+                .when(is_self, |el| el.click(|app, _| {
+                    image_cropper::choose(app, |app, avatar| {
+                        let user = crate::data::User { avatar, ..app.store.user.clone() };
+                        app.store.edit_user(user);
+                    });
+                })),
         )
         .child(
             div("row gap-[3px] mt-[5px] w-auto!")

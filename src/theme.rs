@@ -2,19 +2,27 @@
 
 use std::cell::RefCell;
 
-use eframe::egui::Color32;
+use eframe::egui::{Color32, Rgba};
 
 #[derive(Clone, PartialEq)]
 pub struct Theme {
     pub main: Color32,
     pub secondary: Color32,
-    /// Image drawn over the title bar, one of those in `skin/`.
-    pub header_image: Option<String>,
+    pub header: Header,
+}
+
+/// What is drawn over the main colour in the title bars.
+#[derive(Clone, PartialEq)]
+pub enum Header {
+    Plain,
+    Image(String),
+    /// From top to bottom.
+    Gradient(Color32, Color32),
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self { main: rgb(0x0073c6), secondary: Color32::WHITE, header_image: None }
+        Self { main: rgb(0x0073c6), secondary: Color32::WHITE, header: Header::Plain }
     }
 }
 
@@ -107,6 +115,8 @@ pub fn var(name: &str) -> Option<Color32> {
         "text-friend-server" => rgb(0x3a9abe),
         "text-server-tips" => rgb(0x436da1),
         "border-subtle" => rgba(0x0000001f),
+        "header-text-glow" => rgba(0xffffff99),
+        "header-text-glow-hover" => Color32::WHITE,
         "border-highlight" => rgb(0x20a5d8),
         "scrollbar-thumb" => rgba(0x6d6d6d0f),
         "scrollbar-thumb-border" => rgba(0x6d6d6d26),
@@ -154,4 +164,51 @@ pub fn var(name: &str) -> Option<Color32> {
 /// Like [`var`], for names written in this code base.
 pub fn color(name: &str) -> Color32 {
     var(name).unwrap_or_else(|| panic!("unknown colour token: {name}"))
+}
+
+/// How much `color` stands out against white, 1..21.
+fn contrast_with_white(color: Color32) -> f32 {
+    1.05 / (luminance(color) + 0.05)
+}
+
+fn linear(color: Color32) -> [f32; 3] {
+    let [r, g, b, _] = Rgba::from(color).to_array();
+    [r, g, b]
+}
+
+fn luminance(color: Color32) -> f32 {
+    let [r, g, b] = linear(color);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Below this contrast, white text on a colour is hard to read.
+const MIN_CONTRAST: f32 = 3.0;
+
+impl Theme {
+    /// The theme of one colour. A pale colour is made darker where it stands for the main colour.
+    pub fn of_color(color: Color32, header: Header) -> Self {
+        let is_pale = contrast_with_white(color) < MIN_CONTRAST;
+        let main = if is_pale {
+            let scale = (1.05 / MIN_CONTRAST - 0.05) / luminance(color);
+            let [r, g, b] = linear(color).map(|part| (part * scale).min(1.0));
+            Color32::from(Rgba::from_rgb(r, g, b))
+        } else {
+            color
+        };
+        Self { main, secondary: if is_pale { Color32::BLACK } else { Color32::WHITE }, header }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pale_colour_becomes_darker_and_gets_black_text() {
+        let theme = Theme::of_color(rgb(0xffee88), Header::Plain);
+        assert_eq!(theme.secondary, Color32::BLACK);
+        assert!((contrast_with_white(theme.main) - MIN_CONTRAST).abs() < 0.05);
+        let theme = Theme::of_color(rgb(0x102030), Header::Plain);
+        assert_eq!((theme.main, theme.secondary), (rgb(0x102030), Color32::WHITE));
+    }
 }

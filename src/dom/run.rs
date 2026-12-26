@@ -505,7 +505,7 @@ impl Dom {
             }
         }
         let pos = pos.unwrap_or_default();
-        let event = |node: &Node| Event { ctx: ctx.clone(), pos, rect: node.rect };
+        let event = |node: &Node| Event { ctx: ctx.clone(), pos, rect: node.rect, is_hover: false };
         let ids: Vec<Id> = hit.iter().map(|&i| nodes[i].id).collect();
 
         // Scrolling
@@ -630,7 +630,7 @@ impl Dom {
         }
         for &index in &hit {
             if let Some(act) = nodes[index].on.hover.take() {
-                let event = event(&nodes[index]);
+                let event = Event { is_hover: true, ..event(&nodes[index]) };
                 acts.push((act, event));
             }
         }
@@ -698,7 +698,7 @@ impl Dom {
                 let flow = text::flow(&ctx, runs, &node.style.text, content.width());
                 let pointer = hit.contains(&index).then(|| ctx.input(|i| (i.pointer.latest_pos().unwrap_or_default(), i.pointer.primary_clicked())));
                 if let Some(act) = flow.paint(&painter, content, runs, &node.style.text, node.opacity, pointer) {
-                    let event = Event { ctx: ctx.clone(), pos: ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default(), rect: node.rect };
+                    let event = Event { ctx: ctx.clone(), pos: ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default(), rect: node.rect, is_hover: false };
                     acts.push((act, event));
                 }
             }
@@ -707,6 +707,17 @@ impl Dom {
                     let shape = RectShape::filled(snap(content, scale), radius(node.style.radius, content), Color32::WHITE.gamma_multiply(node.opacity))
                         .with_texture(texture.id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
                     painter.add(shape);
+                }
+            }
+            Kind::Icon(name) => {
+                if let Some(texture) = assets::texture(&ctx, name, false) {
+                    let mut mesh = Mesh::with_texture(texture.id);
+                    mesh.add_rect_with_uv(content, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), node.style.text.color.gamma_multiply(node.opacity));
+                    if node.style.spin {
+                        mesh.rotate(egui::emath::Rot2::from_angle((ctx.input(|i| i.time) % 1.0) as f32 * std::f32::consts::TAU), content.center());
+                        ctx.request_repaint();
+                    }
+                    painter.add(mesh);
                 }
             }
             Kind::Paint(paint) => {
@@ -725,7 +736,7 @@ impl Dom {
                     }
                 }
                 let node = &mut tree.nodes[index];
-                let event = Event { ctx: ctx.clone(), pos: node.rect.left_bottom(), rect: node.rect };
+                let event = Event { ctx: ctx.clone(), pos: node.rect.left_bottom(), rect: node.rect, is_hover: false };
                 if result.changed && let Some(change) = node.on.change.take() {
                     let text = inputs.get(&spec.key).to_owned();
                     let act: Change = change;
@@ -865,7 +876,7 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
         let is_composing = ui.ctx().memory(|memory| memory.has_focus(id)) && ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Ime(_))));
         if is_empty && !response.changed() && !is_composing {
             let style = TextStyle { color: theme::rgb(0x757575), ..*style };
-            let hint = text::shape(ui.ctx(), &spec.placeholder, &style, &Limits { width: content.width(), ..Limits::NONE });
+            let hint = text::shape(ui.ctx(), &spec.placeholder, &style, &Limits { width: if spec.multiline { content.width() } else { f32::INFINITY }, ..Limits::NONE });
             let top = if spec.multiline { content.top() } else { content.center().y - hint.size.y / 2.0 };
             hint.paint(ui.painter(), Rect::from_min_size(pos2(content.left(), top), hint.size), &style, node.opacity);
         }
@@ -954,6 +965,9 @@ fn apply_inline(style: &mut Computed, el: &El) {
     }
     if let Some(pos) = inline.bg_pos {
         style.bg_pos = [Len { px: pos.x, percent: 0.0 }, Len { px: pos.y, percent: 0.0 }];
+    }
+    if let Some(colors) = inline.gradient {
+        style.gradient = Some(colors.to_vec());
     }
     if let Some(opacity) = inline.opacity {
         style.opacity = opacity;

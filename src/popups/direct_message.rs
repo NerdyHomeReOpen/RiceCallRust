@@ -6,7 +6,6 @@ use crate::{
     data::{Id, Status},
     dom::{El, div, image, textarea},
     i18n::t,
-    theme,
     views::{
         self, emoji, messages,
         widgets::{badge_grid, level_icon},
@@ -26,7 +25,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
     let server = app.store.friend(id).and_then(|friend| friend.server).and_then(|id| app.store.server_by_id(id));
 
     let tool = |classes: &'static str| div("min-w-[30px] min-h-[30px] cursor-pointer bg-no-repeat bg-center bg-contain").class(classes);
-    let head = div("flex flex-col shrink-0 items-start w-full px-[10px] pb-[5px] text-secondary-color bg-main-color bg-no-repeat bg-position-[0_-30px] bg-cover")
+    let head = views::themed(div("flex flex-col shrink-0 items-start w-full px-[10px] pb-[5px] text-secondary-color bg-main-color bg-no-repeat bg-position-[0_-30px] bg-cover"))
         .child(div("min-h-[20px] ml-[18px]").text(user.signature.clone()))
         .child(
             div("flex gap-[5px] ml-[18px]")
@@ -37,10 +36,6 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
                 })
                 .child(tool("bg-[url('/im/report.svg')]").click(|_, event| views::open_url(&event.ctx, "https://ricecall.com/report?type=user"))),
         );
-    let head = match theme::current().header_image {
-        Some(name) => head.bg_image(name),
-        None => head,
-    };
 
     let portrait = |avatar: &str, id: Id| {
         div("relative w-[100px] h-[100px] m-[10px] cursor-pointer")

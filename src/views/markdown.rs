@@ -11,13 +11,6 @@ use crate::{
     i18n::t,
 };
 
-/// How wide pictures may become.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Size {
-    Small,
-    Big,
-}
-
 /// Inline state while walking through a paragraph.
 #[derive(Default, Clone)]
 struct Style {
@@ -240,7 +233,7 @@ fn trimmed(mut blocks: Vec<El>) -> Vec<El> {
     blocks
 }
 
-pub fn view(text: &str, _size: Size) -> El {
+pub fn view(text: &str) -> El {
     let mut builder = Builder {
         blocks: vec![Vec::new()],
         runs: Vec::new(),

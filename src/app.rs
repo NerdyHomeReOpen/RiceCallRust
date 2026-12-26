@@ -43,6 +43,8 @@ pub enum Draft {
     Server(Box<data::Server>),
     Channel(Box<data::Channel>),
     Settings(Box<views::settings::Settings>),
+    Order(Vec<data::Id>),
+    Crop(crate::popups::image_cropper::Crop),
 }
 
 /// How the user arranged a table: the column that orders it and the widths of the columns.
@@ -117,6 +119,8 @@ pub struct App {
     pub joining: Option<(data::Id, f64)>,
     pub is_maximized: bool,
     pub main_size: Vec2,
+    /// Themes the user made, the newest first.
+    pub themes: Vec<crate::theme::Theme>,
 }
 
 impl App {
@@ -146,6 +150,7 @@ impl App {
             login_done_at: 0.0,
             joining: None,
             is_maximized: false,
+            themes: Vec::new(),
             main_size: MAIN_SIZE,
         };
         app.inputs.set("login/account", app.store.accounts[0].clone());
@@ -158,6 +163,10 @@ impl App {
     pub fn win(&mut self) -> &mut Window {
         let index = self.current.min(self.windows.len() - 1);
         &mut self.windows[index].0
+    }
+
+    pub fn window_mut(&mut self, id: u64) -> Option<&mut Window> {
+        self.windows.iter_mut().map(|(window, _)| window).find(|window| window.id == id)
     }
 
     pub fn main_window(&self) -> &Window {
@@ -300,7 +309,9 @@ impl App {
         crate::popups::listen(self, ui.ctx());
         for (act, event) in acts {
             act(self, &event);
-            event.ctx.request_repaint();
+            if !event.is_hover {
+                event.ctx.request_repaint();
+            }
         }
         if let Some((window, _)) = self.windows.iter_mut().find(|(window, _)| window.id == id)
             && window.card.as_ref().is_some_and(|card| !card.is_hovered)

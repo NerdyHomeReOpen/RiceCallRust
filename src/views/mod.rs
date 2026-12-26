@@ -21,7 +21,7 @@ use crate::{
     dom::{El, Event, div, image},
     i18n::t,
     popups::Popup,
-    theme,
+    theme::{self, Header},
 };
 use menu::{Items, Menu, item, submenu};
 
@@ -46,11 +46,15 @@ pub fn close_window(_: &mut App, event: &Event) {
 
 /// The coloured bar at the top of every window. It moves the window when dragged.
 pub fn title_bar(height: &str) -> El {
-    let theme = theme::current();
-    let bar = div("relative z-10 flex justify-between shrink-0 text-secondary-color bg-main-color bg-no-repeat bg-position-[0_0] bg-cover").class(height).window_drag();
-    match theme.header_image {
-        Some(name) => bar.bg_image(name),
-        None => bar,
+    themed(div("relative z-10 flex justify-between shrink-0 text-secondary-color bg-main-color bg-no-repeat bg-position-[0_0] bg-cover").class(height).window_drag())
+}
+
+/// Puts the picture or gradient of the theme behind an element.
+pub fn themed(el: El) -> El {
+    match theme::current().header {
+        Header::Plain => el,
+        Header::Image(name) => el.bg_image(name),
+        Header::Gradient(top, bottom) => el.gradient(top, bottom),
     }
 }
 

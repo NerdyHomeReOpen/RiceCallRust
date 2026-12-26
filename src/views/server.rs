@@ -11,7 +11,7 @@ use super::{
 use crate::{
     app::{App, Window},
     data::{Channel, Id, Member, Visibility, VoiceMode, permission::*, time},
-    dom::{El, Event, div, image, input, textarea},
+    dom::{El, Event, div, image, textarea},
     i18n::{t, tf},
     popups::Popup,
     theme,
@@ -515,7 +515,7 @@ fn center(app: &App, window: &Window) -> El {
     // 0 announcement over the messages, 1 beside them, 2 chosen by the App: over them, unless there is a show.
     let is_beside = app.settings.get("channelUIMode") == 1;
     let channel = app.store.current_channel();
-    let announcement = div("p-[10px] overflow-y-auto").child(markdown::view(&channel.announcement, markdown::Size::Big)).key(("announcement", channel.id)).menu(|app, event| {
+    let announcement = div("p-[10px] overflow-y-auto").child(markdown::view(&channel.announcement)).key(("announcement", channel.id)).menu(|app, event| {
         let items = Items::default().add(item("close-announcement", |app, _| app.win().set("announcement-hidden", 1))).build();
         app.win().menu = Some(Menu::at_pointer(event, items));
     });
@@ -779,7 +779,13 @@ fn volume(app: &App, window: &Window, setting: &'static str, muted: &'static str
         let place = ((event.rect.bottom() - 7.0 - event.pos.y) / (event.rect.height() - 14.0)).clamp(0.0, 1.0);
         app.settings.set(setting, (place * 100.0).round() as i64);
     });
-    div("relative").child(icon()).hover(move |app, _| app.win().set(open, 1)).when(window.is(open), |el| {
+    let show = move |app: &mut App, event: &Event| {
+        if !app.win().is(open) {
+            app.win().set(open, 1);
+            event.ctx.request_repaint();
+        }
+    };
+    div("relative").child(icon()).hover(show).when(window.is(open), |el| {
         el.child(
             div("absolute bottom-[-3px] left-[-3px] z-1000 flex flex-col items-center justify-end w-[24px] p-[3px] bg-background rounded-[3px] shadow-box-shadow")
                 .child(slider)

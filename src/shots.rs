@@ -108,6 +108,8 @@ impl Shooter {
             return;
         };
         let (name, steps) = scene.split_once('@').unwrap_or((&scene, ""));
+        crate::theme::set(Default::default());
+        crate::dom::style::clear_cache();
         self.app = App::new(ctx);
         if !prepare(&mut self.app, ctx, name) {
             eprintln!("unknown scene {name}");

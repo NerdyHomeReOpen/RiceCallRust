@@ -49,8 +49,9 @@ cargo run --release
 | eframe / egui | 視窗、繪圖、輸入 | MIT 或 Apache-2.0 |
 | taffy | Flexbox 排版 | MIT |
 | fontique、skrifa | 找系統字型 | MIT 或 Apache-2.0 |
-| image | 讀 PNG、GIF | MIT 或 Apache-2.0 |
+| image | 讀 PNG、JPEG、WebP、GIF | MIT 或 Apache-2.0 |
 | pulldown-cmark | 解析 Markdown | MIT |
+| rfd | 系統的選檔、存檔視窗 | MIT |
 | serde_json | 讀語言檔 | MIT 或 Apache-2.0 |
 
-圖片與文字來自 RiceCall App 和 RiceCallStaticJson。
+圖片與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號是 Font Awesome 5 Free（CC BY 4.0），用 `tools/convert_icons.py` 從 App 的 react-icons 轉出。

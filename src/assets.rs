@@ -6,7 +6,7 @@
 use std::{cell::RefCell, collections::HashMap, io::Cursor, sync::Arc, time::Duration};
 
 use eframe::egui::{Color32, ColorImage, Context, Pos2, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
-use image::AnimationDecoder;
+use image::{AnimationDecoder, RgbaImage};
 
 include!(concat!(env!("OUT_DIR"), "/files.rs"));
 
@@ -22,8 +22,12 @@ struct Loaded {
     size: Vec2,
 }
 
+const OWN_PREFIX: &str = "own/";
+
 thread_local! {
     static CACHE: RefCell<HashMap<(String, bool), Option<Arc<Loaded>>>> = RefCell::default();
+    /// Pictures the user chose.
+    static OWN: RefCell<HashMap<String, RgbaImage>> = RefCell::default();
 }
 
 fn bytes(name: &str) -> Option<&'static [u8]> {
@@ -33,7 +37,34 @@ fn bytes(name: &str) -> Option<&'static [u8]> {
     FILES.binary_search_by(|(key, _)| (*key).cmp(file)).ok().map(|index| FILES[index].1)
 }
 
-fn upload(ctx: &Context, name: &str, mut pixels: image::RgbaImage, gray: bool, smooth: bool) -> TextureHandle {
+/// Larger pictures than this do not fit into the memory of every graphics card.
+const MAX_SIDE: u32 = 2048;
+
+/// Reads a picture file of any type the App accepts.
+pub fn decode(data: &[u8]) -> Option<RgbaImage> {
+    let image = image::load_from_memory(data).ok()?;
+    let image = if image.width().max(image.height()) > MAX_SIDE { image.thumbnail(MAX_SIDE, MAX_SIDE) } else { image };
+    Some(image.into_rgba8())
+}
+
+/// Every pixel of a still picture.
+pub fn pixels(name: &str) -> Option<RgbaImage> {
+    if name.starts_with(OWN_PREFIX) {
+        return OWN.with_borrow(|own| own.get(name).cloned());
+    }
+    Some(image::load_from_memory_with_format(bytes(name)?, image::ImageFormat::Png).ok()?.into_rgba8())
+}
+
+/// Keeps a picture the user chose. The name works everywhere the name of an embedded picture does.
+pub fn add(pixels: RgbaImage) -> String {
+    OWN.with_borrow_mut(|own| {
+        let name = format!("{OWN_PREFIX}{}", own.len());
+        own.insert(name.clone(), pixels);
+        name
+    })
+}
+
+fn upload(ctx: &Context, name: &str, mut pixels: RgbaImage, gray: bool, smooth: bool) -> TextureHandle {
     if gray {
         for pixel in pixels.pixels_mut() {
             let [r, g, b, a] = pixel.0;
@@ -47,8 +78,8 @@ fn upload(ctx: &Context, name: &str, mut pixels: image::RgbaImage, gray: bool, s
 }
 
 fn load(ctx: &Context, name: &str, gray: bool) -> Option<Loaded> {
-    let data = bytes(name)?;
     let frames: Vec<_> = if name.ends_with(".gif") {
+        let data = bytes(name)?;
         let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(data)).ok()?;
         decoder
             .into_frames()
@@ -59,8 +90,7 @@ fn load(ctx: &Context, name: &str, gray: bool) -> Option<Loaded> {
             })
             .collect()
     } else {
-        let pixels = image::load_from_memory_with_format(data, image::ImageFormat::Png).ok()?.into_rgba8();
-        vec![(upload(ctx, name, pixels, gray, false), 0.0)]
+        vec![(upload(ctx, name, pixels(name)?, gray, name.starts_with("icon/") || name.starts_with(OWN_PREFIX)), 0.0)]
     };
     let [width, height] = frames.first()?.0.resolution();
     Some(Loaded { frames, size: vec2(width as f32, height as f32) })
@@ -95,7 +125,7 @@ pub fn texture(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
 
 /// The colour at a place of a picture, with 0..1 coordinates.
 pub fn pixel(name: &str, place: Pos2) -> Option<Color32> {
-    let image = image::load_from_memory_with_format(bytes(name)?, image::ImageFormat::Png).ok()?.into_rgba8();
+    let image = pixels(name)?;
     let at = |place: f32, size: u32| ((place * size as f32) as u32).min(size - 1);
     let [r, g, b, a] = image.get_pixel(at(place.x, image.width()), at(place.y, image.height())).0;
     Some(Color32::from_rgba_unmultiplied(r, g, b, a))

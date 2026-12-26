@@ -3,6 +3,7 @@
 use super::{
     Popup, button, button_if, editor,
     forms::{AREA, FIELD},
+    image_cropper,
     parts::{LOCKED, Row, Table, Value, choice, field, heading, label, pages, search},
 };
 use crate::{
@@ -126,7 +127,14 @@ fn info(window: &Window, server: &Server, is_read_only: bool) -> El {
                         .child(if is_read_only {
                             div("mt-[10px] h-[26px]")
                         } else {
-                            button("change-avatar", |app, _| app.open(Popup::ImageCropper)).class("mt-[10px] h-[26px]")
+                            button("change-avatar", |app, _| {
+                                let id = app.win().id;
+                                image_cropper::choose(app, move |app, avatar| {
+                                    if let Some(Draft::Server(server)) = app.window_mut(id).map(|window| &mut window.draft) {
+                                        server.avatar = avatar;
+                                    }
+                                });
+                            }).class("mt-[10px] h-[26px]")
                         }),
                 ),
         )

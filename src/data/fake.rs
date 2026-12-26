@@ -336,6 +336,12 @@ pub fn store() -> Store {
         direct_messages,
         queue: vec![12, 10, 13],
         latency: 38,
+        staff: vec![
+            Staff { title: "project-owner", contact: "Rice", ricecall: "10001", github: "NerdyHomeReOpen", discord: "0" },
+            Staff { title: "official-staff", contact: "Momo", ricecall: "10002", github: "", discord: "0" },
+            Staff { title: "developer", contact: "Taro", ricecall: "", github: "NerdyHomeReOpen", discord: "0" },
+            Staff { title: "machine-network", contact: "Nori", ricecall: "10004", github: "", discord: "" },
+        ],
         input_devices: ["內建麥克風", "USB 耳機麥克風"].map(Into::into).to_vec(),
         output_devices: ["內建喇叭", "USB 耳機"].map(Into::into).to_vec(),
         friends,
