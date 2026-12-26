@@ -1,0 +1,376 @@
+//! The program: which windows are open, what each of them shows, and the frame loop.
+
+use std::collections::HashMap;
+
+use eframe::egui::{self, Context, Rect, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, vec2};
+
+use crate::{
+    data::{self, Store},
+    dom::{Dom, El, Event, Inputs},
+    popups::Popup,
+    views::{
+        self,
+        menu::{Card, Menu},
+    },
+};
+
+pub const AUTH_SIZE: Vec2 = vec2(640.0, 480.0);
+pub const MAIN_SIZE: Vec2 = vec2(1080.0, 720.0);
+pub const MAIN_MIN_SIZE: Vec2 = vec2(800.0, 600.0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Login,
+    LoggingIn,
+    Register,
+    ChangeEnvironment,
+    Home,
+    Friends,
+    Server,
+}
+
+impl Screen {
+    pub fn is_auth(self) -> bool {
+        matches!(self, Self::Login | Self::LoggingIn | Self::Register | Self::ChangeEnvironment)
+    }
+}
+
+/// One window and the small things it remembers: open menu, selected tabs, switches.
+#[derive(Default)]
+pub struct Window {
+    pub id: u64,
+    dom: Dom,
+    pub menu: Option<Menu>,
+    pub card: Option<Card>,
+    /// People or lines that are marked in a list of this window.
+    pub chosen: std::collections::BTreeSet<data::Id>,
+    values: HashMap<&'static str, i64>,
+    was_shown: bool,
+}
+
+impl Window {
+    /// A number or switch of this window, 0 until it is set.
+    pub fn get(&self, name: &str) -> i64 {
+        self.values.get(name).copied().unwrap_or(0)
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        self.get(name) != 0
+    }
+
+    pub fn set(&mut self, name: &'static str, value: i64) {
+        self.values.insert(name, value);
+    }
+
+    pub fn toggle(&mut self, name: &'static str) {
+        self.set(name, i64::from(!self.is(name)));
+    }
+
+    /// Key of a text field of this window in [`Inputs`].
+    pub fn key(&self, name: &str) -> String {
+        format!("{}/{name}", self.id)
+    }
+}
+
+pub struct App {
+    pub store: Store,
+    pub settings: views::settings::Settings,
+    pub inputs: Inputs,
+    pub screen: Screen,
+    /// The main window first, then the popups from back to front.
+    windows: Vec<(Window, Option<Popup>)>,
+    /// Index of the window whose handlers are running.
+    current: usize,
+    next_id: u64,
+    /// Channels, categories and friend groups that are folded.
+    pub collapsed: std::collections::HashSet<String>,
+    pub selected: String,
+    /// What the user is dragging in the channel tree: these members.
+    pub dragged: Vec<data::Id>,
+    /// People whose voice the user does not want to hear.
+    pub muted: std::collections::HashSet<data::Id>,
+    /// Seconds since the program started, as of this frame.
+    pub now: f64,
+    /// When the pretended login ends.
+    pub login_done_at: f64,
+    /// The voice group that is being entered, and when that ends.
+    pub joining: Option<(data::Id, f64)>,
+    pub is_maximized: bool,
+    pub main_size: Vec2,
+}
+
+impl App {
+    pub fn new(ctx: &Context) -> Self {
+        ctx.set_theme(egui::Theme::Light);
+        ctx.all_styles_mut(|style| {
+            style.visuals.selection.bg_fill = crate::theme::rgb(0xb3d7ff);
+            style.visuals.selection.stroke.color = egui::Color32::BLACK;
+            style.visuals.text_cursor.stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
+        });
+        ctx.options_mut(|options| {
+            options.zoom_with_keyboard = false;
+        });
+        let mut app = Self {
+            store: data::fake_store(),
+            settings: Default::default(),
+            inputs: Inputs::default(),
+            screen: Screen::Login,
+            windows: vec![(Window::default(), None)],
+            current: 0,
+            next_id: 1,
+            collapsed: Default::default(),
+            selected: String::new(),
+            dragged: Vec::new(),
+            muted: Default::default(),
+            now: 0.0,
+            login_done_at: 0.0,
+            joining: None,
+            is_maximized: false,
+            main_size: MAIN_SIZE,
+        };
+        app.inputs.set("login/account", app.store.accounts[0].clone());
+        app.inputs.set("login/password", "password");
+        app.inputs.set("speaking-key", "V");
+        app.inputs.set("signature", app.store.user.signature.clone());
+        app
+    }
+
+    /// The window whose handler is running.
+    pub fn win(&mut self) -> &mut Window {
+        let index = self.current.min(self.windows.len() - 1);
+        &mut self.windows[index].0
+    }
+
+    pub fn main_window(&self) -> &Window {
+        &self.windows[0].0
+    }
+
+    pub fn main_window_mut(&mut self) -> &mut Window {
+        &mut self.windows[0].0
+    }
+
+    /// Opens a popup, or brings back the one that already shows the same thing.
+    pub fn open(&mut self, popup: Popup) {
+        if let Some(index) = self.windows.iter().position(|(_, open)| open.as_ref().is_some_and(|open| open.is_same(&popup))) {
+            self.windows[index].0.was_shown = false;
+            return;
+        }
+        let window = Window { id: self.next_id, ..Default::default() };
+        self.next_id += 1;
+        popup.prepare(self, &window);
+        self.windows.push((window, Some(popup)));
+    }
+
+    /// Closes the popup whose handler is running.
+    pub fn close(&mut self) {
+        if self.current > 0 {
+            let id = self.windows[self.current].0.id;
+            self.close_window(id);
+        }
+    }
+
+    pub fn close_window(&mut self, id: u64) {
+        if let Some(index) = self.windows.iter().position(|(window, _)| window.id == id && id != 0) {
+            self.windows.remove(index);
+            // The rest of this frame's handlers go to the main window.
+            self.current = 0;
+        }
+    }
+
+    pub fn close_popups(&mut self) {
+        self.windows.truncate(1);
+        self.current = 0;
+    }
+
+    pub fn popups(&self) -> impl Iterator<Item = (&Window, &Popup)> {
+        self.windows.iter().filter_map(|(window, popup)| popup.as_ref().map(|popup| (window, popup)))
+    }
+
+    pub fn popup_mut(&mut self) -> Option<&mut Popup> {
+        self.windows[self.current].1.as_mut()
+    }
+
+    /// Moves between the login screens and the main window, which have different window sizes.
+    pub fn go(&mut self, ctx: &Context, screen: Screen) {
+        if self.screen.is_auth() != screen.is_auth() {
+            let (size, min, is_resizable) = if screen.is_auth() { (AUTH_SIZE, AUTH_SIZE, false) } else { (MAIN_SIZE, MAIN_MIN_SIZE, true) };
+            let root = ViewportId::ROOT;
+            let old = ctx.input_for(root, |i| i.viewport().outer_rect);
+            for command in [ViewportCommand::Resizable(is_resizable), ViewportCommand::MinInnerSize(min), ViewportCommand::InnerSize(size)] {
+                ctx.send_viewport_cmd_to(root, command);
+            }
+            if let Some(old) = old {
+                ctx.send_viewport_cmd_to(root, ViewportCommand::OuterPosition((old.center() - size / 2.0).max(egui::Pos2::ZERO)));
+            }
+            self.close_popups();
+        }
+        self.screen = screen;
+    }
+
+    /// Marks a line of a tree, or takes the mark away when it has it.
+    pub fn select(&mut self, key: &str) {
+        self.selected = if self.selected == key { String::new() } else { key.to_owned() };
+    }
+
+    pub fn toggle_collapsed(&mut self, key: &str) {
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_owned());
+        }
+    }
+
+    pub fn locate_me(&mut self) {
+        let channel = self.store.channel;
+        let category = self.store.channel_by_id(channel).and_then(|channel| channel.category);
+        for id in [Some(channel), category].into_iter().flatten() {
+            self.collapsed.remove(&format!("channel-{id}"));
+        }
+        self.selected = format!("user-{}", self.store.user.id);
+    }
+
+    pub fn message_to(&mut self, id: data::Id) {
+        if id != self.store.user.id {
+            self.open(Popup::DirectMessage(id));
+        }
+    }
+
+    /// Starts entering a voice group; nothing happens when the user is in it already.
+    pub fn join_server(&mut self, id: data::Id) {
+        if self.joining.is_none() && self.store.server != Some(id) {
+            self.joining = Some((id, self.now + 0.8));
+        }
+    }
+
+    pub fn enter_server(&mut self, id: data::Id) {
+        self.store.join_server(id);
+        self.screen = Screen::Server;
+        self.inputs.set("message", "");
+        if !self.store.current_server().announcement.is_empty() {
+            self.open(Popup::ServerAnnouncement);
+        }
+    }
+
+    fn view(&self, index: usize) -> Vec<El> {
+        let (window, popup) = &self.windows[index];
+        let mut roots = vec![match popup {
+            Some(popup) => popup.view(self, window),
+            None => views::root(self, window),
+        }];
+        roots.extend(window.menu.as_ref().map(|menu| menu.view(self, window)));
+        roots.extend(window.card.as_ref().and_then(|card| card.view(self)));
+        roots
+    }
+
+    /// Lays out and draws window `index` and runs the handlers of what happened in it.
+    pub fn show(&mut self, ui: &mut Ui, index: usize) {
+        let roots = self.view(index);
+        let id = self.windows[index].0.id;
+        let mut dom = std::mem::take(&mut self.windows[index].0.dom);
+        let acts = dom.show(ui, roots, &mut self.inputs);
+        self.windows[index].0.dom = dom;
+        self.current = index;
+        if let Some(card) = &mut self.windows[index].0.card {
+            card.is_hovered = false;
+        }
+        for (act, event) in acts {
+            act(self, &event);
+            event.ctx.request_repaint();
+        }
+        if let Some((window, _)) = self.windows.iter_mut().find(|(window, _)| window.id == id)
+            && window.card.as_ref().is_some_and(|card| !card.is_hovered)
+        {
+            window.card = None;
+            ui.ctx().request_repaint();
+        }
+        self.current = 0;
+    }
+
+    fn show_popups(&mut self, ctx: &Context) {
+        let ids: Vec<u64> = self.windows.iter().skip(1).map(|(window, _)| window.id).collect();
+        for id in ids {
+            let Some(index) = self.windows.iter().position(|(window, _)| window.id == id) else { continue };
+            let Some(popup) = &self.windows[index].1 else { continue };
+            let size = popup.size();
+            let viewport = ViewportId::from_hash_of(("popup", id));
+            let mut builder = window_builder(size, popup.is_resizable()).with_title(popup.title(self));
+            let window = &mut self.windows[index].0;
+            if !window.was_shown {
+                window.was_shown = true;
+                builder = builder.with_active(true);
+                if let Some(main) = ctx.input(|i| i.viewport().outer_rect) {
+                    let offset = 18.0 * (index as f32 - 1.0);
+                    builder = builder.with_position((main.center() - size / 2.0 + vec2(offset, offset)).max(egui::Pos2::ZERO));
+                }
+            }
+            let is_closed = ctx.show_viewport_immediate(viewport, builder, |ui, class| {
+                if class == ViewportClass::EmbeddedWindow {
+                    return false;
+                }
+                if let Some(index) = self.windows.iter().position(|(window, _)| window.id == id) {
+                    self.show(ui, index);
+                }
+                ui.ctx().input(|i| i.viewport().close_requested())
+            });
+            if is_closed {
+                self.close_window(id);
+            }
+        }
+    }
+}
+
+/// Every window draws its own title bar.
+pub fn window_builder(size: Vec2, is_resizable: bool) -> ViewportBuilder {
+    ViewportBuilder::default()
+        .with_inner_size(size)
+        .with_min_inner_size(size.min(MAIN_MIN_SIZE))
+        .with_resizable(is_resizable)
+        .with_decorations(false)
+        .with_has_shadow(true)
+}
+
+/// The edge of a resizable window without a system frame; dragging it changes the size.
+fn resize_edges(ui: &Ui, rect: Rect) {
+    let ctx = ui.ctx();
+    let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    let edge = 4.0;
+    let (left, right) = (pos.x - rect.left() < edge, rect.right() - pos.x < edge);
+    let (top, bottom) = (pos.y - rect.top() < edge, rect.bottom() - pos.y < edge);
+    use egui::{CursorIcon, ResizeDirection::*};
+    let (direction, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (NorthWest, CursorIcon::ResizeNorthWest),
+        (_, true, true, _) => (NorthEast, CursorIcon::ResizeNorthEast),
+        (true, _, _, true) => (SouthWest, CursorIcon::ResizeSouthWest),
+        (_, true, _, true) => (SouthEast, CursorIcon::ResizeSouthEast),
+        (true, ..) => (West, CursorIcon::ResizeWest),
+        (_, true, ..) => (East, CursorIcon::ResizeEast),
+        (_, _, true, _) => (North, CursorIcon::ResizeNorth),
+        (_, _, _, true) => (South, CursorIcon::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        (self.now, self.is_maximized) = ctx.input(|i| (i.time, i.viewport().maximized.unwrap_or(false)));
+        self.main_size = ui.max_rect().size();
+        self.show(ui, 0);
+        if !self.screen.is_auth() && !self.is_maximized {
+            resize_edges(ui, ui.max_rect());
+        }
+        self.show_popups(&ctx);
+        views::tick(self, &ctx);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [1.0, 1.0, 1.0, 1.0]
+    }
+}
+
+/// Handler that closes the popup it belongs to.
+pub fn close(app: &mut App, _: &Event) {
+    app.close();
+}

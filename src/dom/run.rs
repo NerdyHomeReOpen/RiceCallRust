@@ -1,0 +1,1155 @@
+//! Lays out, draws and drives one window's element tree.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+use eframe::egui::{
+    self, Color32, Context, CornerRadius, Frame, Id, Key, KeyboardShortcut, Mesh, Modifiers, Painter, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, vec2,
+};
+use taffy::{AvailableSpace, Display, NodeId, Overflow, Position, TaffyTree, compute_leaf_layout};
+
+use super::{
+    el::{Act, Anchor, Change, El, Event, Handlers, InputSpec, Kind, div},
+    style::{BgSize, Computed, Len, Shadow, Sheet, Target, TextStyle, When, sheet},
+    text::{self, Limits},
+};
+use crate::{assets, theme};
+
+const SCROLLBAR: f32 = 8.0;
+const LINE_SCROLL_END: f32 = 1.0;
+/// Elements above this level (menus, dialogs inside a window) are drawn after everything else.
+const TOP_LEVEL: i32 = 1000;
+
+/// The texts of all input fields, by key.
+#[derive(Default)]
+pub struct Inputs(HashMap<String, String>);
+
+impl Inputs {
+    pub fn get(&self, key: &str) -> &str {
+        self.0.get(key).map_or("", String::as_str)
+    }
+
+    pub fn set(&mut self, key: impl Into<String>, text: impl Into<String>) {
+        self.0.insert(key.into(), text.into());
+    }
+}
+
+/// What a window remembers between frames.
+#[derive(Default)]
+pub struct Dom {
+    hover: HashSet<Id>,
+    active: HashSet<Id>,
+    focus: HashSet<Id>,
+    /// The elements under the pointer when the button went down, innermost first.
+    pressed: Vec<Id>,
+    dragging: Option<Id>,
+    scroll: HashMap<Id, Vec2>,
+    bars: HashMap<Id, [bool; 2]>,
+    at_bottom: HashMap<Id, bool>,
+    bar_drag: Option<(Id, usize, f32)>,
+    open_select: Option<Id>,
+    title_since: Option<(Id, f64)>,
+}
+
+struct Node {
+    id: Id,
+    parent: Option<usize>,
+    /// The element that absolute positions refer to.
+    container: Option<usize>,
+    style: Computed,
+    kind: Kind,
+    on: Handlers,
+    children: Vec<usize>,
+    taffy: NodeId,
+    rect: Rect,
+    clip: Rect,
+    /// Clip rectangle of the children.
+    inner_clip: Rect,
+    scroll: Vec2,
+    scroll_max: Vec2,
+    opacity: f32,
+    gray: bool,
+    ignore_pointer: bool,
+    pass_through: bool,
+    title: Option<String>,
+    window_drag: bool,
+    stick_to_bottom: bool,
+    scroll_x: Option<f32>,
+    ellipsis: bool,
+    max_lines: Option<usize>,
+    anchor: Option<Anchor>,
+}
+
+struct Tree {
+    nodes: Vec<Node>,
+    taffy: TaffyTree<usize>,
+    roots: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct State {
+    hover: bool,
+    active: bool,
+}
+
+struct Inherited {
+    text: TextStyle,
+    opacity: f32,
+    gray: bool,
+    ignore_pointer: bool,
+    group: State,
+}
+
+impl Dom {
+    /// Draws `roots` (later ones on top) and returns the handlers of what happened, in order.
+    pub fn show(&mut self, ui: &mut Ui, roots: Vec<El>, inputs: &mut Inputs) -> Vec<(Act, Event)> {
+        let ctx = ui.ctx().clone();
+        text::set_scale(ctx.pixels_per_point());
+        let screen = ui.max_rect();
+        let mut tree = Tree { nodes: Vec::new(), taffy: TaffyTree::new(), roots: Vec::new() };
+        tree.taffy.disable_rounding();
+
+        for (index, root) in roots.into_iter().enumerate() {
+            self.add_root(&mut tree, root, index);
+        }
+        self.layout(&ctx, &mut tree, 0, screen);
+
+        if let Some(list) = self.select_list(&mut tree, screen) {
+            let first = tree.roots.len();
+            self.add_root(&mut tree, list, first);
+            self.layout(&ctx, &mut tree, first, screen);
+        }
+
+        let order = paint_order(&tree);
+        let mut acts = Vec::new();
+        let hit = self.events(&ctx, &mut tree, &order, screen, &mut acts);
+
+        let mut focus = HashSet::new();
+        for &step in &order {
+            match step {
+                Step::Element(index) => self.paint(ui, &mut tree, index, inputs, &hit, &mut focus, &mut acts),
+                Step::Scrollbars(index) => self.paint_scrollbars(ui.painter(), &tree.nodes[index]),
+            }
+        }
+        if focus != self.focus {
+            self.focus = focus;
+            ctx.request_repaint();
+        }
+        self.paint_title(&ctx, ui.painter(), &tree, &hit, screen);
+
+        if let Some(cursor) = hit.iter().find_map(|&i| tree.nodes[i].style.cursor)
+            && !hit.first().is_some_and(|&i| matches!(tree.nodes[i].kind, Kind::Input(_)))
+        {
+            ctx.set_cursor_icon(cursor);
+        }
+        acts
+    }
+
+    fn add_root(&mut self, tree: &mut Tree, el: El, index: usize) {
+        let inherited =
+            Inherited { text: TextStyle::default(), opacity: 1.0, gray: false, ignore_pointer: false, group: State::default() };
+        // Everything but the first root floats over the window and lets clicks beside it through.
+        let el = if index == 0 { el } else { div("relative w-full h-full").child(el) };
+        let root = self.add(tree, el, None, Id::unique("root").with(index), &inherited);
+        tree.nodes[root].pass_through = index > 0;
+        tree.nodes[root].style.layout.position = Position::Relative;
+        let style = taffy::Style {
+            size: taffy::Size { width: taffy::Dimension::percent(1.0), height: taffy::Dimension::percent(1.0) },
+            ..tree.nodes[root].style.layout.clone()
+        };
+        tree.taffy.set_style(tree.nodes[root].taffy, style).unwrap();
+        tree.roots.push(root);
+    }
+
+    fn add(&mut self, tree: &mut Tree, el: El, parent: Option<usize>, id: Id, inherited: &Inherited) -> usize {
+        let rules = sheet(&el.classes);
+        let own = State { hover: self.hover.contains(&id), active: self.active.contains(&id) };
+        let focused = self.focus.contains(&id);
+        let group = if rules.is_group { own } else { inherited.group };
+        let apply = |style: &mut Computed, target: Target, rules: &Sheet| {
+            for rule in rules.rules.iter().filter(|rule| rule.target == target) {
+                let applies = match rule.when {
+                    When::Always => true,
+                    When::Hover => own.hover,
+                    When::Active => own.active,
+                    When::GroupHover => group.hover,
+                    When::GroupActive => group.active,
+                    When::FocusWithin => focused,
+                };
+                if applies {
+                    (rule.apply)(style);
+                }
+            }
+        };
+
+        let mut style = Computed { text: inherited.text.clone(), ..Default::default() };
+        apply(&mut style, Target::Own, &rules);
+        apply_inline(&mut style, &el);
+
+        let bars = self.bars.get(&id).copied().unwrap_or_default();
+        apply_scrollbars(&mut style, bars);
+
+        let index = tree.nodes.len();
+        let is_leaf = !matches!(el.kind, Kind::Box | Kind::Select { .. });
+        let taffy = if is_leaf {
+            tree.taffy.new_leaf_with_context(style.layout.clone(), index).unwrap()
+        } else {
+            tree.taffy.new_leaf(style.layout.clone()).unwrap()
+        };
+
+        let mut container = parent;
+        if style.layout.position == Position::Fixed {
+            while let Some(up) = container.and_then(|i| tree.nodes[i].parent) {
+                container = Some(up);
+            }
+        } else {
+            while let Some(i) = container
+                && tree.nodes[i].style.layout.position == Position::Static
+                && tree.nodes[i].parent.is_some()
+            {
+                container = tree.nodes[i].parent;
+            }
+        }
+
+        let inherited = Inherited {
+            text: style.text.clone(),
+            opacity: inherited.opacity * style.opacity,
+            gray: inherited.gray || style.gray,
+            ignore_pointer: inherited.ignore_pointer || style.ignore_pointer,
+            group,
+        };
+        let is_hidden = style.layout.display == Display::None;
+        let (ellipsis, max_lines) = (style.ellipsis, style.max_lines);
+        let (mut before, mut after) = (None, None);
+        for (exists, target, slot) in [(rules.has_before, Target::Before, &mut before), (rules.has_after, Target::After, &mut after)] {
+            if exists && !is_hidden {
+                let mut pseudo = Computed { text: inherited.text.clone(), ..Default::default() };
+                apply(&mut pseudo, target, &rules);
+                *slot = Some(pseudo);
+            }
+        }
+
+        tree.nodes.push(Node {
+            id,
+            parent,
+            container,
+            style,
+            kind: el.kind,
+            on: el.on,
+            children: Vec::new(),
+            taffy,
+            rect: Rect::NOTHING,
+            clip: Rect::NOTHING,
+            inner_clip: Rect::NOTHING,
+            scroll: Vec2::ZERO,
+            scroll_max: Vec2::ZERO,
+            opacity: inherited.opacity,
+            gray: inherited.gray,
+            ignore_pointer: inherited.ignore_pointer,
+            pass_through: false,
+            title: el.title,
+            window_drag: el.window_drag,
+            stick_to_bottom: el.stick_to_bottom,
+            scroll_x: el.scroll_x,
+            ellipsis: false,
+            max_lines: None,
+            anchor: el.anchor,
+        });
+        if is_hidden {
+            return index;
+        }
+
+        let mut children = Vec::new();
+        if let Some(style) = before {
+            children.push(add_pseudo(tree, index, id.with("before"), style, &inherited));
+        }
+        for (number, child) in el.children.into_iter().enumerate() {
+            let child_id = id.with(child.key.unwrap_or_else(|| Id::unique(number)));
+            let is_text = matches!(child.kind, Kind::Text(_));
+            let child = self.add(tree, child, Some(index), child_id, &inherited);
+            if is_text {
+                tree.nodes[child].ellipsis = ellipsis;
+                tree.nodes[child].max_lines = max_lines;
+            }
+            children.push(child);
+        }
+        if let Some(style) = after {
+            children.push(add_pseudo(tree, index, id.with("after"), style, &inherited));
+        }
+        let ids: Vec<_> = children.iter().map(|&i| tree.nodes[i].taffy).collect();
+        tree.taffy.set_children(taffy, &ids).unwrap();
+        tree.nodes[index].children = children;
+        index
+    }
+
+    /// Computes the rectangles of all roots from `first` on.
+    fn layout(&mut self, ctx: &Context, tree: &mut Tree, first: usize, screen: Rect) {
+        let start = tree.roots[first];
+        for attempt in 0..3 {
+            for &root in &tree.roots[first..] {
+                let space = taffy::Size { width: AvailableSpace::Definite(screen.width()), height: AvailableSpace::Definite(screen.height()) };
+                let nodes = &tree.nodes;
+                tree.taffy
+                    .compute_layout_with_measure(nodes[root].taffy, space, |inputs, _, node, style| {
+                        compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match node {
+                            Some(index) => measure(ctx, &nodes[*index], known, available),
+                            None => taffy::Size::ZERO,
+                        })
+                    })
+                    .unwrap();
+            }
+            // Scrollbars take space only where the content overflows, which is known after the first try.
+            let mut changed = false;
+            for node in &mut tree.nodes[start..] {
+                let auto = [node.style.layout.overflow.x, node.style.layout.overflow.y].map(|o| o == Overflow::Scroll);
+                if !auto[0] && !auto[1] {
+                    continue;
+                }
+                let layout = tree.taffy.layout(node.taffy).unwrap();
+                let bars = [auto[0] && layout.scroll_width() > 0.5, auto[1] && layout.scroll_height() > 0.5];
+                if self.bars.get(&node.id).copied().unwrap_or_default() != bars {
+                    self.bars.insert(node.id, bars);
+                    apply_scrollbars(&mut node.style, bars);
+                    tree.taffy.set_style(node.taffy, node.style.layout.clone()).unwrap();
+                    changed = true;
+                }
+            }
+            if !changed || attempt == 2 {
+                break;
+            }
+        }
+
+        for index in start..tree.nodes.len() {
+            let layout = *tree.taffy.layout(tree.nodes[index].taffy).unwrap();
+            let position = tree.nodes[index].style.layout.position;
+            let is_absolute = matches!(position, Position::Absolute | Position::Fixed);
+            let base = if is_absolute { tree.nodes[index].container } else { tree.nodes[index].parent };
+            let (origin, clip) = match base {
+                Some(base) => {
+                    let base = &tree.nodes[base];
+                    (base.rect.min - base.scroll, base.inner_clip)
+                }
+                None => (screen.min, screen),
+            };
+            let size = vec2(layout.size.width, layout.size.height);
+            let [x, y] = tree.nodes[index].style.translate;
+            let shift = vec2(x.px + x.percent * size.x, y.px + y.percent * size.y);
+            let mut min = origin + vec2(layout.location.x, layout.location.y) + shift;
+            if let Some(anchor) = tree.nodes[index].anchor {
+                let (corner, is_right, is_down) = match anchor {
+                    Anchor::At { pos, is_right, is_down } => (pos, is_right, is_down),
+                    Anchor::Beside { is_right } => {
+                        let parent = tree.nodes[index].parent.map_or(screen, |i| tree.nodes[i].rect);
+                        (if is_right { parent.right_top() } else { parent.left_top() }, is_right, true)
+                    }
+                };
+                let margin = vec2(10.0, 10.0);
+                min = corner - vec2(if is_right { 0.0 } else { size.x }, if is_down { 0.0 } else { size.y });
+                min = min.min(screen.max - size - margin).max(screen.min + margin);
+            }
+            if tree.nodes[index].style.sticky {
+                let mut up = tree.nodes[index].parent;
+                while let Some(i) = up {
+                    if tree.nodes[i].style.layout.overflow.y != Overflow::Visible {
+                        min.y = min.y.max(tree.nodes[i].rect.top());
+                        break;
+                    }
+                    up = tree.nodes[i].parent;
+                }
+            }
+
+            let node = &mut tree.nodes[index];
+            node.rect = Rect::from_min_size(min, size);
+            node.clip = clip;
+            node.inner_clip = clip;
+            let overflow = node.style.layout.overflow;
+            if overflow.x == Overflow::Visible && overflow.y == Overflow::Visible {
+                continue;
+            }
+            let border = layout.border;
+            let bars = layout.scrollbar_size;
+            let inner = Rect::from_min_max(
+                min + vec2(border.left, border.top),
+                min + size - vec2(border.right + bars.width, border.bottom + bars.height),
+            );
+            node.inner_clip = clip.intersect(inner);
+            if overflow.x != Overflow::Scroll && overflow.y != Overflow::Scroll {
+                continue;
+            }
+            node.scroll_max = vec2(
+                if overflow.x == Overflow::Scroll { layout.scroll_width() } else { 0.0 },
+                if overflow.y == Overflow::Scroll { layout.scroll_height() } else { 0.0 },
+            );
+            let offset = self.scroll.entry(node.id).or_default();
+            if node.stick_to_bottom && self.at_bottom.get(&node.id).copied().unwrap_or(true) {
+                offset.y = node.scroll_max.y;
+            }
+            if let Some(target) = node.scroll_x {
+                let distance = target - offset.x;
+                if distance.abs() > 0.5 {
+                    let step = 1.0 - (-14.0 * ctx.input(|i| i.stable_dt.min(0.05))).exp();
+                    offset.x += distance * step;
+                    ctx.request_repaint();
+                } else {
+                    offset.x = target;
+                }
+            }
+            *offset = offset.max(Vec2::ZERO).min(node.scroll_max.max(Vec2::ZERO));
+            node.scroll = *offset;
+            self.at_bottom.insert(node.id, offset.y >= node.scroll_max.y - LINE_SCROLL_END);
+        }
+    }
+
+    /// The option list of the open drop-down field, as a root of its own.
+    fn select_list(&mut self, tree: &mut Tree, screen: Rect) -> Option<El> {
+        let open = self.open_select?;
+        let Some(node) = tree.nodes.iter_mut().find(|node| node.id == open) else {
+            self.open_select = None;
+            return None;
+        };
+        let rect = node.rect;
+        let Kind::Select { options, selected, on_select } = &mut node.kind else { return None };
+        let callback = Rc::new(RefCell::new(on_select.take()));
+        let height = (options.len() as f32 * 24.0 + 10.0).min(300.0);
+        let below = rect.bottom() + 2.0;
+        let top = if below + height > screen.bottom() { (rect.top() - height - 2.0).max(screen.top() + 2.0) } else { below };
+        let list = div("absolute z-10000 flex flex-col p-[4px] overflow-y-auto bg-background border border-border rounded-[5px] shadow-box-shadow")
+            .left(rect.left() - screen.left())
+            .top(top - screen.top())
+            .min_w(rect.width())
+            .h(height)
+            .children(options.drain(..).enumerate().map(|(index, option)| {
+                let callback = callback.clone();
+                div("flex shrink-0 items-center h-[24px] pl-[4px] pr-[14px] whitespace-nowrap cursor-pointer rounded-[3px] hover:bg-hover")
+                    .class_if(index == *selected, "bg-selected")
+                    .text(option)
+                    .click(move |app, _| {
+                        if let Some(callback) = callback.borrow_mut().take() {
+                            callback(app, index);
+                        }
+                    })
+            }));
+        Some(list)
+    }
+
+    /// Finds what is under the pointer and collects handlers. Returns the hit elements, innermost first.
+    fn events(&mut self, ctx: &Context, tree: &mut Tree, order: &[Step], screen: Rect, acts: &mut Vec<(Act, Event)>) -> Vec<usize> {
+        let (pos, pressed, released, down, double, secondary, wheel) = ctx.input(|i| {
+            let p = &i.pointer;
+            (
+                p.latest_pos(),
+                p.primary_pressed(),
+                p.primary_released(),
+                p.primary_down(),
+                p.button_double_clicked(egui::PointerButton::Primary),
+                p.secondary_pressed(),
+                i.smooth_scroll_delta(),
+            )
+        });
+        let hovering = ctx.input(|i| i.pointer.has_pointer()) || down;
+        let nodes = &mut tree.nodes;
+        let mut hit = Vec::new();
+        if let Some(pos) = pos.filter(|pos| hovering && screen.contains(*pos)) {
+            let elements = order.iter().rev().filter_map(|step| match step {
+                Step::Element(index) => Some(*index),
+                Step::Scrollbars(_) => None,
+            });
+            let top = elements.into_iter().find(|&i| {
+                let node = &nodes[i];
+                !node.pass_through && !node.ignore_pointer && !node.style.invisible && node.rect.contains(pos) && node.clip.contains(pos)
+            });
+            let mut next = top;
+            while let Some(index) = next {
+                hit.push(index);
+                next = nodes[index].parent;
+            }
+        }
+        let pos = pos.unwrap_or_default();
+        let event = |node: &Node| Event { ctx: ctx.clone(), pos, rect: node.rect };
+        let ids: Vec<Id> = hit.iter().map(|&i| nodes[i].id).collect();
+
+        // Scrolling
+        if wheel != Vec2::ZERO {
+            for &index in &hit {
+                let node = &nodes[index];
+                if matches!(node.kind, Kind::Input(InputSpec { multiline: true, .. })) {
+                    break;
+                }
+                let target = (node.scroll - wheel).max(Vec2::ZERO).min(node.scroll_max.max(Vec2::ZERO));
+                if target != node.scroll {
+                    self.scroll.insert(node.id, target);
+                    self.at_bottom.insert(node.id, target.y >= node.scroll_max.y - LINE_SCROLL_END);
+                    ctx.request_repaint();
+                    break;
+                }
+            }
+        }
+        if let Some((id, axis, grab)) = self.bar_drag {
+            if let Some(node) = nodes.iter().find(|node| node.id == id).filter(|_| down) {
+                let (track, thumb) = scrollbar(node, axis);
+                let free = track.size()[axis] - thumb.size()[axis];
+                let offset = ((pos[axis] - grab - track.min[axis]) / free.max(1.0)).clamp(0.0, 1.0) * node.scroll_max[axis];
+                self.scroll.entry(id).or_default()[axis] = offset;
+                self.at_bottom.insert(id, offset >= node.scroll_max[axis] - LINE_SCROLL_END);
+                ctx.request_repaint();
+            } else {
+                self.bar_drag = None;
+            }
+        }
+
+        if pressed {
+            let bar = hit.iter().find_map(|&i| {
+                (0..2).find_map(|axis| {
+                    let node = &nodes[i];
+                    let (_, thumb) = scrollbar(node, axis);
+                    (node.scroll_max[axis] > 0.5 && !node.style.hide_scrollbar && thumb.contains(pos))
+                        .then(|| (node.id, axis, pos[axis] - thumb.min[axis]))
+                })
+            });
+            self.pressed = if bar.is_some() { Vec::new() } else { ids.clone() };
+            self.bar_drag = bar;
+            if bar.is_none() {
+                self.dragging = hit.iter().find(|&&i| nodes[i].on.drag.is_some() || nodes[i].on.click.is_some()).and_then(|&i| {
+                    let node = &nodes[i];
+                    node.on.drag.is_some().then_some(node.id)
+                });
+                let handler = hit.iter().find(|&&i| {
+                    let node = &nodes[i];
+                    node.window_drag || node.on.click.is_some() || node.on.drag.is_some() || matches!(node.kind, Kind::Input(_))
+                });
+                if handler.is_some_and(|&i| nodes[i].window_drag) {
+                    if double {
+                        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                    } else {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                }
+                if let Some(&index) = hit.first()
+                    && let Kind::Input(_) = nodes[index].kind
+                {
+                    let id = edit_id(nodes[index].id);
+                    ctx.memory_mut(|memory| memory.request_focus(id));
+                }
+            }
+        }
+        if pressed || secondary {
+            for (index, node) in nodes.iter_mut().enumerate() {
+                if node.on.outside.is_some() && !hit.contains(&index) {
+                    let event = event(node);
+                    acts.push((node.on.outside.take().unwrap(), event));
+                }
+            }
+            let in_list = hit.last().is_some_and(|&root| tree.roots.iter().position(|&r| r == root).is_some_and(|r| r + 1 == tree.roots.len()));
+            if let Some(open) = self.open_select
+                && !ids.contains(&open)
+                && !in_list
+            {
+                self.open_select = None;
+            }
+        }
+        if let Some(dragging) = self.dragging {
+            if let Some(node) = nodes.iter_mut().find(|node| node.id == dragging)
+                && let Some(act) = node.on.drag.take()
+            {
+                let event = event(node);
+                acts.push((act, event));
+            }
+            if !down {
+                self.dragging = None;
+            }
+        }
+        if released {
+            if let Some(&index) = hit.iter().find(|&&i| nodes[i].on.drop.is_some()) {
+                let event = event(&nodes[index]);
+                acts.push((nodes[index].on.drop.take().unwrap(), event));
+            }
+            let clicked = hit.iter().copied().find(|&i| {
+                let node = &nodes[i];
+                self.pressed.contains(&node.id) && (node.on.click.is_some() || node.on.double_click.is_some() || matches!(node.kind, Kind::Select { .. }))
+            });
+            if let Some(index) = clicked {
+                let node = &mut nodes[index];
+                let event = event(node);
+                let is_select = matches!(node.kind, Kind::Select { .. });
+                if double && let Some(act) = node.on.double_click.take() {
+                    acts.push((act, event));
+                } else if let Some(act) = node.on.click.take() {
+                    acts.push((act, event));
+                }
+                let was_open = self.open_select.take();
+                if is_select && was_open != Some(nodes[index].id) {
+                    self.open_select = Some(nodes[index].id);
+                }
+                ctx.request_repaint();
+            }
+        }
+        if secondary && let Some(&index) = hit.iter().find(|&&i| nodes[i].on.menu.is_some()) {
+            let event = event(&nodes[index]);
+            acts.push((nodes[index].on.menu.take().unwrap(), event));
+        }
+        for &index in &hit {
+            if let Some(act) = nodes[index].on.hover.take() {
+                let event = event(&nodes[index]);
+                acts.push((act, event));
+            }
+        }
+
+        // Hover styles use the elements of this frame, so they show one frame later.
+        let hover: HashSet<Id> = ids.iter().copied().collect();
+        let active: HashSet<Id> =
+            if down { self.pressed.iter().copied().filter(|id| hover.contains(id)).collect() } else { HashSet::new() };
+        if !down {
+            self.pressed.clear();
+        }
+        if hover != self.hover || active != self.active {
+            self.hover = hover;
+            self.active = active;
+            ctx.request_repaint();
+        }
+        hit
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &mut self,
+        ui: &mut Ui,
+        tree: &mut Tree,
+        index: usize,
+        inputs: &mut Inputs,
+        hit: &[usize],
+        focus: &mut HashSet<Id>,
+        acts: &mut Vec<(Act, Event)>,
+    ) {
+        let layout = *tree.taffy.layout(tree.nodes[index].taffy).unwrap();
+        let node = &mut tree.nodes[index];
+        if node.style.invisible || node.style.layout.display == Display::None {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let margin = 8.0;
+        if !node.clip.is_positive() || !node.clip.expand(margin).intersects(node.rect.expand(margin)) {
+            return;
+        }
+        let scale = ctx.pixels_per_point();
+        let rect = snap(node.rect, scale);
+        let painter = ui.painter().with_clip_rect(node.clip);
+        paint_box(&painter, node, rect, layout.border);
+
+        let border = layout.border;
+        let padding = layout.padding;
+        let content = Rect::from_min_max(
+            node.rect.min + vec2(border.left + padding.left, border.top + padding.top),
+            node.rect.max - vec2(border.right + padding.right, border.bottom + padding.bottom),
+        );
+
+        // egui must not give clicks to a text field that a menu covers.
+        if node.style.z >= TOP_LEVEL && !node.ignore_pointer {
+            ui.interact(rect.intersect(node.clip), node.id.with("cover"), Sense::click_and_drag());
+        }
+
+        match &mut node.kind {
+            Kind::Box | Kind::Select { .. } => {}
+            Kind::Text(text) => {
+                let limits = Limits { width: content.width(), ellipsis: node.ellipsis, max_lines: node.max_lines };
+                text::shape(&ctx, text, &node.style.text, &limits).paint(&painter, content, &node.style.text, node.opacity);
+            }
+            Kind::Rich(runs) => {
+                let flow = text::flow(&ctx, runs, &node.style.text, content.width());
+                let pointer = hit.contains(&index).then(|| ctx.input(|i| (i.pointer.latest_pos().unwrap_or_default(), i.pointer.primary_clicked())));
+                if let Some(act) = flow.paint(&painter, content, runs, &node.style.text, node.opacity, pointer) {
+                    let event = Event { ctx: ctx.clone(), pos: ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default(), rect: node.rect };
+                    acts.push((act, event));
+                }
+            }
+            Kind::Image(name) => {
+                if let Some(texture) = assets::texture(&ctx, name, node.gray) {
+                    let shape = RectShape::filled(snap(content, scale), radius(node.style.radius, content), Color32::WHITE.gamma_multiply(node.opacity))
+                        .with_texture(texture.id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+                    painter.add(shape);
+                }
+            }
+            Kind::Paint(paint) => {
+                if let Some(paint) = paint.take() {
+                    paint(&painter, rect);
+                }
+            }
+            Kind::Input(spec) => {
+                let spec = spec.clone();
+                let result = edit(ui, node, &spec, content, inputs);
+                if result.has_focus {
+                    let mut up = Some(index);
+                    while let Some(i) = up {
+                        focus.insert(tree.nodes[i].id);
+                        up = tree.nodes[i].parent;
+                    }
+                }
+                let node = &mut tree.nodes[index];
+                let event = Event { ctx: ctx.clone(), pos: node.rect.left_bottom(), rect: node.rect };
+                if result.changed && let Some(change) = node.on.change.take() {
+                    let text = inputs.get(&spec.key).to_owned();
+                    let act: Change = change;
+                    acts.push((Box::new(move |app, _| act(app, &text)), event.clone()));
+                }
+                if result.entered && let Some(enter) = node.on.enter.take() {
+                    acts.push((enter, event));
+                }
+            }
+        }
+    }
+
+    fn paint_scrollbars(&self, painter: &Painter, node: &Node) {
+        for axis in 0..2 {
+            if node.scroll_max[axis] <= 0.5 || node.style.hide_scrollbar {
+                continue;
+            }
+            let (_, thumb) = scrollbar(node, axis);
+            let pointer = painter.ctx().input(|i| i.pointer.hover_pos());
+            let is_hot = self.bar_drag.is_some_and(|(id, a, _)| id == node.id && a == axis) || pointer.is_some_and(|p| thumb.contains(p));
+            let fill = theme::color(if is_hot { "scrollbar-thumb-hover" } else { "scrollbar-thumb" });
+            painter.with_clip_rect(node.clip).rect(
+                snap(thumb, painter.pixels_per_point()),
+                4.0,
+                fill,
+                Stroke::new(1.0, theme::color("scrollbar-thumb-border")),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    fn paint_title(&mut self, ctx: &Context, painter: &Painter, tree: &Tree, hit: &[usize], screen: Rect) {
+        let now = ctx.input(|i| i.time);
+        let Some((node, title)) = hit.iter().find_map(|&i| tree.nodes[i].title.as_ref().filter(|t| !t.is_empty()).map(|t| (&tree.nodes[i], t)))
+        else {
+            self.title_since = None;
+            return;
+        };
+        let since = match self.title_since {
+            Some((id, since)) if id == node.id => since,
+            _ => {
+                self.title_since = Some((node.id, now));
+                now
+            }
+        };
+        let wait = 0.6 - (now - since);
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        let style = TextStyle { size: 11.0, color: theme::rgb(0x333333), ..Default::default() };
+        let shaped = text::shape(ctx, title, &style, &Limits { width: 320.0, ..Limits::NONE });
+        let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default() + vec2(8.0, 18.0);
+        let size = shaped.size + vec2(12.0, 6.0);
+        let min = pos.min(screen.max - size - vec2(4.0, 4.0)).max(screen.min);
+        let rect = Rect::from_min_size(min, size);
+        painter.rect(rect, 3.0, theme::rgb(0xf6f6f6), Stroke::new(1.0, theme::rgb(0xc8c8c8)), StrokeKind::Inside);
+        shaped.paint(painter, rect.shrink2(vec2(6.0, 3.0)), &style, 1.0);
+    }
+}
+
+fn edit_id(id: Id) -> Id {
+    id.with("edit")
+}
+
+struct EditResult {
+    has_focus: bool,
+    changed: bool,
+    entered: bool,
+}
+
+fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut Inputs) -> EditResult {
+    let style = &node.style.text;
+    let id = edit_id(node.id);
+    let text = inputs.0.entry(spec.key.clone()).or_default();
+    let shown = text.clone();
+    let mut shown = shown.as_str();
+    let buffer: &mut dyn egui::TextBuffer = if spec.read_only { &mut shown } else { text };
+    let has_enter = node.on.enter.is_some();
+
+    // The caret and the text stand where the same words would stand outside a field.
+    let sample = if buffer.as_str().is_empty() { "a" } else { buffer.as_str() };
+    let line = text::shape(ui.ctx(), sample.lines().next().unwrap_or("a"), style, &Limits::NONE);
+    let top = if spec.multiline { content.top() } else { content.center().y - line.size.y / 2.0 };
+    let place = Rect::from_min_max(pos2(content.left(), top), pos2(content.right(), if spec.multiline { content.bottom() } else { top + line.size.y }));
+    let is_empty = buffer.as_str().is_empty();
+    let is_password = spec.password;
+    let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
+        let masked: String;
+        let text = if is_password {
+            masked = "•".repeat(buffer.as_str().chars().count());
+            &masked
+        } else {
+            buffer.as_str()
+        };
+        text::shape_for_edit(ui.ctx(), text, style, width)
+    };
+
+    let builder = UiBuilder::new().max_rect(place).id_salt(node.id);
+    let mut result = EditResult { has_focus: false, changed: false, entered: false };
+    ui.scope_builder(builder, |ui| {
+        ui.shrink_clip_rect(node.clip);
+        ui.shrink_clip_rect(place.union(content).expand(1.0));
+        let limit = spec.max_len.unwrap_or(usize::MAX);
+        let edit = if spec.multiline { TextEdit::multiline(buffer) } else { TextEdit::singleline(buffer) };
+        let edit = edit
+            .id(id)
+            .frame(Frame::NONE)
+            .margin(0.0)
+            .font(text::font_id(style))
+            .text_color(style.color)
+            .layouter(&mut layouter)
+            .password(spec.password)
+            .char_limit(limit)
+            .desired_rows(1)
+            .desired_width(content.width());
+        let response = if spec.multiline {
+            // With an Enter handler, a plain Enter submits and Shift+Enter breaks the line.
+            let edit = if has_enter { edit.return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)) } else { edit };
+            egui::ScrollArea::vertical()
+                .id_salt(node.id)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.add_space(line.offset().max(0.0));
+                    ui.add(edit.min_size(content.size() - vec2(0.0, line.offset().max(0.0))))
+                })
+                .inner
+        } else {
+            ui.put(place.translate(vec2(0.0, line.offset())), edit)
+        };
+        let is_composing = ui.ctx().memory(|memory| memory.has_focus(id)) && ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Ime(_))));
+        if is_empty && !response.changed() && !is_composing {
+            let style = TextStyle { color: theme::rgb(0x757575), ..*style };
+            let hint = text::shape(ui.ctx(), &spec.placeholder, &style, &Limits { width: content.width(), ..Limits::NONE });
+            let top = if spec.multiline { content.top() } else { content.center().y - hint.size.y / 2.0 };
+            hint.paint(ui.painter(), Rect::from_min_size(pos2(content.left(), top), hint.size), &style, node.opacity);
+        }
+        let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+        result.has_focus = response.has_focus();
+        result.changed = response.changed();
+        result.entered = enter && if spec.multiline { response.has_focus() } else { response.lost_focus() };
+    });
+    result
+}
+
+fn add_pseudo(tree: &mut Tree, parent: usize, id: Id, style: Computed, inherited: &Inherited) -> usize {
+    let index = tree.nodes.len();
+    let taffy = tree.taffy.new_leaf(style.layout.clone()).unwrap();
+    let mut container = Some(parent);
+    while let Some(i) = container
+        && tree.nodes[i].style.layout.position == Position::Static
+        && tree.nodes[i].parent.is_some()
+    {
+        container = tree.nodes[i].parent;
+    }
+    tree.nodes.push(Node {
+        id,
+        parent: Some(parent),
+        container,
+        opacity: inherited.opacity * style.opacity,
+        gray: inherited.gray || style.gray,
+        ignore_pointer: inherited.ignore_pointer || style.ignore_pointer,
+        style,
+        kind: Kind::Box,
+        on: Handlers::default(),
+        children: Vec::new(),
+        taffy,
+        rect: Rect::NOTHING,
+        clip: Rect::NOTHING,
+        inner_clip: Rect::NOTHING,
+        scroll: Vec2::ZERO,
+        scroll_max: Vec2::ZERO,
+        pass_through: false,
+        title: None,
+        window_drag: false,
+        stick_to_bottom: false,
+        scroll_x: None,
+        ellipsis: false,
+        max_lines: None,
+        anchor: None,
+    });
+    index
+}
+
+fn apply_inline(style: &mut Computed, el: &El) {
+    use taffy::{Dimension, LengthPercentageAuto};
+    let inline = &el.inline;
+    if let Some(width) = inline.width {
+        style.layout.size.width = Dimension::length(width);
+    }
+    if let Some(width) = inline.width_percent {
+        style.layout.size.width = Dimension::percent(width);
+    }
+    if let Some(height) = inline.height {
+        style.layout.size.height = Dimension::length(height);
+    }
+    if let Some(width) = inline.min_width {
+        style.layout.min_size.width = LengthPercentageAuto::length(width);
+    }
+    if let Some(height) = inline.max_height {
+        style.layout.max_size.height = LengthPercentageAuto::length(height);
+    }
+    let inset = &mut style.layout.inset;
+    for (side, value) in [(&mut inset.left, inline.left), (&mut inset.top, inline.top), (&mut inset.right, inline.right), (&mut inset.bottom, inline.bottom)] {
+        if let Some(value) = value {
+            *side = LengthPercentageAuto::length(value);
+        }
+    }
+    if let Some(bg) = inline.bg {
+        style.bg = bg;
+    }
+    if let Some(color) = inline.color {
+        style.text.color = color;
+    }
+    if let Some(pos) = inline.bg_pos {
+        style.bg_pos = [Len { px: pos.x, percent: 0.0 }, Len { px: pos.y, percent: 0.0 }];
+    }
+    if let Some(opacity) = inline.opacity {
+        style.opacity = opacity;
+    }
+    if let Some(image) = &el.image {
+        style.image = Some(image.trim_start_matches('/').into());
+    }
+}
+
+/// Reserves room for the scrollbars that are visible.
+fn apply_scrollbars(style: &mut Computed, bars: [bool; 2]) {
+    let is_visible = style.always_scrollbar || bars[0] || bars[1];
+    style.layout.scrollbar_width = if is_visible && !style.hide_scrollbar { SCROLLBAR } else { 0.0 };
+}
+
+fn measure(ctx: &Context, node: &Node, known: taffy::Size<Option<f32>>, available: taffy::Size<AvailableSpace>) -> taffy::Size<f32> {
+    let width = known.width.or(match available.width {
+        AvailableSpace::Definite(width) => Some(width),
+        _ => None,
+    });
+    let is_min = known.width.is_none() && available.width == AvailableSpace::MinContent;
+    let size = match &node.kind {
+        Kind::Text(text) => {
+            let width = if is_min { Some(text::min_content(ctx, text, &node.style.text)) } else { width };
+            let limits = Limits { width: width.unwrap_or(f32::INFINITY), ellipsis: node.ellipsis, max_lines: node.max_lines };
+            text::shape(ctx, text, &node.style.text, &limits).size
+        }
+        Kind::Rich(runs) => text::flow(ctx, runs, &node.style.text, if is_min { node.style.text.size } else { width.unwrap_or(f32::INFINITY) }).size,
+        Kind::Image(name) => {
+            let natural = assets::texture(ctx, name, false).map_or(Vec2::ZERO, |texture| texture.size);
+            match (known.width, known.height) {
+                (Some(w), None) => vec2(w, w * natural.y / natural.x.max(1.0)),
+                (None, Some(h)) => vec2(h * natural.x / natural.y.max(1.0), h),
+                _ => natural,
+            }
+        }
+        Kind::Input(spec) => vec2(if is_min { 0.0 } else { 150.0 }, if spec.multiline { 30.0 } else { 15.0 }),
+        _ => Vec2::ZERO,
+    };
+    taffy::Size { width: known.width.unwrap_or(size.x), height: known.height.unwrap_or(size.y) }
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Element(usize),
+    /// Scrollbars lie over the children of their element.
+    Scrollbars(usize),
+}
+
+fn paint_order(tree: &Tree) -> Vec<Step> {
+    fn visit(tree: &Tree, index: usize, order: &mut Vec<Step>, top: &mut Vec<usize>) {
+        order.push(Step::Element(index));
+        let level = |i: &usize| {
+            let node = &tree.nodes[*i];
+            match node.style.z {
+                0 => i32::from(node.style.layout.position != Position::Static),
+                z if z > 0 => z + 1,
+                z => z,
+            }
+        };
+        let mut children = tree.nodes[index].children.clone();
+        children.sort_by_key(level);
+        for child in children {
+            if tree.nodes[child].style.z >= TOP_LEVEL {
+                top.push(child);
+            } else {
+                visit(tree, child, order, top);
+            }
+        }
+        if tree.nodes[index].scroll_max != Vec2::ZERO {
+            order.push(Step::Scrollbars(index));
+        }
+    }
+    let mut order = Vec::with_capacity(tree.nodes.len());
+    for &root in &tree.roots {
+        let mut top = Vec::new();
+        visit(tree, root, &mut order, &mut top);
+        while !top.is_empty() {
+            top.sort_by_key(|&i| tree.nodes[i].style.z);
+            for index in std::mem::take(&mut top) {
+                visit(tree, index, &mut order, &mut top);
+            }
+        }
+    }
+    order
+}
+
+/// Track and thumb of a scrollbar; `axis` 0 is horizontal.
+fn scrollbar(node: &Node, axis: usize) -> (Rect, Rect) {
+    let mut track = node.rect;
+    let other = 1 - axis;
+    track.min[other] = track.max[other] - SCROLLBAR;
+    let length = track.size()[axis];
+    let share = length / (length + node.scroll_max[axis]).max(1.0);
+    let size = (length * share).max(20.0).min(length);
+    let progress = if node.scroll_max[axis] > 0.0 { node.scroll[axis] / node.scroll_max[axis] } else { 0.0 };
+    let mut thumb = track;
+    thumb.min[axis] = track.min[axis] + (length - size) * progress;
+    thumb.max[axis] = thumb.min[axis] + size;
+    (track, thumb)
+}
+
+fn snap(rect: Rect, scale: f32) -> Rect {
+    let round = |pos: Pos2| pos2((pos.x * scale).round() / scale, (pos.y * scale).round() / scale);
+    Rect::from_min_max(round(rect.min), round(rect.max))
+}
+
+fn radius(radius: [f32; 4], rect: Rect) -> CornerRadius {
+    let max = rect.width().min(rect.height()) / 2.0;
+    let [nw, ne, se, sw] = radius.map(|r| r.min(max).round().clamp(0.0, 255.0) as u8);
+    CornerRadius { nw, ne, sw, se }
+}
+
+fn paint_box(painter: &Painter, node: &Node, rect: Rect, border: taffy::Rect<f32>) {
+    let style = &node.style;
+    let opacity = node.opacity;
+    let corners = radius(style.radius, rect);
+    let fade = |color: Color32| if opacity < 1.0 { color.gamma_multiply(opacity) } else { color };
+
+    if let Some(Shadow::Outer(offset, blur, spread, color)) = style.shadow {
+        let area = rect.translate(offset).expand(spread);
+        painter.add(RectShape::filled(area, corners, fade(color)).with_blur_width(blur));
+    }
+    if style.bg.a() > 0 {
+        painter.rect_filled(rect, corners, fade(style.bg));
+    }
+    if let Some(colors) = &style.gradient {
+        paint_gradient(painter, rect, corners, &colors.iter().map(|c| fade(*c)).collect::<Vec<_>>());
+    }
+    if let Some(name) = &style.image
+        && let Some(texture) = assets::texture(painter.ctx(), name, node.gray)
+    {
+        paint_image(painter, rect, style, texture, fade(Color32::WHITE));
+    }
+
+    let widths = [border.top, border.right, border.bottom, border.left];
+    let colors = style.border_color;
+    if widths.iter().all(|w| *w > 0.0 && *w == widths[0]) && colors.iter().all(|c| *c == colors[0]) && !style.dashed {
+        if colors[0].a() > 0 {
+            painter.rect_stroke(rect, corners, Stroke::new(widths[0], fade(colors[0])), StrokeKind::Inside);
+        }
+    } else {
+        let sides = [
+            Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + widths[0])),
+            Rect::from_min_max(pos2(rect.right() - widths[1], rect.top()), rect.max),
+            Rect::from_min_max(pos2(rect.left(), rect.bottom() - widths[2]), rect.max),
+            Rect::from_min_max(rect.min, pos2(rect.left() + widths[3], rect.bottom())),
+        ];
+        for (side, area) in sides.into_iter().enumerate() {
+            if widths[side] <= 0.0 || colors[side].a() == 0 {
+                continue;
+            }
+            if style.dashed {
+                let (from, to) = if side % 2 == 0 { (area.left_center(), area.right_center()) } else { (area.center_top(), area.center_bottom()) };
+                painter.extend(Shape::dashed_line(&[from, to], Stroke::new(widths[side], fade(colors[side])), 3.0, 2.0));
+            } else {
+                painter.rect_filled(area, 0.0, fade(colors[side]));
+            }
+        }
+    }
+
+    if style.shadow == Some(Shadow::Inset) {
+        // 1px 1px 3px #0000001f inset
+        let inner = rect.shrink(widths[0]);
+        for (step, alpha) in [24u8, 14, 7, 3].into_iter().enumerate() {
+            let color = fade(Color32::from_black_alpha(alpha));
+            let at = step as f32;
+            painter.rect_filled(Rect::from_min_size(inner.min + vec2(0.0, at), vec2(inner.width(), 1.0)), 0.0, color);
+            painter.rect_filled(Rect::from_min_size(inner.min + vec2(at, 0.0), vec2(1.0, inner.height())), 0.0, color);
+        }
+    }
+}
+
+/// A vertical gradient; the corners are cut by drawing it as a rounded rectangle per stripe.
+fn paint_gradient(painter: &Painter, rect: Rect, corners: CornerRadius, colors: &[Color32]) {
+    if corners == CornerRadius::ZERO {
+        let mut mesh = Mesh::default();
+        let steps = colors.len() - 1;
+        for (index, pair) in colors.windows(2).enumerate() {
+            let y0 = rect.top() + rect.height() * index as f32 / steps as f32;
+            let y1 = rect.top() + rect.height() * (index + 1) as f32 / steps as f32;
+            let base = mesh.vertices.len() as u32;
+            for (pos, color) in [(pos2(rect.left(), y0), pair[0]), (pos2(rect.right(), y0), pair[0]), (pos2(rect.left(), y1), pair[1]), (pos2(rect.right(), y1), pair[1])] {
+                mesh.colored_vertex(pos, color);
+            }
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 1, base + 2, base + 3);
+        }
+        painter.add(mesh);
+        return;
+    }
+    let steps = 8;
+    for step in 0..steps {
+        let at = step as f32 / (steps - 1) as f32;
+        let stripe = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + rect.height() * step as f32 / steps as f32),
+            pos2(rect.right(), rect.top() + rect.height() * (step + 1) as f32 / steps as f32),
+        );
+        let color = colors[0].lerp_to_gamma(*colors.last().unwrap(), at);
+        painter.with_clip_rect(painter.clip_rect().intersect(stripe)).rect_filled(rect, corners, color);
+    }
+}
+
+/// Draws the tiles of a background image that fall into `rect`.
+fn paint_image(painter: &Painter, rect: Rect, style: &Computed, texture: assets::Texture, tint: Color32) {
+    let natural = texture.size;
+    let tile = match style.bg_size {
+        BgSize::Auto => natural,
+        BgSize::Px(size) => size,
+        BgSize::Stretch => rect.size(),
+        BgSize::Cover => natural * (rect.width() / natural.x).max(rect.height() / natural.y),
+        BgSize::Contain => natural * (rect.width() / natural.x).min(rect.height() / natural.y),
+    };
+    if tile.x <= 0.0 || tile.y <= 0.0 || !rect.is_positive() {
+        return;
+    }
+    let place = |len: Len, axis: usize| len.px + (rect.size()[axis] - tile[axis]) * len.percent;
+    let first = vec2(place(style.bg_pos[0], 0), place(style.bg_pos[1], 1));
+    let range = |axis: usize| -> (i32, i32) {
+        if !style.bg_repeat[axis] {
+            return (0, 1);
+        }
+        let from = (-first[axis] / tile[axis]).floor() as i32;
+        let to = ((rect.size()[axis] - first[axis]) / tile[axis]).ceil() as i32;
+        (from, to.max(from + 1))
+    };
+    let (columns, rows) = (range(0), range(1));
+    let scale = painter.pixels_per_point();
+    let mut mesh = Mesh::with_texture(texture.id);
+    for row in rows.0..rows.1 {
+        for column in columns.0..columns.1 {
+            let min = rect.min + first + vec2(column as f32 * tile.x, row as f32 * tile.y);
+            let full = snap(Rect::from_min_size(min, tile), scale);
+            let part = full.intersect(rect);
+            if !part.is_positive() {
+                continue;
+            }
+            let uv = |pos: Pos2| pos2((pos.x - full.left()) / full.width(), (pos.y - full.top()) / full.height());
+            mesh.add_rect_with_uv(part, Rect::from_min_max(uv(part.min), uv(part.max)), tint);
+        }
+    }
+    if style.rotate != 0.0 {
+        mesh.rotate(egui::emath::Rot2::from_angle(style.rotate), rect.center());
+    }
+    painter.add(mesh);
+}
+

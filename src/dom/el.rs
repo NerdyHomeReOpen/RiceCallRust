@@ -1,0 +1,408 @@
+use std::{borrow::Cow, hash::Hash};
+
+use eframe::egui::{Color32, Context, Id, Painter, Pos2, Rect, Vec2};
+
+use crate::app::App;
+
+/// Where and how something happened, for handlers that open menus or drag things.
+#[derive(Clone)]
+pub struct Event {
+    pub ctx: Context,
+    /// Pointer position in the window.
+    pub pos: Pos2,
+    /// The element that has the handler.
+    pub rect: Rect,
+}
+
+pub type Act = Box<dyn FnOnce(&mut App, &Event)>;
+pub type Change = Box<dyn FnOnce(&mut App, &str)>;
+pub type Paint = Box<dyn FnOnce(&Painter, Rect)>;
+
+/// A piece of flowing text; pictures and links flow with the words.
+pub enum Run {
+    Text { text: String, classes: Cow<'static, str>, click: Option<Act> },
+    Image { name: String, size: Vec2, click: Option<Act> },
+    Break,
+}
+
+impl Run {
+    pub fn text(text: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> Self {
+        Self::Text { text: text.into(), classes: classes.into(), click: None }
+    }
+
+    pub fn link(text: impl Into<String>, classes: impl Into<Cow<'static, str>>, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        Self::Text { text: text.into(), classes: classes.into(), click: Some(Box::new(act)) }
+    }
+
+    pub fn image(name: impl Into<String>, size: Vec2) -> Self {
+        Self::Image { name: name.into(), size, click: None }
+    }
+}
+
+/// A text field. Its text lives in [`super::Inputs`] under `key`.
+#[derive(Default, Clone)]
+pub struct InputSpec {
+    pub key: String,
+    pub placeholder: String,
+    pub password: bool,
+    pub multiline: bool,
+    pub read_only: bool,
+    pub max_len: Option<usize>,
+}
+
+pub(super) enum Kind {
+    Box,
+    Text(String),
+    Rich(Vec<Run>),
+    Image(String),
+    Input(InputSpec),
+    Select { options: Vec<String>, selected: usize, on_select: Option<Box<dyn FnOnce(&mut App, usize)>> },
+    Paint(Option<Paint>),
+}
+
+#[derive(Default)]
+pub(super) struct Handlers {
+    pub click: Option<Act>,
+    pub double_click: Option<Act>,
+    pub menu: Option<Act>,
+    pub hover: Option<Act>,
+    pub drag: Option<Act>,
+    pub drop: Option<Act>,
+    pub outside: Option<Act>,
+    pub enter: Option<Act>,
+    pub change: Option<Change>,
+}
+
+/// Lengths that a screen computes, applied after the classes.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Inline {
+    pub width: Option<f32>,
+    pub width_percent: Option<f32>,
+    pub height: Option<f32>,
+    pub min_width: Option<f32>,
+    pub max_height: Option<f32>,
+    pub left: Option<f32>,
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+    pub bg: Option<Color32>,
+    pub color: Option<Color32>,
+    pub bg_pos: Option<Vec2>,
+    pub opacity: Option<f32>,
+}
+
+/// Where a floating element goes. It is moved back into the window when it would leave it.
+#[derive(Clone, Copy)]
+pub enum Anchor {
+    /// A corner of the element is at this point; it extends to the right / down from there, or to the left / up.
+    At { pos: Pos2, is_right: bool, is_down: bool },
+    /// Beside the parent element, like a submenu.
+    Beside { is_right: bool },
+}
+
+pub struct El {
+    pub(super) anchor: Option<Anchor>,
+    pub(super) classes: Cow<'static, str>,
+    pub(super) kind: Kind,
+    pub(super) children: Vec<El>,
+    pub(super) key: Option<Id>,
+    pub(super) on: Handlers,
+    pub(super) inline: Inline,
+    pub(super) title: Option<String>,
+    pub(super) window_drag: bool,
+    pub(super) stick_to_bottom: bool,
+    pub(super) scroll_x: Option<f32>,
+    pub(super) image: Option<String>,
+}
+
+fn new(classes: Cow<'static, str>, kind: Kind) -> El {
+    El {
+        anchor: None,
+        classes,
+        kind,
+        children: Vec::new(),
+        key: None,
+        on: Handlers::default(),
+        inline: Inline::default(),
+        title: None,
+        window_drag: false,
+        stick_to_bottom: false,
+        scroll_x: None,
+        image: None,
+    }
+}
+
+/// A box, like an HTML `<div>`.
+pub fn div(classes: impl Into<Cow<'static, str>>) -> El {
+    new(classes.into(), Kind::Box)
+}
+
+/// Plain text without a box of its own.
+pub fn txt(text: impl Into<String>) -> El {
+    new("".into(), Kind::Text(text.into()))
+}
+
+/// A picture from `public/`, stretched to the size its classes give.
+pub fn image(name: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> El {
+    new(classes.into(), Kind::Image(name.into()))
+}
+
+/// Text with pictures, links and mixed styles.
+pub fn rich(runs: Vec<Run>, classes: impl Into<Cow<'static, str>>) -> El {
+    new(classes.into(), Kind::Rich(runs))
+}
+
+pub fn input(key: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> El {
+    new(classes.into(), Kind::Input(InputSpec { key: key.into(), ..Default::default() }))
+}
+
+pub fn textarea(key: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> El {
+    new(classes.into(), Kind::Input(InputSpec { key: key.into(), multiline: true, ..Default::default() }))
+}
+
+/// A drop-down list, `.select-box select` of the App.
+pub fn select(
+    classes: impl Into<Cow<'static, str>>,
+    options: Vec<String>,
+    selected: usize,
+    on_select: impl FnOnce(&mut App, usize) + 'static,
+) -> El {
+    let classes = format!("group relative flex w-[100px] shrink-0 max-w-full cursor-pointer {}", classes.into());
+    let label = options.get(selected).cloned().unwrap_or_default();
+    new(classes.into(), Kind::Select { options, selected, on_select: Some(Box::new(on_select)) })
+        .child(
+            div("relative flex items-center w-full h-[26px] pl-[4px] pr-[25px] bg-background border border-border shadow-input-inset group-hover:border-border-secondary")
+                .child(div("flex-1 truncate").text(label)),
+        )
+        .child(div("absolute top-[1px] right-[1px] bottom-[1px] w-[25px] group-hover:gradient-select group-active:gradient-select-active"))
+        .child(div("absolute top-[3px] right-[24px] w-[2px] h-[20px] bg-no-repeat bg-[url('/channel/icon_v_split.svg')]"))
+        .child(div(
+            "absolute top-[7px] right-[1px] w-[20px] h-[12px] bg-no-repeat bg-[url('/login_combobox_triangle.svg')] bg-position-[-7px_0] \
+             group-hover:bg-position-[-33px_0] group-active:bg-position-[-59px_0]",
+        ))
+}
+
+impl El {
+    pub fn child(mut self, child: El) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    pub fn children(mut self, children: impl IntoIterator<Item = El>) -> Self {
+        self.children.extend(children);
+        self
+    }
+
+    /// Like in React, an empty text leaves nothing behind, not even a line.
+    pub fn text(self, text: impl Into<String>) -> Self {
+        let text = text.into();
+        if text.is_empty() { self } else { self.child(txt(text)) }
+    }
+
+    /// Changes the element only when `condition` holds.
+    pub fn when(self, condition: bool, change: impl FnOnce(Self) -> Self) -> Self {
+        if condition { change(self) } else { self }
+    }
+
+    /// Adds classes, e.g. those of a selected tab.
+    pub fn class(mut self, classes: &str) -> Self {
+        if !classes.is_empty() {
+            self.classes = format!("{} {classes}", self.classes).into();
+        }
+        self
+    }
+
+    pub fn class_if(self, condition: bool, classes: &str) -> Self {
+        if condition { self.class(classes) } else { self }
+    }
+
+    /// Keeps the identity (scroll position, hover) of a list item when the list changes.
+    pub fn key(mut self, key: impl Hash + std::fmt::Debug) -> Self {
+        self.key = Some(Id::unique(key));
+        self
+    }
+
+    pub fn click(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.click = Some(Box::new(act));
+        self
+    }
+
+    pub fn double_click(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.double_click = Some(Box::new(act));
+        self
+    }
+
+    /// Right click.
+    pub fn menu(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.menu = Some(Box::new(act));
+        self
+    }
+
+    /// Runs in every frame in which the pointer is over the element.
+    pub fn hover(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.hover = Some(Box::new(act));
+        self
+    }
+
+    /// Runs when the button goes down on the element and in every frame until it is released.
+    pub fn drag(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.drag = Some(Box::new(act));
+        self
+    }
+
+    /// Runs when the button is released over the element, wherever it went down.
+    pub fn drop(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.drop = Some(Box::new(act));
+        self
+    }
+
+    /// Runs when the button goes down anywhere else, to close menus.
+    pub fn outside(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.outside = Some(Box::new(act));
+        self
+    }
+
+    /// Enter in a text field.
+    pub fn enter(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.enter = Some(Box::new(act));
+        self
+    }
+
+    pub fn change(mut self, act: impl FnOnce(&mut App, &str) + 'static) -> Self {
+        self.on.change = Some(Box::new(act));
+        self
+    }
+
+    /// Dragging this element moves the window, like `-webkit-app-region: drag`.
+    pub fn window_drag(mut self) -> Self {
+        self.window_drag = true;
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn stick_to_bottom(mut self) -> Self {
+        self.stick_to_bottom = true;
+        self
+    }
+
+    /// Scrolls horizontally to this offset, with an animation.
+    pub fn scroll_x(mut self, offset: f32) -> Self {
+        self.scroll_x = Some(offset);
+        self
+    }
+
+    /// Draws with egui directly, for gradients and other things classes cannot express.
+    pub fn paint(mut self, paint: impl FnOnce(&Painter, Rect) + 'static) -> Self {
+        self.kind = Kind::Paint(Some(Box::new(paint)));
+        self
+    }
+
+    /// Background picture whose name the screen computes.
+    pub fn bg_image(mut self, name: impl Into<String>) -> Self {
+        self.image = Some(name.into());
+        self
+    }
+
+    /// Places a floating element (`fixed`) by its own size.
+    pub fn anchor(mut self, anchor: Anchor) -> Self {
+        self.anchor = Some(anchor);
+        self
+    }
+
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        if let Kind::Input(spec) = &mut self.kind {
+            spec.placeholder = text.into();
+        }
+        self
+    }
+
+    pub fn password(mut self) -> Self {
+        if let Kind::Input(spec) = &mut self.kind {
+            spec.password = true;
+        }
+        self
+    }
+
+    pub fn read_only(mut self) -> Self {
+        if let Kind::Input(spec) = &mut self.kind {
+            spec.read_only = true;
+        }
+        self
+    }
+
+    pub fn max_len(mut self, max: usize) -> Self {
+        if let Kind::Input(spec) = &mut self.kind {
+            spec.max_len = Some(max);
+        }
+        self
+    }
+
+    pub fn w(mut self, value: f32) -> Self {
+        self.inline.width = Some(value);
+        self
+    }
+
+    pub fn w_percent(mut self, value: f32) -> Self {
+        self.inline.width_percent = Some(value);
+        self
+    }
+
+    pub fn h(mut self, value: f32) -> Self {
+        self.inline.height = Some(value);
+        self
+    }
+
+    pub fn min_w(mut self, value: f32) -> Self {
+        self.inline.min_width = Some(value);
+        self
+    }
+
+    pub fn max_h(mut self, value: f32) -> Self {
+        self.inline.max_height = Some(value);
+        self
+    }
+
+    pub fn left(mut self, value: f32) -> Self {
+        self.inline.left = Some(value);
+        self
+    }
+
+    pub fn top(mut self, value: f32) -> Self {
+        self.inline.top = Some(value);
+        self
+    }
+
+    pub fn right(mut self, value: f32) -> Self {
+        self.inline.right = Some(value);
+        self
+    }
+
+    pub fn bottom(mut self, value: f32) -> Self {
+        self.inline.bottom = Some(value);
+        self
+    }
+
+    pub fn bg(mut self, color: Color32) -> Self {
+        self.inline.bg = Some(color);
+        self
+    }
+
+    pub fn color(mut self, color: Color32) -> Self {
+        self.inline.color = Some(color);
+        self
+    }
+
+    pub fn bg_pos(mut self, x: f32, y: f32) -> Self {
+        self.inline.bg_pos = Some(Vec2::new(x, y));
+        self
+    }
+
+    pub fn opacity(mut self, value: f32) -> Self {
+        self.inline.opacity = Some(value);
+        self
+    }
+}

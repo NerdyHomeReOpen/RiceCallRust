@@ -1,0 +1,341 @@
+//! Measures and places text the way Chrome does with `font-family: arial, sans-serif`.
+
+use std::{borrow::Cow, cell::Cell, sync::Arc};
+
+use eframe::egui::{
+    self, Color32, Context, FontFamily, FontId, Galley, Painter, Rect, Stroke, Vec2,
+    epaint::text::{LayoutJob, TextFormat, TextWrapping},
+    pos2, vec2,
+};
+
+use super::{
+    el::{Act, Run},
+    style::{Align, Computed, LineHeight, Target, TextStyle, When, sheet},
+};
+use crate::{assets, fonts};
+
+fn is_wide(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11ff | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xffef | 0x20000..=0x3ffff)
+}
+
+thread_local! {
+    /// Pixels per point of the window that is being laid out.
+    static SCALE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+pub fn set_scale(pixels_per_point: f32) {
+    SCALE.set(pixels_per_point);
+}
+
+/// Height over and under the baseline of a line with `line-height: normal`, in pixels: Chrome rounds each part.
+fn metrics(pixels: f32, has_wide: bool) -> (f32, f32) {
+    let gap = (0.033 * pixels).round();
+    let (ascent, descent) = arial(pixels);
+    let (ascent, descent) = (ascent + (gap / 2.0).floor(), descent + (gap / 2.0).ceil());
+    if has_wide {
+        // PingFang TC has larger metrics, which grow every line that contains Chinese.
+        (ascent.max((1.06 * pixels).round()), descent.max((0.34 * pixels).round()))
+    } else {
+        (ascent, descent)
+    }
+}
+
+fn arial(pixels: f32) -> (f32, f32) {
+    ((0.905 * pixels).round(), (0.212 * pixels).round())
+}
+
+pub fn line_height(text: &str, style: &TextStyle) -> f32 {
+    match style.line_height {
+        LineHeight::Px(px) => px,
+        LineHeight::Factor(factor) => style.size * factor,
+        LineHeight::Normal => {
+            let scale = SCALE.get();
+            let (ascent, descent) = metrics(style.size * scale, text.chars().any(is_wide));
+            (ascent + descent) / scale
+        }
+    }
+}
+
+/// Distance from the top of a line to its baseline.
+fn baseline(text: &str, style: &TextStyle) -> f32 {
+    let scale = SCALE.get();
+    let pixels = style.size * scale;
+    if style.line_height == LineHeight::Normal {
+        return metrics(pixels, text.chars().any(is_wide)).0 / scale;
+    }
+    let (ascent, descent) = arial(pixels);
+    let leading = ((line_height(text, style) * scale - ascent - descent) / 2.0).floor();
+    (leading + ascent) / scale
+}
+
+pub fn font_id(style: &TextStyle) -> FontId {
+    let family = if style.mono {
+        FontFamily::Monospace
+    } else if style.bold {
+        fonts::bold()
+    } else {
+        FontFamily::Proportional
+    };
+    FontId::new(style.size, family)
+}
+
+pub struct Shaped {
+    pub galley: Arc<Galley>,
+    pub size: Vec2,
+    /// Moves the galley so that its baseline is where Chrome puts it.
+    offset: f32,
+    align: Align,
+}
+
+pub struct Limits {
+    pub width: f32,
+    pub ellipsis: bool,
+    pub max_lines: Option<usize>,
+}
+
+impl Limits {
+    pub const NONE: Self = Self { width: f32::INFINITY, ellipsis: false, max_lines: None };
+}
+
+pub fn shape(ctx: &Context, text: &str, style: &TextStyle, limits: &Limits) -> Shaped {
+    let height = line_height(text, style);
+    let format = TextFormat {
+        font_id: font_id(style),
+        color: Color32::PLACEHOLDER,
+        line_height: Some(height),
+        italics: style.italic,
+        underline: if style.underline { Stroke::new(1.0, style.color) } else { Stroke::NONE },
+        strikethrough: if style.strike { Stroke::new(1.0, style.color) } else { Stroke::NONE },
+        ..Default::default()
+    };
+    let mut job = LayoutJob::single_section(text.to_owned(), format);
+    let one_line = style.nowrap;
+    job.wrap = if one_line && !limits.ellipsis {
+        TextWrapping::no_max_width()
+    } else {
+        TextWrapping {
+            // A hair more than measured, so that rounding never wraps the last character.
+            max_width: limits.width + 0.05,
+            max_rows: if one_line { 1 } else { limits.max_lines.unwrap_or(usize::MAX) },
+            break_anywhere: one_line || style.break_all,
+            overflow_character: Some('…'),
+        }
+    };
+    job.halign = match style.align {
+        Align::Left => egui::Align::LEFT,
+        Align::Center => egui::Align::Center,
+        Align::Right => egui::Align::RIGHT,
+    };
+    let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+    let first = galley.rows.iter().find_map(|row| row.row.glyphs.first().map(|glyph| glyph.pos.y));
+    let offset = first.map_or(0.0, |y| baseline(text, style) - y);
+    let size = vec2(galley.rect.width(), galley.rows.len().max(1) as f32 * height);
+    Shaped { galley, size, offset, align: style.align }
+}
+
+/// The text of an input field. Its lines are as high as elsewhere, but the widest one may grow past the field.
+pub fn shape_for_edit(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> Arc<Galley> {
+    let sample = if text.is_empty() { "a" } else { text };
+    let format = TextFormat { font_id: font_id(style), color: style.color, line_height: Some(line_height(sample, style)), italics: style.italic, ..Default::default() };
+    let mut job = LayoutJob::single_section(text.to_owned(), format);
+    job.wrap = TextWrapping { max_width: width, ..Default::default() };
+    job.break_on_newline = width.is_finite();
+    ctx.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+impl Shaped {
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    pub fn paint(&self, painter: &Painter, rect: Rect, style: &TextStyle, opacity: f32) {
+        let x = match self.align {
+            Align::Left => rect.left(),
+            Align::Center => rect.center().x,
+            Align::Right => rect.right(),
+        };
+        let pos = pos2(x, rect.top() + self.offset);
+        if let Some(glow) = style.glow {
+            for (radius, strength) in [(4.0f32, 0.05), (3.0, 0.08), (2.0, 0.12), (1.0, 0.18)] {
+                for step in 0..12 {
+                    let angle = step as f32 / 12.0 * std::f32::consts::TAU;
+                    let offset = Vec2::angled(angle) * radius;
+                    painter.galley_with_override_text_color(pos + offset, self.galley.clone(), glow.gamma_multiply(strength * opacity));
+                }
+            }
+        }
+        painter.galley_with_override_text_color(pos, self.galley.clone(), style.color.gamma_multiply(opacity));
+    }
+}
+
+/// Splits text at the places where a line may break.
+fn words(text: &str) -> Vec<&str> {
+    let (mut words, mut start) = (Vec::new(), 0);
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        let end = index + c.len_utf8();
+        let next = chars.peek().map(|(_, c)| *c);
+        let no_break_before = next.is_some_and(|n| "，。、！？：；）」』】》,.!?:;)]}%".contains(n));
+        if next.is_none() || c == ' ' || (!no_break_before && (is_wide(c) || next.is_some_and(is_wide))) {
+            words.push(&text[start..end]);
+            start = end;
+        }
+    }
+    words
+}
+
+/// Width of the widest part that cannot break.
+pub fn min_content(ctx: &Context, text: &str, style: &TextStyle) -> f32 {
+    if style.nowrap {
+        return shape(ctx, text, style, &Limits::NONE).size.x;
+    }
+    if style.break_all {
+        return style.size;
+    }
+    text.lines().flat_map(words).map(|word| shape(ctx, word.trim_end(), style, &Limits::NONE).size.x).fold(0.0, f32::max)
+}
+
+/// One line-sized part of a run.
+pub struct Piece {
+    pub rect: Rect,
+    run: usize,
+    text: Option<(String, TextStyle)>,
+}
+
+pub struct Flow {
+    pub pieces: Vec<Piece>,
+    pub size: Vec2,
+}
+
+fn run_style(classes: &Cow<'static, str>, base: &TextStyle) -> (TextStyle, Color32) {
+    let mut computed = Computed { text: base.clone(), ..Default::default() };
+    for rule in &sheet(classes).rules {
+        if rule.target == Target::Own && rule.when == When::Always {
+            (rule.apply)(&mut computed);
+        }
+    }
+    (computed.text, computed.bg)
+}
+
+/// Lays out runs from left to right and wraps them at `width`.
+pub fn flow(ctx: &Context, runs: &[Run], base: &TextStyle, width: f32) -> Flow {
+    struct Item {
+        run: usize,
+        text: Option<(String, TextStyle)>,
+        size: Vec2,
+    }
+    let mut lines: Vec<Vec<Item>> = vec![Vec::new()];
+    let mut x = 0.0;
+    for (index, run) in runs.iter().enumerate() {
+        match run {
+            Run::Break => {
+                lines.push(Vec::new());
+                x = 0.0;
+            }
+            Run::Image { size, .. } => {
+                if x > 0.0 && x + size.x > width {
+                    lines.push(Vec::new());
+                    x = 0.0;
+                }
+                x += size.x;
+                lines.last_mut().unwrap().push(Item { run: index, text: None, size: *size });
+            }
+            Run::Text { text, classes, .. } => {
+                let (style, _) = run_style(classes, base);
+                for (number, line) in text.split('\n').enumerate() {
+                    if number > 0 {
+                        lines.push(Vec::new());
+                        x = 0.0;
+                    }
+                    for word in words(line) {
+                        let word_width = shape(ctx, word, &style, &Limits::NONE).size.x;
+                        if x > 0.0 && x + word_width > width + 0.05 && !style.nowrap {
+                            lines.push(Vec::new());
+                            x = 0.0;
+                        }
+                        x += word_width;
+                        let line = lines.last_mut().unwrap();
+                        match line.last_mut() {
+                            Some(Item { run, text: Some((joined, _)), size }) if *run == index => {
+                                joined.push_str(word);
+                                size.x += word_width;
+                            }
+                            _ => line.push(Item { run: index, text: Some((word.to_owned(), style.clone())), size: vec2(word_width, 0.0) }),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (mut pieces, mut y, mut widest) = (Vec::new(), 0.0, 0.0f32);
+    for line in lines {
+        let line_width: f32 = line.iter().map(|item| item.size.x).sum();
+        let text_height = line.iter().filter_map(|item| item.text.as_ref()).map(|(text, style)| line_height(text, style)).fold(0.0, f32::max);
+        let empty_height = if line.is_empty() { line_height("", base) } else { 0.0 };
+        let height = line.iter().map(|item| item.size.y).fold(text_height.max(empty_height), f32::max);
+        let mut x = match base.align {
+            _ if !width.is_finite() => 0.0,
+            Align::Left => 0.0,
+            Align::Center => (width - line_width) / 2.0,
+            Align::Right => width - line_width,
+        };
+        let line_base = line.iter().filter_map(|item| item.text.as_ref()).map(|(text, style)| baseline(text, style)).fold(0.0, f32::max);
+        for item in line {
+            let (top, item_height) = match &item.text {
+                Some((text, style)) => ((height - text_height) / 2.0 + line_base - baseline(text, style), line_height(text, style)),
+                None => ((height - item.size.y) / 2.0, item.size.y),
+            };
+            let rect = Rect::from_min_size(pos2(x, y + top), vec2(item.size.x, item_height));
+            x += item.size.x;
+            pieces.push(Piece { rect, run: item.run, text: item.text });
+        }
+        widest = widest.max(line_width);
+        y += height;
+    }
+    Flow { pieces, size: vec2(widest, y) }
+}
+
+impl Flow {
+    /// Draws the runs and returns the handler of the link that was clicked.
+    pub fn paint(&self, painter: &Painter, rect: Rect, runs: &mut [Run], base: &TextStyle, opacity: f32, pointer: Option<(egui::Pos2, bool)>) -> Option<Act> {
+        let ctx = painter.ctx();
+        let mut clicked = None;
+        for piece in &self.pieces {
+            let area = piece.rect.translate(rect.min.to_vec2());
+            let hovered = pointer.is_some_and(|(pos, _)| area.contains(pos));
+            let is_link = match &runs[piece.run] {
+                Run::Text { click, .. } | Run::Image { click, .. } => click.is_some(),
+                Run::Break => false,
+            };
+            match (&piece.text, &runs[piece.run]) {
+                (Some((text, style)), Run::Text { classes, .. }) => {
+                    let mut style = style.clone();
+                    style.underline |= is_link && hovered;
+                    style.align = Align::Left;
+                    let background = run_style(classes, base).1;
+                    if background != Color32::TRANSPARENT {
+                        painter.rect_filled(area.expand2(vec2(2.0, 0.0)), 3.0, background);
+                    }
+                    shape(ctx, text, &style, &Limits::NONE).paint(painter, area, &style, opacity);
+                }
+                (None, Run::Image { name, .. }) => {
+                    if let Some(texture) = assets::texture(ctx, name, false) {
+                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        painter.image(texture.id, area, uv, Color32::WHITE.gamma_multiply(opacity));
+                    }
+                }
+                _ => {}
+            }
+            if is_link && hovered {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                if pointer.is_some_and(|(_, click)| click)
+                    && let Run::Text { click, .. } | Run::Image { click, .. } = &mut runs[piece.run]
+                {
+                    clicked = click.take();
+                }
+            }
+        }
+        clicked
+    }
+}

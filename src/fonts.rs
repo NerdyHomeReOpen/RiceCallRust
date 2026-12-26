@@ -1,0 +1,81 @@
+//! Text uses the fonts of the operating system, in the order the App's `font-family: arial, sans-serif`
+//! resolves to: Arial for Latin, then the system's Traditional Chinese font. Files are memory-mapped, not copied.
+
+use std::sync::{Arc, Mutex};
+
+use eframe::egui::{
+    Context, FontData, FontFamily,
+    epaint::text::{FallbackRequest, FontInsert, FontPriority, FontProvider, InsertFontFamily},
+};
+use fontique::{
+    Attributes, Collection, CollectionOptions, FallbackKey, FontStyle, FontWeight, FontWidth, GenericFamily, Language, QueryFamily,
+    QueryFont, QueryStatus, Script, SourceCache, SourceCacheOptions,
+};
+use skrifa::MetadataProvider as _;
+
+const LATIN: &[&str] = &["Arial", "Liberation Sans", "Arimo", "Helvetica"];
+const CHINESE: &[&str] = &["PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", "Heiti TC"];
+
+pub fn bold() -> FontFamily {
+    FontFamily::Name("bold".into())
+}
+
+struct SystemFonts(Mutex<(Collection, SourceCache)>);
+
+fn can_render(font: &QueryFont, c: char) -> bool {
+    let Ok(face) = skrifa::FontRef::from_index(font.blob.as_ref(), font.index) else { return false };
+    let Some(glyph) = face.charmap().map(c) else { return false };
+    face.outline_glyphs().get(glyph).is_some()
+        || face.color_glyphs().get(glyph).is_some()
+        || face.bitmap_strikes().glyph_for_size(skrifa::instance::Size::unscaled(), glyph).is_some()
+}
+
+impl SystemFonts {
+    fn find(&self, c: char, family: &FontFamily, names: &[&str]) -> Option<FontInsert> {
+        let mut fonts = self.0.lock().unwrap();
+        let (collection, cache) = &mut *fonts;
+        let weight = if *family == bold() { FontWeight::BOLD } else { FontWeight::NORMAL };
+
+        let mut found = None;
+        let mut query = collection.query(cache);
+        let generic = [GenericFamily::SansSerif, GenericFamily::SystemUi, GenericFamily::Emoji, GenericFamily::Serif];
+        query.set_families(names.iter().map(|n| QueryFamily::Named(n)).chain(generic.map(QueryFamily::Generic)));
+        query.set_attributes(Attributes::new(FontWidth::NORMAL, FontStyle::Normal, weight));
+        query.set_fallbacks(FallbackKey::new(Script::from_bytes(*b"Hani"), Language::parse("zh-TW").ok().as_ref()));
+        query.matches_with(|font| {
+            if !can_render(font, c) {
+                return QueryStatus::Continue;
+            }
+            found = Some(font.clone());
+            QueryStatus::Stop
+        });
+        drop(query);
+
+        let font = found?;
+        let name = format!("{}:{}:{}", collection.family_name(font.family.0).unwrap_or("?"), font.family.1, font.index);
+        let (blob, _) = font.blob.into_raw_parts();
+        Some(FontInsert {
+            name,
+            data: FontData::from_blob(blob, font.index),
+            families: vec![InsertFontFamily { family: family.clone(), priority: FontPriority::Lowest }],
+        })
+    }
+}
+
+impl FontProvider for SystemFonts {
+    fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
+        let latin = self.find('a', family, LATIN);
+        let chinese = self.find('語', family, CHINESE);
+        latin.into_iter().chain(chinese).collect()
+    }
+
+    fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
+        self.find(request.cluster.chars().next()?, request.family, CHINESE)
+    }
+}
+
+pub fn install(ctx: &Context) {
+    let collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+    let cache = SourceCache::new(SourceCacheOptions::default());
+    ctx.add_font_provider(Arc::new(SystemFonts(Mutex::new((collection, cache)))));
+}
