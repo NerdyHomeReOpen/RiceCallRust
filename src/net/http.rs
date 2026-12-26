@@ -69,6 +69,11 @@ impl Address {
     }
 }
 
+/// Whether a file is on this computer; nothing else is ever read.
+pub fn is_here(url: &str) -> bool {
+    url.char_indices().filter(|(_, c)| *c == '/').nth(2).is_some_and(|(end, _)| Address::parse(&url[..end]).is_ok())
+}
+
 /// The token of the signed-in user. The service may send a new one at any time.
 pub type Token = Arc<Mutex<String>>;
 
@@ -122,7 +127,9 @@ impl Service {
 
     /// The bytes of a file on this service, for pictures.
     pub fn file(&self, url: &str) -> Option<Vec<u8>> {
-        Address::parse(&url[..url.char_indices().filter(|(_, c)| *c == '/').nth(2)?.0]).ok()?;
+        if !is_here(url) {
+            return None;
+        }
         let mut answer = self.agent.get(url).config().timeout_global(Some(READ_TIMEOUT)).build().call().ok()?;
         answer.status().is_success().then(|| answer.body_mut().read_to_vec().ok())?
     }
@@ -197,6 +204,8 @@ mod tests {
         for url in ["https://localhost:4500", "http://example.com", "http://192.168.0.2:4500", "http://localhost.example.com:80", "http://user@localhost.evil:80", "http://localhost:x"] {
             assert!(Address::parse(url).is_err(), "{url}");
         }
+        assert!(is_here("http://localhost:4500/images/a.webp?t=1"));
+        assert!(!is_here("http://example.com/a.webp") && !is_here("http://localhost:4500@example.com/a") && !is_here("http://localhost"));
     }
 
     #[test]

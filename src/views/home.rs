@@ -163,7 +163,8 @@ fn banner(app: &App, window: &Window) -> El {
         vec![empty()]
     } else {
         let show = |(index, announcement): (usize, &Announcement)| {
-            empty().text(announcement.title.clone()).click(move |app, _| app.win().set("announcement", index as i64 + 1))
+            let slide = if announcement.image.is_empty() { empty().text(announcement.title.clone()) } else { div(SLIDE).child(poster(&announcement.image)) };
+            slide.click(move |app, _| app.win().set("announcement", index as i64 + 1))
         };
         app.store.announcements.iter().enumerate().map(show).collect()
     };
@@ -245,6 +246,11 @@ pub fn toggle_favorite(app: &mut App, id: crate::data::Id) {
     app.store.toggle_favorite(id);
 }
 
+/// The picture of an announcement, as large as its place allows.
+fn poster(address: &str) -> El {
+    div("w-full h-full bg-no-repeat bg-center bg-contain").bg_image(address.to_owned())
+}
+
 fn announcement_view(announcement: &Announcement) -> El {
     let category = match announcement.category.as_str() {
         "update" => "text-badge-update bg-badge-update-bg border-badge-update",
@@ -262,6 +268,7 @@ fn announcement_view(announcement: &Announcement) -> El {
                         .child(div("flex-5 text-[16px]").text(announcement.title.clone()))
                         .child(div("flex-1 text-[12px] text-text-color-quinary text-right").text(time::date(announcement.at))),
                 )
+                .when(!announcement.image.is_empty(), |el| el.child(div("shrink-0 w-full aspect-[3/1] bg-banner-background").child(poster(&announcement.image))))
                 .child(div("flex-1 p-[10px]").child(markdown::official(&announcement.content)))
                 .click(|_, _| {}),
         )

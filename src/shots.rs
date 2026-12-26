@@ -221,6 +221,10 @@ impl Shooter {
 }
 
 impl eframe::App for Shooter {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.app.say_goodbye();
+    }
+
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut RawInput) {
         // The person's own mouse and keyboard must not change the pictures.
         input.events = std::mem::take(&mut self.events);

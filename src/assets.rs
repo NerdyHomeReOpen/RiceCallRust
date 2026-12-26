@@ -35,6 +35,50 @@ thread_local! {
     static CACHE: RefCell<HashMap<(String, bool), Option<Arc<Loaded>>>> = RefCell::default();
     /// Pictures the user chose.
     static OWN: RefCell<HashMap<String, RgbaImage>> = RefCell::default();
+    /// Pictures of the service by their address.
+    static WEB: RefCell<HashMap<String, Web>> = RefCell::default();
+}
+
+enum Web {
+    /// Something on the screen needs it.
+    Wanted,
+    Asked,
+    Here(RgbaImage),
+    Missing,
+}
+
+fn is_web(name: &str) -> bool {
+    name.starts_with("http://")
+}
+
+/// The addresses of the pictures that nobody asked the service for yet.
+pub fn wanted() -> Vec<String> {
+    WEB.with_borrow_mut(|web| {
+        let wanted = web.iter_mut().filter(|(_, state)| matches!(state, Web::Wanted));
+        wanted.map(|(address, state)| {
+            *state = Web::Asked;
+            address.clone()
+        }).collect()
+    })
+}
+
+/// Keeps what the service answered for an address.
+pub fn put(address: String, data: Option<Vec<u8>>) {
+    let state = data.and_then(|data| decode(&data)).map_or(Web::Missing, Web::Here);
+    WEB.with_borrow_mut(|web| web.insert(address, state));
+}
+
+/// Pictures that did not come before the session ended are asked for again in the next one.
+pub fn forget_missing() {
+    WEB.with_borrow_mut(|web| web.retain(|_, state| matches!(state, Web::Here(_))));
+}
+
+/// Width and height of a picture of the service, once it is here.
+pub fn web_size(address: &str) -> Option<Vec2> {
+    WEB.with_borrow_mut(|web| match web.entry(address.to_owned()).or_insert(Web::Wanted) {
+        Web::Here(pixels) => Some(vec2(pixels.width() as f32, pixels.height() as f32)),
+        _ => None,
+    })
 }
 
 fn bytes(name: &str) -> Option<&'static [u8]> {
@@ -68,6 +112,9 @@ pub fn pixels(name: &str) -> Option<RgbaImage> {
         let pixels = crate::storage::load_picture(name)?;
         OWN.with_borrow_mut(|own| own.insert(name.to_owned(), pixels.clone()));
         return Some(pixels);
+    }
+    if is_web(name) {
+        return WEB.with_borrow(|web| if let Some(Web::Here(pixels)) = web.get(name) { Some(pixels.clone()) } else { None });
     }
     Some(image::load_from_memory(bytes(name)?).ok()?.into_rgba8())
 }
@@ -107,7 +154,7 @@ fn load(ctx: &Context, name: &str, gray: bool) -> Option<Loaded> {
             })
             .collect()
     } else {
-        vec![(upload(ctx, name, pixels(name)?, gray, name.starts_with("icon/") || name.starts_with(OWN_PREFIX)), 0.0)]
+        vec![(upload(ctx, name, pixels(name)?, gray, name.starts_with("icon/") || name.starts_with(OWN_PREFIX) || is_web(name)), 0.0)]
     };
     let [width, height] = frames.first()?.0.resolution();
     Some(Loaded { frames, size: vec2(width as f32, height as f32) })
@@ -115,6 +162,9 @@ fn load(ctx: &Context, name: &str, gray: bool) -> Option<Loaded> {
 
 /// Loads `name` and picks the frame for the current time. Unknown names give `None` and are reported once.
 pub fn texture(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
+    if name.is_empty() || is_web(name) && web_size(name).is_none() {
+        return None;
+    }
     let loaded = CACHE.with_borrow_mut(|cache| {
         cache
             .entry((name.to_owned(), gray))

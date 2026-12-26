@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::{APP_VERSION, Incoming, Link, Signal, http::{Address, Failure}};
 use crate::{
     app::{App, Screen},
+    assets,
     audio::Sound,
     data::{History, Id, Relation, SharedServers, Store, live::List, permission, wire},
     i18n,
@@ -81,6 +82,7 @@ impl App {
             self.inbox = None;
             self.store = Store::signed_out(std::mem::take(&mut self.store));
         }
+        assets::forget_missing();
         self.joining = None;
         self.offline_since = None;
         self.go(ctx, Screen::Login);
@@ -135,6 +137,11 @@ impl App {
             }
         }
         self.load_history();
+        if let Some(live) = &self.store.live {
+            for address in assets::wanted() {
+                live.link.run({ let address = address.clone(); move |service| service.file(&address) }, move |_, data| assets::put(address, data));
+            }
+        }
     }
 
     fn on_signal(&mut self, signal: Signal) {
@@ -144,7 +151,7 @@ impl App {
                 self.load_user();
             }
             Signal::Disconnected => self.offline_since = Some(self.offline_since.unwrap_or(self.now)),
-            Signal::Latency(latency) => self.latency = Some(latency),
+            Signal::Latency(latency) => self.store.latency = latency,
             Signal::Refused(failure) => self.end_session(Some(&failure)),
             Signal::Event(name, payloads) => self.on_event(&name, &payloads),
         }
@@ -275,7 +282,7 @@ impl App {
         self.inputs.set("message", "");
         if self.store.server.is_some() {
             self.load_server();
-        } else if self.screen == Screen::Server {
+        } else {
             self.screen = Screen::Home;
         }
     }
@@ -584,6 +591,12 @@ mod tests {
         start: Instant,
     }
 
+    impl Drop for Person {
+        fn drop(&mut self) {
+            self.app.say_goodbye();
+        }
+    }
+
     impl Person {
         fn sign_in(login: &str) -> Self {
             let (account, password) = login.split_once(':').expect("account:password");
@@ -717,6 +730,11 @@ mod tests {
         b.wait("an empty queue", |app| app.store.queue.is_empty());
 
         // Channels are made, changed, put in order and deleted.
+        for channel in a.app.store.channels.iter().filter(|channel| channel.name.starts_with("臨時")).map(|channel| channel.id).collect::<Vec<_>>() {
+            a.app.store.delete_channel(channel);
+        }
+        a.settle();
+        b.settle();
         a.app.store.create_channel("臨時".into(), None);
         b.wait("the new channel", |app| app.store.channels.iter().any(|channel| channel.name == "臨時"));
         a.settle();
@@ -812,6 +830,17 @@ mod tests {
         a.app.open(Popup::UserInfo(b_id));
         a.wait("the friend's voice groups", |app| app.store.shared.contains_key(&b_id));
 
+        // Pictures go to the service and come back from it.
+        let picture = |color: [u8; 4]| assets::add(image::RgbaImage::from_pixel(64, 64, image::Rgba(color)));
+        a.app.store.edit_user(User { avatar: picture([200, 80, 40, 255]), ..a.app.store.user.clone() });
+        a.wait("the own picture", |app| app.store.user.avatar.starts_with("http://localhost"));
+        b.wait("the friend's picture", |app| app.store.friend(a_id).unwrap().user.avatar.starts_with("http://localhost"));
+        let address = b.app.store.friend(a_id).unwrap().user.avatar.clone();
+        b.wait("its bytes", |_| assets::web_size(&address) == Some(eframe::egui::vec2(64.0, 64.0)));
+        a.app.store.edit_server(Server { avatar: picture([40, 120, 200, 255]), ..a.app.store.current_server() });
+        a.wait("the picture of the own voice group", |app| app.store.current_server().avatar.starts_with("http://localhost"));
+        b.wait("the picture of the voice group", |app| app.store.current_server().avatar.starts_with("http://localhost"));
+
         // Clean up
         a.app.store.delete_friend_group(group);
         a.wait("no friend group", |app| app.store.friend_groups.iter().all(|other| other.id != group));
@@ -820,5 +849,42 @@ mod tests {
         b.app.store.leave_server();
         b.wait("the home page", |app| app.store.server.is_none() && app.screen == Screen::Home);
         a.wait("the event that the other one left", |app| app.store.channel_events.first().is_some_and(|event| event.kind == EventKind::Leave));
+    }
+
+    /// The other side for taking pictures: signs in as the second account, talks for a while and leaves.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn companion() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let mut person = Person::sign_in(logins.split_once(',').expect("two accounts").1);
+        person.enter("80000001");
+        person.app.store.toggle_mic();
+        let me = person.app.store.user.id;
+        let (mut greeted, mut last) = (Vec::new(), Instant::now());
+        while person.start.elapsed() < Duration::from_secs(25) {
+            person.settle();
+            greeted.retain(|id| person.app.store.member(*id).is_some());
+            let others: Vec<Id> = person.app.store.members.iter().map(|member| member.user.id).filter(|id| *id != me && !greeted.contains(id)).collect();
+            for id in others {
+                let channel = person.app.store.member(id).and_then(|member| member.channel).unwrap_or(0);
+                if channel != person.app.store.channel {
+                    person.app.store.enter_channel(channel, None);
+                    person.wait("being with them", |app| app.store.channel == channel);
+                    person.app.store.toggle_mic();
+                }
+                person.settle();
+                person.app.store.send_channel_message("<p>嗨，歡迎！<strong>粗體</strong>和<a href=\"https://example.com\">連結</a></p>");
+                person.app.store.send_channel_message("<p>第二句</p>");
+                person.app.store.broadcast(None, "五分鐘後開始".into());
+                person.app.store.send_direct_message(id, "<p>在嗎？</p>");
+                greeted.push(id);
+                last = Instant::now();
+            }
+            if !greeted.is_empty() && last.elapsed() > Duration::from_secs(8) {
+                break;
+            }
+        }
+        person.app.store.leave_server();
+        person.wait("being out", |app| app.store.server.is_none());
     }
 }

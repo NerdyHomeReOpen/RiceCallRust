@@ -70,6 +70,8 @@ pub struct Window {
     dom: Dom,
     pub menu: Option<Menu>,
     pub card: Option<Card>,
+    /// A picture from a message that covers the window.
+    pub picture: Option<String>,
     /// People or lines that are marked in a list of this window.
     pub chosen: std::collections::BTreeSet<data::Id>,
     pub draft: Draft,
@@ -156,8 +158,6 @@ pub struct App {
     pub inbox: Option<Receiver<Incoming>>,
     /// When the connection was lost.
     pub offline_since: Option<f64>,
-    /// How many milliseconds the service took for the last answer.
-    pub latency: Option<u32>,
     /// When to look for voice groups with the typed text.
     pub search_at: Option<f64>,
 }
@@ -206,7 +206,6 @@ impl App {
             address: None,
             inbox: None,
             offline_since: None,
-            latency: None,
             search_at: None,
             main_size: MAIN_SIZE,
         };
@@ -468,6 +467,7 @@ impl App {
             Some(popup) => popup.view(self, window),
             None => views::root(self, window),
         }];
+        roots.extend(window.picture.as_ref().map(|address| views::picture_viewer(address, self.main_size)));
         roots.extend(window.menu.as_ref().map(|menu| menu.view(self)));
         roots.extend(window.card.as_ref().and_then(|card| card.view(self)));
         roots

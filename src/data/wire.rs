@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use super::*;
-use crate::i18n;
+use crate::{i18n, net::http::is_here};
 
 const USER_PICTURE: &str = "default/userAvatar.svg";
 const SERVER_PICTURE: &str = "default/serverAvatar.svg";
@@ -71,8 +71,9 @@ fn block(value: &Value) -> Option<i64> {
     }
 }
 
+/// The address of a picture. Only those on this computer are read; the others show the default one.
 fn picture(value: &Value, default: &str) -> String {
-    value.as_str().filter(|url| !url.is_empty()).unwrap_or(default).to_owned()
+    value.as_str().filter(|url| is_here(url)).unwrap_or(default).to_owned()
 }
 
 pub fn level(value: &Value) -> u8 {
@@ -174,7 +175,7 @@ pub fn invitation(ids: &mut Ids, value: &Value) -> Invitation {
 pub fn announcement(value: &Value) -> Announcement {
     Announcement {
         title: text(&value["title"]),
-        image: text(&value["attachmentUrl"]),
+        image: picture(&value["attachmentUrl"], ""),
         content: text(&value["content"]),
         category: text(&value["category"]),
         at: seconds(&value["publishedAt"]),

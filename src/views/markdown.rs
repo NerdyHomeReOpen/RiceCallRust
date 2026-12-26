@@ -147,7 +147,12 @@ fn text(element: &Element, style: &Style, classes: &str) -> El {
         Some(Side::Right) => " text-right",
         _ => "",
     };
-    rich(painter.runs, format!("{classes}{side}"))
+    if painter.blocks.is_empty() {
+        return rich(painter.runs, format!("{classes}{side}"));
+    }
+    // A picture stands on lines of its own.
+    painter.flush("");
+    div("flex flex-col items-start").class(classes).children(painter.blocks)
 }
 
 impl Painter {
@@ -200,8 +205,12 @@ impl Painter {
             }
             "table" => self.table(element, style),
             "img" => {
-                // Pictures come from the web; this version shows their address.
-                if let Some(address) = element.attribute("src").filter(|url| is_web_url(url)) {
+                // Only pictures of the service on this computer are read; of others this version shows the address.
+                if let Some(address) = element.attribute("src").filter(|url| crate::net::http::is_here(url)) {
+                    let shown = address.to_owned();
+                    let picture = super::web_picture(address, vec2(if style.is_official { 860.0 } else { 256.0 }, f32::INFINITY));
+                    self.block(picture.class("cursor-pointer").click(move |app, _| app.win().picture = Some(shown)));
+                } else if let Some(address) = element.attribute("src").filter(|url| is_web_url(url)) {
                     let label = element.attribute("alt").filter(|alt| !alt.is_empty()).unwrap_or(address);
                     self.runs.push(Style { link: Some(address.to_owned()), ..style.clone() }.run(label.to_owned()));
                 }
@@ -340,6 +349,12 @@ fn parse(text: &str, options: Options, is_official: bool) -> Vec<Node> {
     let plain = |name: &'static str| (name, Vec::new());
     for event in Parser::new_ext(text, options) {
         match event {
+            Event::Start(Tag::Image { dest_url, .. }) if crate::net::http::is_here(&dest_url) => {
+                builder.open("img", vec![("src".into(), dest_url.into_string())]);
+                builder.close("img");
+                // What stands in brackets is only for those who do not see the picture.
+                builder.open("span", Vec::new());
+            }
             Event::Start(Tag::Image { dest_url, .. }) => builder.open("a", vec![("href".into(), dest_url.into_string())]),
             Event::Start(tag) => {
                 let (name, attributes) = match tag {

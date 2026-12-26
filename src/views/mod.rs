@@ -74,6 +74,7 @@ pub fn root(app: &App, window: &Window) -> El {
     div("relative flex flex-col w-full h-full bg-background overflow-hidden")
         .child(header(app))
         .child(match app.screen {
+            _ if app.is_offline() => div("flex flex-1 items-center justify-center w-full").child(div("min-w-[35px] min-h-[35px] bg-[url('/loading.gif')] bg-no-repeat bg-center bg-auto rounded-[50%]")),
             Screen::Friends => friends::view(app, window),
             Screen::Server => server::view(app, window),
             _ => home::view(app, window),
@@ -226,6 +227,20 @@ pub fn tick(app: &mut App, ctx: &Context) {
         app.store.action_ends_at = None;
         app.store.action_message = None;
     }
+}
+
+/// A picture of the service in its own proportions, at most as large as `max`.
+pub fn web_picture(address: &str, max: eframe::egui::Vec2) -> El {
+    let size = crate::assets::web_size(address).unwrap_or_default();
+    let scale = (max / size.max(vec2(1.0, 1.0))).min_elem().min(1.0);
+    image(address.to_owned(), "shrink-0").w(size.x * scale).h(size.y * scale)
+}
+
+/// Shows a picture over the whole window until the next click.
+pub fn picture_viewer(address: &str, size: eframe::egui::Vec2) -> El {
+    div("fixed top-0 left-0 z-10000 flex items-center justify-center w-full h-full bg-overlay-backdrop cursor-pointer")
+        .child(web_picture(address, size * 0.9))
+        .click(|app, _| app.win().picture = None)
 }
 
 /// Avatar with the pixel frame of the friends page.
