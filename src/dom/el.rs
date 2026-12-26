@@ -2,7 +2,7 @@ use std::{borrow::Cow, hash::Hash};
 
 use eframe::egui::{Color32, Context, Id, Painter, Pos2, Rect, Vec2};
 
-use crate::app::App;
+use crate::{app::App, video::Video};
 
 /// Where and how something happened, for handlers that open menus or drag things.
 #[derive(Clone)]
@@ -127,6 +127,7 @@ pub struct El {
     pub(super) stick_to_bottom: bool,
     pub(super) scroll_x: Option<f32>,
     pub(super) image: Option<String>,
+    pub(super) video: Option<Video>,
 }
 
 fn new(classes: Cow<'static, str>, kind: Kind) -> El {
@@ -143,6 +144,7 @@ fn new(classes: Cow<'static, str>, kind: Kind) -> El {
         stick_to_bottom: false,
         scroll_x: None,
         image: None,
+        video: None,
     }
 }
 
@@ -320,6 +322,12 @@ impl El {
     /// Draws with egui directly, for gradients and other things classes cannot express.
     pub fn paint(mut self, paint: impl FnOnce(&Painter, Rect) + 'static) -> Self {
         self.kind = Kind::Paint(Some(Box::new(paint)));
+        self
+    }
+
+    /// The room for a video, see [`super::Dom::places`].
+    pub fn video(mut self, video: Video) -> Self {
+        self.video = Some(video);
         self
     }
 

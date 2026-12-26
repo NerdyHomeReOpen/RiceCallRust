@@ -23,6 +23,7 @@ use crate::{
     assets,
     text::rich::{self, Look, Side},
     theme,
+    video::{Place, Video},
 };
 
 const SCROLLBAR: f32 = 8.0;
@@ -177,6 +178,8 @@ pub struct Dom {
     bar_drag: Option<(Id, usize, f32)>,
     open_select: Option<Id>,
     title_since: Option<(Id, f64)>,
+    /// Where the last frame had room for videos.
+    pub places: Vec<Place>,
 }
 
 struct Node {
@@ -206,6 +209,7 @@ struct Node {
     ellipsis: bool,
     max_lines: Option<usize>,
     anchor: Option<Anchor>,
+    video: Option<Video>,
 }
 
 struct Tree {
@@ -263,7 +267,8 @@ impl Dom {
             self.focus = focus;
             ctx.request_repaint();
         }
-        self.paint_title(&ctx, ui.painter(), &tree, &hit, screen);
+        let title = self.paint_title(&ctx, ui.painter(), &tree, &hit, screen);
+        self.places = places(&tree, &order, title);
 
         if let Some(cursor) = hit.iter().find_map(|&i| tree.nodes[i].style.cursor)
             && !hit.first().is_some_and(|&i| matches!(tree.nodes[i].kind, Kind::Input(_)))
@@ -386,6 +391,7 @@ impl Dom {
             ellipsis: false,
             max_lines: None,
             anchor: el.anchor,
+            video: el.video,
         });
         if is_hidden {
             return index;
@@ -860,12 +866,12 @@ impl Dom {
         }
     }
 
-    fn paint_title(&mut self, ctx: &Context, painter: &Painter, tree: &Tree, hit: &[usize], screen: Rect) {
+    fn paint_title(&mut self, ctx: &Context, painter: &Painter, tree: &Tree, hit: &[usize], screen: Rect) -> Option<Rect> {
         let now = ctx.input(|i| i.time);
         let Some((node, title)) = hit.iter().find_map(|&i| tree.nodes[i].title.as_ref().filter(|t| !t.is_empty()).map(|t| (&tree.nodes[i], t)))
         else {
             self.title_since = None;
-            return;
+            return None;
         };
         let since = match self.title_since {
             Some((id, since)) if id == node.id => since,
@@ -877,7 +883,7 @@ impl Dom {
         let wait = 0.6 - (now - since);
         if wait > 0.0 {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-            return;
+            return None;
         }
         let style = TextStyle { size: 11.0, color: theme::rgb(0x333333), ..Default::default() };
         let shaped = text::shape(ctx, title, &style, &Limits { width: 320.0, ..Limits::NONE });
@@ -887,6 +893,7 @@ impl Dom {
         let rect = Rect::from_min_size(min, size);
         painter.rect(rect, 3.0, theme::rgb(0xf6f6f6), Stroke::new(1.0, theme::rgb(0xc8c8c8)), StrokeKind::Inside);
         shaped.paint(painter, rect.shrink2(vec2(6.0, 3.0)), &style, 1.0);
+        Some(rect)
     }
 }
 
@@ -1082,6 +1089,7 @@ fn add_pseudo(tree: &mut Tree, parent: usize, id: Id, style: Computed, inherited
         ellipsis: false,
         max_lines: None,
         anchor: None,
+        video: None,
     });
     index
 }
@@ -1206,6 +1214,39 @@ fn paint_order(tree: &Tree) -> Vec<Step> {
         }
     }
     order
+}
+
+/// Where there is room for videos, and what covers it: a video is drawn by another program and lies over everything here.
+fn places(tree: &Tree, order: &[Step], title: Option<Rect>) -> Vec<Place> {
+    let mut places = Vec::new();
+    for (at, step) in order.iter().enumerate() {
+        let Step::Element(index) = *step else { continue };
+        let Node { id, rect, clip, video: Some(video), .. } = &tree.nodes[index] else { continue };
+        let visible = rect.intersect(*clip);
+        let mut covers: Vec<(Rect, f32)> = Vec::new();
+        let later = order[at + 1..].iter().filter_map(|step| match *step {
+            Step::Element(index) => Some(&tree.nodes[index]),
+            Step::Scrollbars(_) => None,
+        });
+        let drawn = later.filter(|node| is_seen(node) && !is_inside(tree, node, index)).map(|node| (node.rect.intersect(node.clip), radius(node.style.radius, node.rect).nw.into()));
+        for (cover, radius) in drawn.chain(title.map(|title| (title, 3.0))) {
+            // The parts of a menu lie on the menu itself.
+            if cover.intersect(visible).is_positive() && !covers.iter().any(|(other, _)| other.contains_rect(cover)) {
+                covers.push((cover, radius));
+            }
+        }
+        places.push(Place { id: *id, video: video.clone(), rect: *rect, visible, covers });
+    }
+    places
+}
+
+fn is_seen(node: &Node) -> bool {
+    let style = &node.style;
+    !style.invisible && style.layout.display != Display::None && node.opacity > 0.0 && (!matches!(node.kind, Kind::Box) || style.bg.a() > 0 || style.gradient.is_some() || style.image.is_some())
+}
+
+fn is_inside(tree: &Tree, node: &Node, index: usize) -> bool {
+    std::iter::successors(node.parent, |&parent| tree.nodes[parent].parent).any(|parent| parent == index)
 }
 
 /// Track and thumb of a scrollbar; `axis` 0 is horizontal.
@@ -1411,5 +1452,33 @@ mod tests {
         inputs.selections.insert("a".into(), 3..3);
         inputs.set_side("a", Side::Right);
         assert_eq!(rich::to_html(&inputs.rich("a")), "<p style=\"text-align: right\">ab<br>c</p><p>d</p>");
+    }
+
+    #[test]
+    fn a_video_knows_what_cuts_it_off_and_what_covers_it() {
+        let video = crate::video::Video::new(crate::video::Site::Kick, "someone").unwrap();
+        let show = |has_menu: bool| {
+            let list = div("w-[200px] h-[100px] overflow-y-auto")
+                .child(div("w-[100px] h-[150px] shrink-0").video(video.clone()).child(div("w-[20px] h-[20px] bg-[#ffffff]")))
+                .child(div("w-[200px] h-[50px] shrink-0 bg-[#ffffff]"));
+            let mut roots = vec![div("w-[400px] h-[300px]").child(list)];
+            // The entry lies on the menu, and the second box beside the video.
+            let menu = div("absolute left-[80px] top-[40px] w-[100px] h-[30px] rounded-[5px] bg-[#ffffff]").child(div("w-[50px] h-[20px] bg-[#000000]"));
+            roots.extend(has_menu.then(|| div("absolute").child(menu).child(div("absolute left-[100px] top-0 w-[10px] h-[10px] bg-[#000000]"))));
+            let (mut dom, mut roots) = (Dom::default(), Some(roots));
+            let mut output = Context::default().run_ui(Default::default(), |ui| {
+                if let Some(roots) = roots.take() {
+                    dom.show(ui, roots, &mut Inputs::default());
+                }
+            });
+            output.textures_delta.clear();
+            let [place] = dom.places.try_into().unwrap();
+            place
+        };
+        let place = show(false);
+        assert_eq!((place.rect.size(), place.visible.size()), (vec2(100.0, 150.0), vec2(100.0, 100.0)));
+        assert_eq!(place.covers, []);
+        let covers = show(true).covers;
+        assert_eq!(covers, [(Rect::from_min_size(place.rect.min + vec2(80.0, 40.0), vec2(100.0, 30.0)), 5.0)]);
     }
 }

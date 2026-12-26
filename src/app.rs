@@ -21,6 +21,7 @@ use crate::{
         menu::{Card, Menu},
         settings::Settings,
     },
+    video::Videos,
     voice::{Hardware, Voice},
 };
 
@@ -143,6 +144,7 @@ pub struct App {
     saved: Option<Value>,
     pub player: Player,
     pub voice: Voice,
+    pub videos: Videos,
     /// The devices of this computer are shown, not made-up ones.
     pub has_devices: bool,
     tray: Option<Tray>,
@@ -206,6 +208,7 @@ impl App {
             saved: None,
             player: Player::default(),
             voice: Voice::default(),
+            videos: Videos::default(),
             has_devices: false,
             tray: None,
             is_hidden: false,
@@ -572,6 +575,11 @@ impl App {
         self.current = 0;
     }
 
+    /// Puts the video where its card is in the main window now.
+    pub fn show_video(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        self.videos.follow(&self.windows[0].0.dom.places, frame, ctx);
+    }
+
     fn show_popups(&mut self, ctx: &Context) {
         let ids: Vec<u64> = self.windows.iter().skip(1).map(|(window, _)| window.id).collect();
         for id in ids {
@@ -649,11 +657,12 @@ impl eframe::App for App {
         self.tell_voice();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         (self.now, self.is_maximized) = ctx.input(|i| (i.time, i.viewport().maximized.unwrap_or(false)));
         self.main_size = ui.max_rect().size();
         self.show(ui, 0);
+        self.show_video(&ctx, frame);
         if !self.screen.is_auth() && !self.is_maximized {
             resize_edges(ui, ui.max_rect());
         }
@@ -669,6 +678,10 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.save_at - self.now));
             }
         }
+    }
+
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        self.videos.add_events(input, ctx);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {

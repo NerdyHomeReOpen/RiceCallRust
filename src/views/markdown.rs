@@ -13,6 +13,7 @@ use crate::{
         html::{self, Builder, Element, Node},
         rich::{Look, Side, look_of},
     },
+    video::{self, Video},
 };
 
 /// What stands around a text.
@@ -216,15 +217,8 @@ impl Painter {
                 }
             }
             "yt" | "tw" | "kick" => {
-                let (site, id) = match element.name.as_str() {
-                    "yt" => ("https://www.youtube.com/watch?v=", element.attribute("data-yt")),
-                    "tw" => ("https://www.twitch.tv/", element.attribute("data-tw")),
-                    _ => ("https://kick.com/", element.attribute("data-kick")),
-                };
-                let is_plain = |id: &&str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-                if let Some(id) = id.filter(is_plain) {
-                    let address = format!("{site}{id}");
-                    self.runs.push(Style { link: Some(address.clone()), ..style.clone() }.run(address));
+                if let Some(video) = Video::from_tag(element) {
+                    self.block(video::card(video));
                 }
             }
             "tag" => {

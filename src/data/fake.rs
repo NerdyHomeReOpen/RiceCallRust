@@ -157,7 +157,10 @@ fn channels() -> Vec<Channel> {
         Channel { user_limit: 5, ..channel(6, "開黑一隊", Some(5)) },
         Channel { user_limit: 5, visibility: Visibility::Member, ..channel(7, "開黑二隊", Some(5)) },
         Channel { visibility: Visibility::Readonly, ..channel(8, "－－－－－－－－－－", None) },
-        channel(9, "掛機睡覺", None),
+        Channel {
+            announcement: "### 影片測試\n\n<yt data-yt='M7lc1UVf-VE'></yt>\n\n<tw data-tw='bobross'></tw>\n\n<kick data-kick='xqc'></kick>\n\n最後一行".into(),
+            ..channel(9, "掛機睡覺", None)
+        },
         Channel { voice_mode: VoiceMode::Admin, visibility: Visibility::Member, ..channel(10, "管理員會議室", None) },
     ]
 }

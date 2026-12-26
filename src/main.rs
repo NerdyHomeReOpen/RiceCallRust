@@ -9,6 +9,8 @@ mod data;
 mod dom;
 mod fonts;
 mod i18n;
+#[cfg(all(feature = "video", target_os = "macos"))]
+mod native;
 mod net;
 mod popups;
 mod shots;
@@ -16,6 +18,7 @@ mod storage;
 mod text;
 mod theme;
 mod tray;
+mod video;
 mod views;
 mod voice;
 
@@ -29,7 +32,8 @@ RiceCall, a trial in Rust
   ricecall-rust                                      made-up data, no connection
   ricecall-rust --server [http://localhost:4500]     signs in to a Main Service on this computer
   ricecall-rust --start <page> [popup]               opens a page and a popup, e.g. home systemSetting
-  ricecall-rust [--server] --shots <folder> <scene>  saves pictures of scenes, see README.md";
+  ricecall-rust [--server] --shots <folder> <scene>  saves pictures of scenes, see README.md
+  ricecall-rust [--server] --film <folder> <scene>   the same in a window that can be seen";
 
 fn main() -> eframe::Result {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -46,9 +50,9 @@ fn main() -> eframe::Result {
         }
     };
     if let [command, folder, scenes @ ..] = arguments.as_slice()
-        && command == "--shots"
+        && matches!(command.as_str(), "--shots" | "--film")
     {
-        return shots::run(folder.into(), scenes, address);
+        return shots::run(folder.into(), scenes, address, command == "--film");
     }
     let options = eframe::NativeOptions {
         viewport: app::window_builder(app::AUTH_SIZE, false).with_title("RiceCall"),

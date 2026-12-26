@@ -4,6 +4,11 @@
 //! `home@move:100:60,wait:0.7` or `server@menu:120:300` or `login@click:300:200,type:abc`.
 //!
 //! With `--server`, the scene `live` goes on with one session: `live@login,wait:2,save:home,click:60:20,save:profile`.
+//!
+//! `--film` does the same in a window that can be seen, for what other programs draw in it: `snap:<name>` saves the window with its
+//! video, `size:900:650` changes its size, `mouse:300:200` and `wheel:300:200:-50` are clicks and turns that go through the system.
+//! Videos make no sound here.
+//!
 //! `login` takes `account:password` from the variable `RICECALL_LOGIN`, so that no command line shows it.
 
 use std::{
@@ -68,6 +73,12 @@ pub fn start(app: &mut App, ctx: &Context, names: &[String]) {
 
 const ALL: &[&str] = &["login", "logging-in", "register", "change-environment", "home", "personal", "friends", "server", "dialog", "warning", "self"];
 
+#[cfg_attr(not(all(feature = "video", target_os = "macos")), allow(dead_code))]
+enum Native {
+    Picture(String),
+    Mouse(Pos2, Option<i32>),
+}
+
 struct Shooter {
     app: App,
     folder: PathBuf,
@@ -83,6 +94,11 @@ struct Shooter {
     is_saving: Option<String>,
     /// The main window is shown although a popup is open.
     is_main: bool,
+    /// The window can be seen, and the person at the computer may use it too.
+    is_film: bool,
+    main_size: Vec2,
+    /// What to do with the window of the system at the end of this frame.
+    native: Vec<Native>,
     server: Option<Address>,
     /// Stands for the microphone and the speaker, so that pictures neither listen nor make a noise.
     sound: Arc<Pretend>,
@@ -90,11 +106,11 @@ struct Shooter {
     picture: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
 }
 
-pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>) -> eframe::Result {
+pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>, is_film: bool) -> eframe::Result {
     let scenes: VecDeque<String> = scenes.iter().cloned().collect();
     std::fs::create_dir_all(&folder).expect("the folder for the pictures cannot be made");
     let options = eframe::NativeOptions {
-        viewport: app::window_builder(app::AUTH_SIZE, true).with_title("RiceCall shots").with_active(false).with_visible(false).with_min_inner_size(vec2(100.0, 100.0)),
+        viewport: app::window_builder(app::AUTH_SIZE, true).with_title("RiceCall shots").with_active(false).with_visible(is_film).with_min_inner_size(vec2(100.0, 100.0)),
         renderer: eframe::Renderer::Glow,
         persist_window: false,
         ..Default::default()
@@ -116,6 +132,9 @@ pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>) -> efram
             events: Vec::new(),
             is_saving: None,
             is_main: false,
+            is_film,
+            main_size: app::MAIN_SIZE,
+            native: Vec::new(),
             server,
             sound: Default::default(),
             picture: Default::default(),
@@ -136,7 +155,9 @@ impl Shooter {
         self.app = App::new(ctx);
         self.app.set_locale(ctx, "zh-TW");
         self.app.apply_settings(ctx, Default::default());
+        self.app.videos.is_test = true;
         self.is_main = false;
+        self.main_size = app::MAIN_SIZE;
         if let Some(server) = self.server.clone().filter(|_| name == "live") {
             self.app.use_service(server);
             self.app.voice = Voice::start(ctx, Hardware::Pretend(self.sound.clone()));
@@ -155,7 +176,7 @@ impl Shooter {
         match self.app.popups().last() {
             Some((_, popup)) if !self.is_main => popup.size(),
             _ if self.app.screen.is_auth() => app::AUTH_SIZE,
-            _ => app::MAIN_SIZE,
+            _ => self.main_size,
         }
     }
 
@@ -213,6 +234,11 @@ impl Shooter {
             "front" => self.is_main = false,
             "close" => self.app.close_popups(),
             "save" => self.save_as(ctx, parts[1]),
+            "snap" => self.native.push(Native::Picture(parts[1].to_owned())),
+            "mouse" => self.native.push(Native::Mouse(pos2(number(1), number(2)), None)),
+            "wheel" => self.native.push(Native::Mouse(pos2(number(1), number(2)), Some(number(3) as i32))),
+            "size" => self.main_size = vec2(number(1), number(2)),
+            "note" => println!("{now:6.1} s  {}", parts[1..].join(":")),
             "locale" => self.app.set_locale(ctx, parts[1]),
             "set" => {
                 let mut settings = self.app.settings.clone();
@@ -232,13 +258,18 @@ impl eframe::App for Shooter {
         self.app.say_goodbye();
     }
 
-    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         // The person's own mouse and keyboard must not change the pictures.
-        input.events = std::mem::take(&mut self.events);
+        let events = std::mem::take(&mut self.events);
+        if self.is_film {
+            input.events.extend(events);
+            return self.app.videos.add_events(input, ctx);
+        }
+        input.events = events;
         input.focused = true;
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.request_repaint();
         let image = self.picture.lock().unwrap().take();
@@ -266,6 +297,18 @@ impl eframe::App for Shooter {
         let index = if self.is_main { 0 } else { self.app.popups().count() };
         self.app.main_size = if index > 0 { app::MAIN_SIZE } else { size };
         self.app.show(ui, index);
+        if index == 0 {
+            self.app.show_video(&ctx, frame);
+        }
+        for order in std::mem::take(&mut self.native) {
+            #[cfg(all(feature = "video", target_os = "macos"))]
+            match order {
+                Native::Picture(name) => crate::native::picture(frame, &self.folder.join(name + ".png")),
+                Native::Mouse(at, wheel) => crate::native::mouse(frame, at, wheel),
+            }
+            #[cfg(not(all(feature = "video", target_os = "macos")))]
+            drop(order);
+        }
         views::tick(&mut self.app, &ctx);
         self.frames += 1;
         // Layout and pictures settle within a few frames.
