@@ -300,7 +300,6 @@ fn sender(ids: &mut Ids, value: &Value) -> Sender {
         gender: if value["gender"] == "female" { Gender::Female } else { Gender::Male },
         permission: level(&own["effectivePermissionLevel"]),
         vip: number(&value["vip"]),
-        avatar: picture(&value["avatarUrl"], USER_PICTURE),
     }
 }
 

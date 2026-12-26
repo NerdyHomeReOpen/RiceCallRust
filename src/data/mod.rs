@@ -318,7 +318,6 @@ pub struct Sender {
     pub gender: Gender,
     pub permission: u8,
     pub vip: u32,
-    pub avatar: String,
 }
 
 #[derive(Clone, Debug)]
@@ -417,6 +416,8 @@ pub struct Store {
     pub queue: Vec<Id>,
     /// How many at its start speak without taking a turn.
     pub queue_direct: usize,
+    /// How many seconds the first one still has, -1 without an end. Made-up data has none.
+    pub queue_left: Option<i64>,
     /// Only moderators let the next one speak.
     pub is_queue_controlled: bool,
     pub latency: u32,

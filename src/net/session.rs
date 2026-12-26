@@ -40,10 +40,14 @@ impl App {
     /// From now on the App signs in to this service instead of showing made-up data.
     pub fn use_service(&mut self, address: Address) {
         self.address = Some(address);
-        self.store.accounts.clear();
+        self.store.accounts = std::mem::take(&mut self.accounts);
         self.store = Store::signed_out(std::mem::take(&mut self.store));
         for field in ["login/account", "login/password", "signature"] {
             self.inputs.set(field, "");
+        }
+        if let Some(last) = self.store.accounts.first().cloned() {
+            self.inputs.set("login/account", last);
+            self.main_window_mut().set("remember", 1);
         }
     }
 
@@ -57,7 +61,9 @@ impl App {
         link.post("/account/login", body, move |app, answer| match answer {
             Ok(data) => {
                 app.inputs.set("login/password", "");
-                if app.main_window().is("remember") && !app.store.accounts.contains(&account) {
+                // Only the name is kept: a password belongs into the key store of the system.
+                app.store.accounts.retain(|known| *known != account);
+                if app.main_window().is("remember") {
                     app.store.accounts.insert(0, account);
                 }
                 app.start_session(&data);
@@ -566,6 +572,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::{
+        io::{ErrorKind, Read, Write},
+        net::{Shutdown, TcpListener, TcpStream},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -603,14 +615,11 @@ mod tests {
 
     impl Person {
         fn sign_in(login: &str) -> Self {
-            let (account, password) = login.split_once(':').expect("account:password");
-            let ctx = Context::default();
-            let mut app = App::new(&ctx);
-            app.use_service(Address::parse("http://localhost:4500").unwrap());
-            app.inputs.set("login/account", account);
-            app.inputs.set("login/password", password);
-            app.log_in(&ctx);
-            let mut person = Self { app, start: Instant::now() };
+            Self::sign_in_at(login, "http://localhost:4500")
+        }
+
+        fn sign_in_at(login: &str, address: &str) -> Self {
+            let mut person = Self::try_to_sign_in(login, address);
             person.wait("the home page", |app| app.screen == Screen::Home);
             person.wait("the own voice groups", |app| !app.store.servers.is_empty());
             // A session that ended without a word is still in its voice group for a while.
@@ -619,6 +628,21 @@ mod tests {
                 person.wait("being in no voice group", |app| app.store.server.is_none());
             }
             person
+        }
+
+        fn try_to_sign_in(login: &str, address: &str) -> Self {
+            let (account, password) = login.split_once(':').expect("account:password");
+            let ctx = Context::default();
+            let mut app = App::new(&ctx);
+            app.use_service(Address::parse(address).unwrap());
+            app.inputs.set("login/account", account);
+            app.inputs.set("login/password", password);
+            app.log_in(&ctx);
+            Self { app, start: Instant::now() }
+        }
+
+        fn says(&self, text: &str) -> bool {
+            self.app.popups().any(|(_, popup)| popup.dialog_text().is_some_and(|said| said.contains(text)))
         }
 
         /// Takes in what the other person has already seen.
@@ -862,6 +886,190 @@ mod tests {
         b.app.store.leave_server();
         b.wait("the home page", |app| app.store.server.is_none() && app.screen == Screen::Home);
         a.wait("the event that the other one left", |app| app.store.channel_events.first().is_some_and(|event| event.kind == EventKind::Leave));
+    }
+
+    /// Passes everything on to the service until it is cut.
+    struct Proxy {
+        port: u16,
+        is_cut: Arc<AtomicBool>,
+    }
+
+    impl Proxy {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let proxy = Self { port: listener.local_addr().unwrap().port(), is_cut: Arc::default() };
+            let is_cut = proxy.is_cut.clone();
+            thread::spawn(move || {
+                for incoming in listener.incoming().filter_map(Result::ok) {
+                    if is_cut.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let service = TcpStream::connect("127.0.0.1:4500").or_else(|_| TcpStream::connect("localhost:4500")).unwrap();
+                    for (mut from, mut to) in [(incoming.try_clone().unwrap(), service.try_clone().unwrap()), (service, incoming)] {
+                        let is_cut = is_cut.clone();
+                        from.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+                        thread::spawn(move || {
+                            let mut bytes = [0; 4096];
+                            while !is_cut.load(Ordering::Relaxed) {
+                                match from.read(&mut bytes) {
+                                    Ok(0) => break,
+                                    Ok(count) if to.write_all(&bytes[..count]).is_err() => break,
+                                    Err(error) if !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+                                    _ => {}
+                                }
+                            }
+                            let _ = to.shutdown(Shutdown::Both);
+                        });
+                    }
+                }
+            });
+            proxy
+        }
+
+        fn cut(&self, is_cut: bool) {
+            self.is_cut.store(is_cut, Ordering::Relaxed);
+        }
+    }
+
+    /// What `two_people` leaves out.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn rarer_actions() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let proxy = Proxy::start();
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in_at(two, &format!("http://localhost:{}", proxy.port)));
+        let b_name = b.app.store.user.name.clone();
+        a.enter("80000001");
+        b.enter("80000001");
+        a.wait("the other one", |app| app.member_named(&b_name).is_some());
+        let b_id = a.app.member_named(&b_name).unwrap().user.id;
+        let (a_own, b_own, server) = (a.app.store.user.id, b.app.store.user.id, b.app.store.server.unwrap());
+        make_member(&mut a, &mut b);
+
+        // The connection breaks and comes back.
+        proxy.cut(true);
+        b.wait("that the connection is lost", |app| app.offline_since.is_some());
+        proxy.cut(false);
+        b.wait("the connection", |app| app.offline_since.is_none());
+        b.wait("being in the voice group again", |app| app.store.server.is_some() && app.member_named(&b_name).is_some());
+        // The service lets the user in again a moment after the connection is there.
+        for _ in 0..5 {
+            b.settle();
+        }
+        a.app.store.broadcast(None, "還在嗎".into());
+        b.wait("a message after that", |app| app.store.action_message.as_ref().is_some_and(|message| message.content.contains("還在嗎")));
+
+        // Searching by name, favourites
+        b.app.inputs.set("home/search", "QA測試群2");
+        b.app.search_servers_now(false);
+        b.wait("what was found", |app| app.store.servers.iter().filter(|server| server.name.starts_with("QA測試群2")).count() > 1);
+        let was = b.app.store.current_server().is_favorite;
+        for wanted in [!was, was] {
+            b.app.store.toggle_favorite(server);
+            b.wait("the favourite", |app| app.store.current_server().is_favorite == wanted);
+        }
+
+        // No member any more, then asking to become one
+        b.app.store.terminate(b_own, server);
+        b.wait("being a guest", |app| app.store.current_server().permission < MEMBER);
+        b.app.store.apply_member(server, "請讓我加入");
+        a.app.open(Popup::ServerSetting(a.app.store.server.unwrap()));
+        a.wait("the application", |app| app.store.member_applications.iter().any(|application| application.sender.id == b_id && application.description == "請讓我加入"));
+        a.app.store.answer_member(b_id, true);
+        b.wait("being a member", |app| app.store.current_server().permission == MEMBER);
+        a.wait("no application", |app| app.store.member_applications.iter().all(|application| application.sender.id != b_id));
+        a.app.close_popups();
+        b.app.close_popups();
+
+        // Blocking a user
+        for is_blocked in [true, false] {
+            a.app.store.block_user(b_id, is_blocked);
+            a.wait("the block list", |app| app.store.friend(b_id).is_some_and(|friend| friend.is_blocked) == is_blocked);
+        }
+
+        // The microphone in a channel with a queue
+        for person in [&mut a, &mut b] {
+            let queue = person.app.channel_named("排麥");
+            person.app.store.enter_channel(queue, None);
+            person.wait("the channel with the queue", |app| app.store.channel == queue);
+        }
+        a.settle();
+        a.app.store.clear_queue();
+        a.app.store.toggle_mic();
+        a.wait("the time", |app| app.store.queue_position() == Some(0) && app.store.queue_left.is_some_and(|left| left > 0));
+        let left = a.app.store.queue_left.unwrap();
+        a.app.store.add_queue_time(a_own);
+        a.wait("more time", |app| app.store.queue_left.is_some_and(|now| now > left + 3));
+        b.app.store.toggle_mic();
+        b.wait("being second", |app| app.store.queue_position() == Some(1));
+        a.app.store.control_queue();
+        b.wait("that the queue is controlled", |app| app.store.is_queue_controlled);
+        a.settle();
+        a.app.store.control_queue();
+        b.wait("that the queue runs", |app| !app.store.is_queue_controlled);
+        a.app.store.toggle_mic();
+        b.wait("being first", |app| app.store.queue_position() == Some(0));
+        a.settle();
+        a.app.store.take_mic_directly();
+        a.wait("speaking beside", |app| app.store.queue_direct == 1);
+        b.wait("who speaks beside", |app| app.store.queue_direct == 1 && app.store.queue_position() == Some(0));
+        a.app.store.toggle_mic();
+        a.wait("having no microphone", |app| app.store.queue_direct == 0);
+        a.app.store.remove_from_queue(b_id);
+        b.wait("being out of the queue", |app| app.store.queue.is_empty());
+        a.app.store.add_to_queue(b_id);
+        b.wait("being put into the queue", |app| app.store.queue_position() == Some(0));
+        b.app.store.toggle_mic();
+        b.wait("an empty queue", |app| app.store.queue.is_empty());
+
+        // A new voice group; one is enough for all runs.
+        let is_mine = |server: &Server| server.name == "Rust 測試群";
+        if !b.app.store.servers.iter().any(is_mine) {
+            b.app.store.create_server("Rust 測試群".into(), "由測試建立".into(), crate::data::ServerKind::Game, String::new());
+        }
+        b.wait("the own voice group", |app| app.store.servers.iter().any(is_mine));
+
+        // The same account signs in elsewhere.
+        let other = Person::sign_in(two);
+        b.wait("being signed out", |app| app.screen == Screen::Login && app.popups().any(|(_, popup)| popup.dialog_text().is_some()));
+        drop(other);
+    }
+
+    /// Two accounts of the test stack that are not like others: a name with HTML and a suspended one.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn strange_accounts() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (named, suspended) = logins.split_once(',').expect("two accounts");
+        let named = Person::sign_in(named);
+        println!("name: {}", named.app.store.user.name);
+        assert!(named.app.store.user.name.contains('<'));
+        let mut suspended = Person::try_to_sign_in(suspended, "http://localhost:4500");
+        suspended.wait("the reason", |app| app.screen == Screen::Login && app.popups().any(|(_, popup)| popup.dialog_text().is_some()));
+        suspended.app.popups().for_each(|(_, popup)| println!("text: {:?}", popup.dialog_text()));
+        let (account, _) = logins.split_once(':').unwrap();
+        let mut wrong = Person::try_to_sign_in(&format!("{account}x:none"), "http://localhost:4500");
+        wrong.wait("the error", |app| app.screen == Screen::Login && app.popups().any(|(_, popup)| popup.dialog_text().is_some()));
+        wrong.app.popups().for_each(|(_, popup)| println!("text: {:?}", popup.dialog_text()));
+    }
+
+    #[test]
+    #[ignore = "makes an account in the test stack"]
+    fn a_new_account() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.use_service(Address::parse("http://localhost:4500").unwrap());
+        let number = time::now() % 100_000_000;
+        for (field, text) in [("account", format!("rust{number}")), ("password", format!("Test{number}")), ("name", "Rust新人".into()), ("email", format!("rust{number}@example.com"))] {
+            app.inputs.set(format!("register/{field}"), text);
+        }
+        app.screen = Screen::Register;
+        app.register(&ctx);
+        let mut person = Person { app, start: Instant::now() };
+        person.wait("the answer", |app| app.popups().next().is_some());
+        person.app.popups().for_each(|(_, popup)| println!("text: {:?}", popup.dialog_text()));
+        assert!(person.app.screen == Screen::Login && person.says("example.com"));
     }
 
     /// The other side for taking pictures: signs in as the second account, talks for a while and leaves.

@@ -158,6 +158,8 @@ pub struct App {
     /// What the threads of the session have to say.
     pub inbox: Option<Receiver<Incoming>>,
     /// When the connection was lost.
+    /// The remembered account names, until a service is used.
+    pub accounts: Vec<String>,
     /// A picture that an editor showed as missing has come.
     pub has_new_pictures: bool,
     pub offline_since: Option<f64>,
@@ -208,6 +210,7 @@ impl App {
             save_at: 0.0,
             address: None,
             inbox: None,
+            accounts: Vec::new(),
             has_new_pictures: false,
             offline_since: None,
             search_at: None,
@@ -355,6 +358,7 @@ impl App {
         }
         self.is_disclaimer_hidden = saved["isDisclaimerHidden"] == true;
         self.recent_colors = saved["recentTextColors"].as_array().into_iter().flatten().filter_map(|color| theme::hex(color.as_str()?)).collect();
+        self.accounts = saved["accounts"].as_array().into_iter().flatten().filter_map(|name| Some(name.as_str()?.to_owned())).collect();
         self.saved = Some(self.to_json());
         if !self.is_disclaimer_hidden {
             self.open(Popup::AboutUs);
@@ -409,6 +413,7 @@ impl App {
             "theme": storage::theme_to_json(&theme::current()),
             "themes": self.themes.iter().map(storage::theme_to_json).collect::<Vec<_>>(),
             "isDisclaimerHidden": self.is_disclaimer_hidden,
+            "accounts": if self.address.is_some() { &self.store.accounts } else { &self.accounts },
             "recentTextColors": self.recent_colors.iter().map(|color| storage::color_text(*color)).collect::<Vec<_>>(),
         })
     }

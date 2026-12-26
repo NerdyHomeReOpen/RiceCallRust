@@ -703,7 +703,6 @@ impl Store {
             gender: self.user.gender,
             permission: member.map_or(permission::GUEST, |member| member.permission),
             vip: self.user.vip,
-            avatar: self.user.avatar.clone(),
         }
     }
 }

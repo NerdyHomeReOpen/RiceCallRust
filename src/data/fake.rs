@@ -209,7 +209,6 @@ fn message(member: &Member, content: &str, at: i64) -> Message {
             gender: member.user.gender,
             permission: member.permission,
             vip: member.user.vip,
-            avatar: member.user.avatar.clone(),
         }),
         content: content.into(),
         at,

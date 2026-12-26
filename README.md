@@ -1,12 +1,15 @@
 # RiceCall Rust
 
-RiceCall 桌面 App 的試作版：整個畫面都用 Rust 畫，不含瀏覽器核心。資料是寫死的假資料，不會連線到任何服務。做到哪裡看 [PROGRESS.md](PROGRESS.md)。
+RiceCall 桌面 App 的試作版：整個畫面都用 Rust 畫，不含瀏覽器核心。預設用寫死的假資料，不連線；加上 `--server` 才會登入這台電腦上的 Main Service。做到哪裡看 [PROGRESS.md](PROGRESS.md)。
 
 ## 執行
 
 ```sh
-cargo run --release
+cargo run --release                 # 假資料
+cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Service
 ```
+
+`--server` 後面可以接別的網址，但只接受這台電腦（`localhost`、`127.0.0.1`）。程式不含加密連線（TLS），所以也連不到外面的服務。
 
 需要 Rust 1.92 以上。Linux 還需要 `libxkbcommon` 與 OpenGL。
 
@@ -16,6 +19,8 @@ cargo run --release
 | --- | --- |
 | `cargo test` | 單元測試 |
 | `cargo run -- --shots <資料夾> [場景…]` | 不開視窗，把畫面存成 PNG；場景後面可以接動作，例如 `server@menu:80:233,wait:0.2` |
+| `RICECALL_LOGIN=<帳號:密碼> cargo run -- --server --shots <資料夾> live@login,wait:1,main,save:home` | 登入後照步驟操作並存圖 |
+| `RICECALL_LOGINS=<帳號:密碼>,<帳號:密碼> cargo test two_people -- --ignored --nocapture` | 兩個帳號在測試用的 Main Service 上互動 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖轉成 `assets/img` |
 | `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 9 種語言的文字 |
@@ -26,7 +31,8 @@ cargo run --release
 
 | 位置 | 內容 |
 | --- | --- |
-| `src/data/` | 資料型別、`Store` 和假資料。換成真的連線時只改這裡 |
+| `src/data/` | 資料型別和 `Store`。畫面只透過 `changes.rs` 的方法改資料：有連線時送出事件，沒連線時直接改假資料（`fake.rs`） |
+| `src/net/` | HTTP、Socket.IO 與登入流程；收到的 JSON 由 `src/data/wire.rs` 和 `live.rs` 變成畫面用的型別 |
 | `src/views/` | 主視窗的畫面；每個畫面是「狀態 → 元素樹」的函式 |
 | `src/popups/` | 彈窗，每一種是一個獨立的系統視窗 |
 | `src/text/` | 訊息與公告的 HTML、Markdown，以及輸入框裡每個字的樣子 |
@@ -62,6 +68,8 @@ cargo run --release
 | nanomp3 | 解開 MP3 音效 | MIT 或 Apache-2.0 |
 | tray-icon（含 muda） | 系統匣圖示與選單（macOS、Windows） | MIT 或 Apache-2.0 |
 | sys-locale | 系統語言 | MIT 或 Apache-2.0 |
+| ureq（不含 TLS） | HTTP | MIT 或 Apache-2.0 |
+| tungstenite（不含 TLS） | WebSocket；上面的 Socket.IO 協定是自己寫的 | MIT 或 Apache-2.0 |
 | miniz_oxide | 壓縮內嵌的語言檔 | MIT、Zlib 或 Apache-2.0 |
 
 圖片、音效與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號是 Font Awesome 5 Free（CC BY 4.0），用 `tools/convert_icons.py` 從 App 的 react-icons 轉出。

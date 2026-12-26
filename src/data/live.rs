@@ -195,6 +195,7 @@ impl Store {
                     store.queue = entries.iter().map(|entry| live.ids.number(entry["userId"].as_str().unwrap_or_default())).collect();
                     // One entry has position 0; those with -1 speak beside it.
                     store.queue_direct = entries.iter().filter(|entry| entry["position"].as_i64() < Some(0)).count();
+                    store.queue_left = entries.iter().find(|entry| entry["position"] == 0).and_then(|entry| entry["leftTime"].as_i64());
                     store.is_queue_controlled = entries.iter().any(|entry| entry["isQueueControlled"] == true);
                 }
                 "channelMessage" => store.messages.extend(payloads.iter().map(|payload| wire::message(&mut live.ids, payload))),

@@ -22,8 +22,20 @@ use net::http::Address;
 
 const DEFAULT_SERVER: &str = "http://localhost:4500";
 
+const HELP: &str = "\
+RiceCall, a trial in Rust
+
+  ricecall-rust                                      made-up data, no connection
+  ricecall-rust --server [http://localhost:4500]     signs in to a Main Service on this computer
+  ricecall-rust --start <page> [popup]               opens a page and a popup, e.g. home systemSetting
+  ricecall-rust [--server] --shots <folder> <scene>  saves pictures of scenes, see README.md";
+
 fn main() -> eframe::Result {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.iter().any(|argument| argument == "--help" || argument == "-h") {
+        println!("{HELP}");
+        return Ok(());
+    }
     // `--server` signs in to a Main Service on this computer; without it everything is made up.
     let address = match take_server(&mut arguments) {
         Ok(address) => address,

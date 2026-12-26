@@ -137,7 +137,7 @@ fn queue(app: &App, window: &Window) -> Vec<El> {
         return Vec::new();
     }
     let height = window.get("queue-height").max(120) as f32;
-    let rows = app.store.queue.iter().enumerate().filter_map(|(place, id)| Some(queue_tab(app, app.store.member(*id)?, place)));
+    let rows = app.store.queue.iter().enumerate().filter_map(|(index, id)| Some(queue_tab(app, app.store.member(*id)?, index as i64 - app.store.queue_direct as i64)));
     vec![
         div(LABEL).text(t("mic-order")),
         div("flex shrink-0 flex-col min-w-0 overflow-y-auto").h(height).child(div("flex flex-col").children(rows)),
@@ -149,7 +149,8 @@ fn queue(app: &App, window: &Window) -> Vec<El> {
     ]
 }
 
-fn queue_tab(app: &App, member: &Member, place: usize) -> El {
+/// `place` is 0 for the one whose time runs and -1 for those who speak beside them.
+fn queue_tab(app: &App, member: &Member, place: i64) -> El {
     let id = member.user.id;
     let key = format!("queue-{id}");
     div("relative flex gap-[2px] items-center h-[25px] py-[2px] pr-[20px] mr-[5px] pl-[10px]")
@@ -162,7 +163,7 @@ fn queue_tab(app: &App, member: &Member, place: usize) -> El {
         .child(div("truncate").class(name_color(member)).text(member.display_name()))
         .child(badge_list(&member.user, 5))
         .when(place == 0, |el| {
-            let left = 180 - (app.now as i64 % 180);
+            let left = app.store.queue_left.unwrap_or(180 - app.now as i64 % 180);
             el.child(div("flex items-center px-[3px] ml-auto text-text-color-quaternary bg-notification-toaster-background border border-notification-toaster-border rounded-[3px]").text(format!("{left}s")))
         })
         .click(move |app, _| app.select(&key))
@@ -394,13 +395,13 @@ fn member_menu(app: &App, id: Id) -> Vec<menu::Item> {
     person_items(app, id, items, rights.can_move && !rights.is_in_same_channel)
 }
 
-fn queue_menu(app: &App, id: Id, place: usize) -> Vec<menu::Item> {
+fn queue_menu(app: &App, id: Id, place: i64) -> Vec<menu::Item> {
     let is_moderator = Rights::over(app, id).is_moderator;
-    let last = app.store.queue.len().saturating_sub(1);
+    let last = (app.store.queue.len() - app.store.queue_direct) as i64 - 1;
     let items = Items::default()
         .add_if(place == 0 && is_moderator, item("increase-queue-time", move |app, _| app.store.add_queue_time(id)))
-        .add_if(place > 1 && is_moderator, item("move-up-queue", move |app, _| app.store.move_in_queue(id, place, place - 1)))
-        .add_if(place > 0 && place < last && is_moderator, item("move-down-queue", move |app, _| app.store.move_in_queue(id, place, place + 1)))
+        .add_if(place > 1 && is_moderator, item("move-up-queue", move |app, _| app.store.move_in_queue(id, place as usize, place as usize - 1)))
+        .add_if(place > 0 && place < last && is_moderator, item("move-down-queue", move |app, _| app.store.move_in_queue(id, place as usize, place as usize + 1)))
         .add_if(is_moderator, item("remove-from-queue", move |app, _| app.store.remove_from_queue(id)))
         .add_if(is_moderator, item("clear-queue", |app, _| app.store.clear_queue()))
         .add(separator());
