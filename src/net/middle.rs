@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         Arc, Mutex,
@@ -13,6 +13,8 @@ use std::{
 };
 
 use serde_json::{Value, json};
+
+use super::tls::tests::Identity;
 
 const SERVICE: &str = "localhost:4500";
 const TURN: Duration = Duration::from_millis(50);
@@ -62,6 +64,35 @@ impl Middleman {
 
     pub fn address(&self) -> String {
         format!("http://localhost:{}", self.port)
+    }
+
+    /// Another door that only takes encrypted connections. Returns its address.
+    pub fn encrypt(&self, identity: Identity) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (own, inner) = (listener.local_addr().unwrap().port(), self.port);
+        let identity = Arc::new(identity);
+        thread::spawn(move || {
+            for incoming in listener.incoming().filter_map(Result::ok) {
+                let identity = identity.clone();
+                thread::spawn(move || {
+                    let Ok(mut client) = identity.accept(incoming) else { return };
+                    let mut service = TcpStream::connect(("127.0.0.1", inner)).unwrap();
+                    let (mut to_service, mut to_client) = (service.try_clone().unwrap(), client.try_clone().unwrap());
+                    thread::spawn(move || {
+                        let _ = io::copy(&mut client, &mut to_service);
+                        let _ = to_service.shutdown(Shutdown::Write);
+                    });
+                    let _ = io::copy(&mut service, &mut to_client);
+                    let _ = to_client.stream.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        format!("https://localhost:{own}")
+    }
+
+    /// How many requests came.
+    pub fn count(&self) -> usize {
+        self.state.asked.lock().unwrap().len()
     }
 
     pub fn cut(&self, is_cut: bool) {

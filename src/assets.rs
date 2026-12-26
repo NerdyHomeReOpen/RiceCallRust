@@ -48,7 +48,7 @@ enum Web {
 }
 
 fn is_web(name: &str) -> bool {
-    name.starts_with("http://")
+    name.starts_with("http://") || name.starts_with("https://")
 }
 
 /// The addresses of the pictures that nobody asked the service for yet.

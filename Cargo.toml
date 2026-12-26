@@ -28,10 +28,11 @@ rfd = "0.18.0"
 serde_json = "1"
 skrifa = "0.49"
 sys-locale = "0.3.2"
-# Without TLS: only a service on this computer can be reached.
 tungstenite = "0.30"
-ureq = { version = "3.6", default-features = false }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
 
 [lints.clippy]
 # Boxed functions of elements are clearer where they are used than behind a name.
@@ -68,3 +69,6 @@ objc2-quartz-core = { version = "0.3.2", optional = true, default-features = fal
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }

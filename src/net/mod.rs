@@ -6,6 +6,7 @@ pub mod middle;
 pub mod session;
 #[cfg_attr(not(feature = "voice"), allow(dead_code))]
 mod socket;
+pub mod tls;
 
 use std::{
     sync::{

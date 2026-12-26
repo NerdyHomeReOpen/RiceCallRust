@@ -19,7 +19,10 @@ use std::{
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket, protocol::Role};
 
-use super::http::{Address, Failure, Token};
+use super::{
+    http::{Address, Failure, Token},
+    tls::{self, Pipe, Rules},
+};
 
 const HEARTBEAT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -41,7 +44,7 @@ pub enum Signal {
 }
 
 type Answer = Box<dyn FnOnce(Value) + Send>;
-type Stream = WebSocket<TcpStream>;
+type Stream = WebSocket<Pipe>;
 
 enum Command {
     /// A new connection to write to.
@@ -64,13 +67,15 @@ impl Socket {
         let has_left = Arc::new(AtomicBool::new(false));
         let answers: Answers = Default::default();
         let tell: Arc<Tell> = Arc::new(tell);
+        // Without rules there is no encrypted connection either.
+        let rules = address.is_secure.then(|| tls::rules().inspect_err(|error| eprintln!("no encrypted connection is possible: {error}")).ok()).flatten();
         thread::spawn({
             let (answers, tell) = (answers.clone(), tell.clone());
             move || write(&inbox, &answers, &tell)
         });
         let reader = thread::spawn({
             let (commands, has_left) = (commands.clone(), has_left.clone());
-            move || stay_connected(&address, &token, version, &commands, &has_left, &answers, &*tell)
+            move || stay_connected(&address, rules.as_ref(), &token, version, &commands, &has_left, &answers, &*tell)
         });
         Self { commands, has_left, reader }
     }
@@ -173,7 +178,7 @@ fn write(inbox: &Receiver<Command>, answers: &Answers, tell: &Arc<Tell>) {
                 if let Some(stream) = &mut stream {
                     // The service closes the connection when it knows that the user left.
                     let _ = stream.send(Message::text(r#"42["disconnectUser"]"#));
-                    let _ = stream.get_ref().set_read_timeout(Some(Duration::from_millis(800)));
+                    let _ = stream.get_ref().stream.set_read_timeout(Some(Duration::from_millis(800)));
                 }
                 return;
             }
@@ -189,12 +194,13 @@ enum End {
     Final,
 }
 
-fn stay_connected(address: &Address, token: &Token, version: &str, commands: &Sender<Command>, has_left: &AtomicBool, answers: &Answers, tell: &Tell) {
+#[allow(clippy::too_many_arguments)]
+fn stay_connected(address: &Address, rules: Option<&Rules>, token: &Token, version: &str, commands: &Sender<Command>, has_left: &AtomicBool, answers: &Answers, tell: &Tell) {
     let mut delay = Duration::from_secs(1);
     while !has_left.load(Ordering::Relaxed) {
         // A statement of its own, so that the lock is not held while connected.
         let current = token.lock().unwrap().clone();
-        let end = open(address, &current, version).map_or(End::Lost { was_connected: false }, |stream| read(stream, commands, answers, tell));
+        let end = open(address, rules, &current, version).map_or(End::Lost { was_connected: false }, |stream| read(stream, commands, answers, tell));
         let _ = commands.send(Command::Detach);
         match end {
             End::Final => return,
@@ -212,7 +218,7 @@ fn stay_connected(address: &Address, token: &Token, version: &str, commands: &Se
     }
 }
 
-fn open(address: &Address, token: &str, version: &str) -> Option<Stream> {
+fn open(address: &Address, rules: Option<&Rules>, token: &str, version: &str) -> Option<Stream> {
     use std::net::ToSocketAddrs;
     let host = format!("{}:{}", address.host, address.port);
     let url = format!("ws://{host}/socket.io/?EIO=4&transport=websocket&token={}&version={version}", encoded(token));
@@ -220,7 +226,9 @@ fn open(address: &Address, token: &str, version: &str) -> Option<Stream> {
     let stream = host.to_socket_addrs().ok()?.filter(|address| address.ip().is_loopback()).find_map(|address| TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).ok())?;
     stream.set_nodelay(true).ok()?;
     stream.set_read_timeout(Some(CONNECT_TIMEOUT)).ok()?;
-    Some(tungstenite::client(url, stream).ok()?.0)
+    let pipe = if address.is_secure { Pipe::encrypted(stream, &address.host, rules?.clone()).ok()? } else { Pipe::plain(stream) };
+    // "ws" also for an encrypted connection: the pipe takes care of that.
+    Some(tungstenite::client(url, pipe).ok()?.0)
 }
 
 fn read(mut stream: Stream, commands: &Sender<Command>, answers: &Answers, tell: &Tell) -> End {
@@ -237,7 +245,7 @@ fn read(mut stream: Stream, commands: &Sender<Command>, answers: &Answers, tell:
             "0" => {
                 let open: Value = serde_json::from_str(rest).unwrap_or_default();
                 let silence = open["pingInterval"].as_u64().unwrap_or(25_000) + open["pingTimeout"].as_u64().unwrap_or(20_000);
-                let writer = stream.get_ref().set_read_timeout(Some(Duration::from_millis(silence))).and_then(|()| stream.get_ref().try_clone());
+                let writer = stream.get_ref().stream.set_read_timeout(Some(Duration::from_millis(silence))).and_then(|()| stream.get_ref().try_clone());
                 if stream.send(Message::text("40")).is_err() || writer.is_err() {
                     break End::Lost { was_connected: false };
                 }
@@ -271,7 +279,7 @@ fn read(mut stream: Stream, commands: &Sender<Command>, answers: &Answers, tell:
             _ => {}
         }
     };
-    let _ = stream.get_ref().shutdown(Shutdown::Both);
+    let _ = stream.get_ref().stream.shutdown(Shutdown::Both);
     end
 }
 
@@ -329,7 +337,7 @@ mod tests {
 
     fn start_with(token: Token) -> (TcpListener, Socket, Receiver<Signal>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() };
+        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), is_secure: false };
         let (tell, told) = mpsc::channel();
         let socket = Socket::connect(address, token, "0.5.1", move |signal| drop(tell.send(signal)));
         (listener, socket, told)
@@ -342,7 +350,7 @@ mod tests {
             path = request.uri().to_string();
             Ok(response)
         };
-        let mut stream = tungstenite::accept_hdr(listener.accept().unwrap().0, look).unwrap();
+        let mut stream = tungstenite::accept_hdr(Pipe::plain(listener.accept().unwrap().0), look).unwrap();
         stream.send(Message::text(r#"0{"sid":"x","pingInterval":25000,"pingTimeout":20000}"#)).unwrap();
         assert_eq!(text(&mut stream), "40");
         (stream, path)

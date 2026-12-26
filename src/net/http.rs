@@ -8,6 +8,8 @@ use std::{
 
 use serde_json::Value;
 
+use super::tls;
+
 const MAX_RETRIES: u32 = 3;
 /// Reads give up after this long. Writes wait, since a lost answer may still mean that the write happened.
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
@@ -48,19 +50,26 @@ impl Failure {
 pub struct Address {
     pub host: String,
     pub port: u16,
+    /// HTTPS and WSS instead of HTTP and WS.
+    pub is_secure: bool,
 }
 
 impl Address {
     pub fn parse(url: &str) -> Result<Self, String> {
         let refuse = |why: &str| Err(format!("{url}: {why}"));
-        let Some(rest) = url.trim().strip_prefix("http://").or(url.trim().strip_prefix("ws://")) else { return refuse("must start with http://") };
+        let Some((scheme, rest)) = url.trim().split_once("://") else { return refuse("must start with http:// or https://") };
+        let is_secure = match scheme {
+            "http" | "ws" => false,
+            "https" | "wss" => true,
+            _ => return refuse("must start with http:// or https://"),
+        };
         let rest = rest.trim_end_matches('/');
         let (host, port) = match rest.rsplit_once(':') {
             Some((host, port)) => (host, port.parse().ok()),
-            None => (rest, Some(80)),
+            None => (rest, Some(if is_secure { 443 } else { 80 })),
         };
         match port {
-            Some(port) if matches!(host, "localhost" | "127.0.0.1" | "[::1]") => Ok(Self { host: host.to_owned(), port }),
+            Some(port) if matches!(host, "localhost" | "127.0.0.1" | "[::1]") => Ok(Self { host: host.to_owned(), port, is_secure }),
             Some(_) => refuse("only a service on this computer is allowed"),
             None => refuse("the port is not a number"),
         }
@@ -84,8 +93,15 @@ pub struct Service {
 impl Service {
     pub fn new(address: &Address) -> Self {
         // No proxy and no redirects: both would lead away from this computer.
-        let config = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).max_redirects_will_error(false).proxy(None);
-        Self { base: format!("http://{}:{}", address.host, address.port), agent: config.build().into(), token: Token::default() }
+        let config = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).max_redirects_will_error(false).proxy(None).tls_config(tls::for_requests());
+        let scheme = if address.is_secure { "https" } else { "http" };
+        Self { base: format!("{scheme}://{}:{}", address.host, address.port), agent: config.build().into(), token: Token::default() }
+    }
+
+    /// Whether one request is answered at all.
+    #[cfg(test)]
+    pub fn try_once(&self, path: &str) -> bool {
+        self.agent.get(format!("{}{path}", self.base)).call().is_ok()
     }
 
     pub fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, Failure> {
@@ -169,7 +185,7 @@ mod tests {
     /// Answers one request after the other with these statuses and bodies, and gives back what was asked.
     fn answer_with(answers: Vec<(u16, &'static str)>) -> (Service, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() };
+        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), is_secure: false };
         let server = thread::spawn(move || {
             let mut asked = Vec::new();
             for (status, body) in answers {
@@ -195,9 +211,10 @@ mod tests {
 
     #[test]
     fn only_this_computer_is_allowed() {
-        assert_eq!(Address::parse("http://localhost:4500/"), Ok(Address { host: "localhost".into(), port: 4500 }));
+        assert_eq!(Address::parse("http://localhost:4500/"), Ok(Address { host: "localhost".into(), port: 4500, is_secure: false }));
         assert_eq!(Address::parse("ws://127.0.0.1:4500").unwrap().port, 4500);
-        for url in ["https://localhost:4500", "http://example.com", "http://192.168.0.2:4500", "http://localhost.example.com:80", "http://user@localhost.evil:80", "http://localhost:x"] {
+        assert_eq!(Address::parse("https://localhost"), Ok(Address { host: "localhost".into(), port: 443, is_secure: true }));
+        for url in ["ftp://localhost:4500", "localhost:4500", "https://example.com", "http://example.com", "http://192.168.0.2:4500", "http://localhost.example.com:80", "http://user@localhost.evil:80", "http://localhost:x"] {
             assert!(Address::parse(url).is_err(), "{url}");
         }
         assert!(is_here("http://localhost:4500/images/a.webp?t=1"));

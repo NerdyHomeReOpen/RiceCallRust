@@ -590,7 +590,11 @@ mod tests {
     use super::*;
     use crate::{
         data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time},
-        net::{http::Service, middle::{Detour, Middleman}},
+        net::{
+            http::Service,
+            middle::{Detour, Middleman},
+            tls::{self, tests::Identity},
+        },
         voice::{Frame, Hardware, Pretend, Voice, devices, recorder},
     };
 
@@ -1386,6 +1390,52 @@ mod tests {
         b.wait("the connection", |app| app.offline_since.is_none());
         assert!(middle.tokens("/socket.io/").pop().unwrap() == new, "the connection used the old token");
         b.wait("the voice group", |app| app.store.server.is_some());
+    }
+
+    /// `cargo test over_https -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn everything_over_https() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (middle, identity) = (Middleman::start(), Identity::new("localhost", false));
+        let certificate = identity.certificate.clone();
+        let address = middle.encrypt(identity);
+
+        // As the program would: nobody vouches for this certificate, so the password never leaves.
+        let mut refused = Person::try_to_sign_in(one, &address);
+        refused.wait_long("being refused", 30, |app| app.screen == Screen::Login);
+        assert!(refused.app.popups().any(|(_, popup)| popup.dialog_text().is_some()));
+        assert_eq!(middle.count(), 0);
+
+        tls::tests::trust(certificate);
+        let (mut a, mut b) = (Person::sign_in_at(one, &address), Person::sign_in_at(two, &address));
+        let picture = a.upload_picture();
+        a.wait("the picture", |_| assets::web_size(&picture).is_some());
+        let (says, _hears) = (a.talk(&[]), b.talk(&[]));
+        for person in [&mut a, &mut b] {
+            person.enter("80000001");
+            let channel = person.app.channel_named("聊天");
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        }
+        let name = a.app.store.user.name.clone();
+        b.wait("seeing the other", |app| app.member_named(&name).is_some());
+        let speaker = b.app.member_named(&name).unwrap().user.id;
+        // The service takes ten messages in five seconds.
+        for index in 0..8 {
+            a.app.store.send_channel_message(&format!("{index} {}", "很長的訊息".repeat(150)));
+        }
+        b.wait("the messages", |app| app.store.messages.iter().any(|message| message.content.starts_with("7 ")));
+        a.app.store.toggle_mic();
+        a.wait("the connection for speaking", |app| app.voice.round_trip() > 0);
+        *says.says.lock().unwrap() = devices::melody(1.0);
+        b.wait("the voice", |app| app.is_talking(speaker));
+        middle.cut(true);
+        b.wait("that the connection is lost", |app| app.offline_since.is_some());
+        middle.cut(false);
+        b.wait("the connection", |app| app.offline_since.is_none());
+        println!("{} requests, all over HTTPS", middle.count());
     }
 
     /// Gives every announcement a picture, above its text and in it.

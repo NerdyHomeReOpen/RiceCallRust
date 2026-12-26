@@ -26,6 +26,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `RICECALL_LOGINS=<帳號:密碼>,<帳號:密碼> cargo test two_people -- --ignored --nocapture` | 兩個帳號在測試用的 Main Service 上互動 |
 | `RICECALL_LOGINS=… cargo test a_voice_reaches -- --ignored --nocapture` | 一個帳號說話、另一個聽，比對聲音；不使用真的麥克風與喇叭 |
 | `RICECALL_LOGINS=… cargo test a_lost_voice -- --ignored --nocapture` | 語音斷線、全部斷線超過 30 秒，再恢復 |
+| `RICECALL_LOGINS=… cargo test over_https -- --ignored --nocapture` | 經過本機的 HTTPS 反向代理登入、聊天、語音、重連 |
 | `RICECALL_LOGINS=… cargo test seldom_said -- --ignored --nocapture` | 頻道位元率、換發憑證、附圖的公告 |
 | `RICECALL_LOGINS=<三個帳號> cargo test three_people -- --ignored --nocapture` | 排麥順序、兩人同時說話、拒絕申請 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
@@ -82,8 +83,11 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | windows（可選，Windows） | 同上 | MIT 或 Apache-2.0 |
 | tray-icon（含 muda） | 系統匣圖示與選單（macOS、Windows） | MIT 或 Apache-2.0 |
 | sys-locale | 系統語言 | MIT 或 Apache-2.0 |
-| ureq（不含 TLS） | HTTP | MIT 或 Apache-2.0 |
-| tungstenite（不含 TLS） | WebSocket；上面的 Socket.IO 協定是自己寫的 | MIT 或 Apache-2.0 |
+| ureq | HTTP | MIT 或 Apache-2.0 |
+| tungstenite | WebSocket；上面的 Socket.IO 協定是自己寫的 | MIT 或 Apache-2.0 |
+| rustls、rustls-platform-verifier | HTTPS 與 WSS；憑證由作業系統檢查 | MIT 或 Apache-2.0 |
+| ring | rustls 用的加密 | Apache-2.0 和 ISC |
+| rcgen（只用在測試） | 產生測試用的憑證 | MIT 或 Apache-2.0 |
 | miniz_oxide | 壓縮內嵌的語言檔 | MIT、Zlib 或 Apache-2.0 |
 
 圖片、音效與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號是 Font Awesome 5 Free（CC BY 4.0），用 `tools/convert_icons.py` 從 App 的 react-icons 轉出。
