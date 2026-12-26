@@ -94,7 +94,7 @@ struct Shooter {
     is_saving: Option<String>,
     /// The main window is shown although a popup is open.
     is_main: bool,
-    /// The window can be seen, and the person at the computer may use it too.
+    /// The window can be seen. The mouse of the person at the computer goes through it, the one of the steps does not.
     is_film: bool,
     main_size: Vec2,
     /// What to do with the window of the system at the end of this frame.
@@ -110,7 +110,7 @@ pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>, is_film:
     let scenes: VecDeque<String> = scenes.iter().cloned().collect();
     std::fs::create_dir_all(&folder).expect("the folder for the pictures cannot be made");
     let options = eframe::NativeOptions {
-        viewport: app::window_builder(app::AUTH_SIZE, true).with_title("RiceCall shots").with_active(false).with_visible(is_film).with_min_inner_size(vec2(100.0, 100.0)),
+        viewport: app::window_builder(app::AUTH_SIZE, true).with_title("RiceCall shots").with_active(false).with_visible(is_film).with_mouse_passthrough(is_film).with_min_inner_size(vec2(100.0, 100.0)),
         renderer: eframe::Renderer::Glow,
         persist_window: false,
         ..Default::default()
