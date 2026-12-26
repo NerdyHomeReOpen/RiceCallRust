@@ -26,9 +26,16 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    let start = |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> {
+    let start = move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> {
         fonts::install(&cc.egui_ctx);
-        Ok(Box::new(app::App::new(&cc.egui_ctx)))
+        let mut app = app::App::new(&cc.egui_ctx);
+        // `--start home systemSetting` opens that page and that popup.
+        if let [command, scenes @ ..] = arguments.as_slice()
+            && command == "--start"
+        {
+            shots::start(&mut app, &cc.egui_ctx, scenes);
+        }
+        Ok(Box::new(app))
     };
     eframe::run_native("RiceCall", options, Box::new(start))
 }

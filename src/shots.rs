@@ -52,6 +52,15 @@ fn prepare(app: &mut App, ctx: &Context, name: &str) -> bool {
     true
 }
 
+/// Opens pages and popups by name, one after the other.
+pub fn start(app: &mut App, ctx: &Context, names: &[String]) {
+    for name in names {
+        if !prepare(app, ctx, name) {
+            eprintln!("unknown scene {name}");
+        }
+    }
+}
+
 const ALL: &[&str] = &["login", "logging-in", "register", "change-environment", "home", "personal", "friends", "server", "dialog", "warning", "self"];
 
 struct Shooter {

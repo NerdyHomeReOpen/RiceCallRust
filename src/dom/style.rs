@@ -597,13 +597,13 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
     }
 
     // Text
+    if let Some(value) = name.strip_prefix("[text-shadow:").and_then(|value| value.strip_suffix(']')) {
+        let glow = color(&format!("[{}]", value.rsplit('_').next()?))?;
+        return boxed(0, move |c| c.text.glow = Some(glow));
+    }
     if let Some(value) = name.strip_prefix("text-") {
         if let Some(size) = bracket(value, "").and_then(len) {
             return boxed(0, move |c| c.text.size = size.px);
-        }
-        if let Some(value) = bracket(value, "shadow-") {
-            let glow = color(&format!("[{}]", value.rsplit('_').next()?))?;
-            return boxed(0, move |c| c.text.glow = Some(glow));
         }
         let color = color(value)?;
         return boxed(0, move |c| c.text.color = color);
