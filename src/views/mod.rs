@@ -39,9 +39,13 @@ pub fn toggle_maximized(_: &mut App, event: &Event) {
     event.ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
 }
 
-/// Closes the window the handler belongs to; closing the main window ends the program.
-pub fn close_window(_: &mut App, event: &Event) {
-    event.ctx.send_viewport_cmd(ViewportCommand::Close);
+/// Closes the window the handler belongs to. Closing the main window ends the program, unless the settings keep it in the tray.
+pub fn close_window(app: &mut App, event: &Event) {
+    if app.win().id == 0 && app.settings.is("closeToTray") && app.has_tray() {
+        app.set_hidden(&event.ctx, true);
+    } else {
+        event.ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
 }
 
 /// The coloured bar at the top of every window. It moves the window when dragged.

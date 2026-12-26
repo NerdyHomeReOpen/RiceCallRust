@@ -679,10 +679,6 @@ impl Store {
         self.channel_events.insert(0, ChannelEvent { kind: EventKind::Move, member: user, from, to: Some(to), at: time::now() });
     }
 
-    pub fn is_holding_mic(&self) -> bool {
-        self.queue.contains(&self.user.id) && self.queue_position() == Some(0)
-    }
-
     /// Place in the microphone queue; 0 is speaking. Without a queue everyone who took the microphone speaks.
     pub fn queue_position(&self) -> Option<usize> {
         let place = self.queue.iter().position(|id| *id == self.user.id)?;

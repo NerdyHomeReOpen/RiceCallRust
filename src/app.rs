@@ -6,11 +6,14 @@ use eframe::egui::{self, Context, Rect, Ui, Vec2, ViewportBuilder, ViewportClass
 use serde_json::{Value, json};
 
 use crate::{
+    actions,
+    audio::{Player, Sound},
     data::{self, Store},
     dom::{self, Dom, El, Event, Inputs},
     fonts, i18n,
     popups::Popup,
     storage, theme,
+    tray::{Request, Tray},
     views::{
         self,
         menu::{Card, Menu},
@@ -129,6 +132,15 @@ pub struct App {
     pub is_disclaimer_hidden: bool,
     /// What is in the settings file.
     saved: Option<Value>,
+    pub player: Player,
+    tray: Option<Tray>,
+    /// The main window is only in the tray.
+    is_hidden: bool,
+    pub is_speaking_key_pressed: bool,
+    /// When the mouse moved the last time.
+    pub last_active: f64,
+    /// The status is "idle" because the mouse rested.
+    pub is_auto_idle: bool,
     /// When to look for changes that belong into it.
     save_at: f64,
 }
@@ -166,6 +178,12 @@ impl App {
             themes: Vec::new(),
             is_disclaimer_hidden: false,
             saved: None,
+            player: Player::default(),
+            tray: None,
+            is_hidden: false,
+            is_speaking_key_pressed: false,
+            last_active: 0.0,
+            is_auto_idle: false,
             save_at: 0.0,
             main_size: MAIN_SIZE,
         };
@@ -230,10 +248,6 @@ impl App {
         self.windows.iter().filter_map(|(window, popup)| popup.as_ref().map(|popup| (window, popup)))
     }
 
-    pub fn popup_mut(&mut self) -> Option<&mut Popup> {
-        self.windows[self.current].1.as_mut()
-    }
-
     /// Moves between the login screens and the main window, which have different window sizes.
     pub fn go(&mut self, ctx: &Context, screen: Screen) {
         if self.screen.is_auth() != screen.is_auth() {
@@ -292,6 +306,47 @@ impl App {
         if !self.is_disclaimer_hidden {
             self.open(Popup::AboutUs);
         }
+    }
+
+    /// Sounds and the tray icon, which pictures and tests do without. Needs the main thread.
+    pub fn connect_system(&mut self, ctx: &Context) {
+        self.player = Player::start();
+        self.tray = Tray::new(ctx);
+    }
+
+    pub fn has_tray(&self) -> bool {
+        self.tray.is_some()
+    }
+
+    pub fn set_hidden(&mut self, ctx: &Context, is_hidden: bool) {
+        self.is_hidden = is_hidden;
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(!is_hidden));
+        if !is_hidden {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+        }
+    }
+
+    /// Does what was chosen in the menu of the tray icon.
+    fn answer_tray(&mut self, ctx: &Context) {
+        let is_logged_in = !matches!(self.screen, Screen::Login | Screen::LoggingIn);
+        let Some(tray) = &mut self.tray else { return };
+        tray.update(is_logged_in);
+        for request in tray.requests() {
+            match request {
+                Request::Open => self.set_hidden(ctx, false),
+                Request::Logout => {
+                    self.go(ctx, Screen::Login);
+                    self.set_hidden(ctx, false);
+                }
+                Request::Exit => ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close),
+            }
+        }
+    }
+
+    /// Looks for changed settings in a moment, when the user may be done with them.
+    pub fn save_soon(&mut self) {
+        self.save_at = self.now + SAVE_DELAY;
     }
 
     fn to_json(&self) -> Value {
@@ -369,12 +424,20 @@ impl App {
             card.is_hovered = false;
         }
         crate::popups::listen(self, ui.ctx());
+        if index == 0 {
+            actions::hot_keys(self, ui.ctx());
+        }
+        let place = (self.store.server, self.store.channel);
         for (act, event) in acts {
             act(self, &event);
             if !event.is_hover {
-                self.save_at = self.now + SAVE_DELAY;
+                self.save_soon();
                 event.ctx.request_repaint();
             }
+        }
+        if (self.store.server, self.store.channel) != place {
+            self.is_speaking_key_pressed = false;
+            self.play(if self.store.server.is_some() { Sound::EnterChannel } else { Sound::LeaveChannel });
         }
         if let Some((window, _)) = self.windows.iter_mut().find(|(window, _)| window.id == id)
             && window.card.as_ref().is_some_and(|card| !card.is_hovered)
@@ -454,6 +517,11 @@ fn resize_edges(ui: &Ui, rect: Rect) {
 }
 
 impl eframe::App for App {
+    /// Runs also while the main window is hidden.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.answer_tray(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         (self.now, self.is_maximized) = ctx.input(|i| (i.time, i.viewport().maximized.unwrap_or(false)));
@@ -464,6 +532,7 @@ impl eframe::App for App {
         }
         self.show_popups(&ctx);
         views::tick(self, &ctx);
+        self.watch_idle(&ctx);
         if self.save_at > 0.0 {
             if self.now >= self.save_at {
                 self.save_at = 0.0;

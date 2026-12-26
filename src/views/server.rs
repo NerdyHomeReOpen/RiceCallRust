@@ -646,7 +646,7 @@ fn toolbar(app: &App, window: &Window) -> El {
                     }),
             )
         }))
-        .child(mic_button(app))
+        .child(mic_button(app, window))
         .child(
             div("flex gap-[10px] items-center justify-between")
                 .child(
@@ -713,7 +713,7 @@ fn voice_mode_menu(app: &App) -> Vec<menu::Item> {
     vec![choice(VoiceMode::Free), choice(VoiceMode::Admin), queue]
 }
 
-fn mic_button(app: &App) -> El {
+fn mic_button(app: &App, window: &Window) -> El {
     let channel = app.store.current_channel();
     let place = app.store.queue_position();
     let is_taken = place == Some(0);
@@ -737,8 +737,10 @@ fn mic_button(app: &App) -> El {
     };
     let hint = match place {
         None => String::new(),
-        Some(0) if app.settings.is("isVoiceActivated") => t("speaking"),
-        Some(0) => tf("press-key-to-speak", &[app.settings.text("defaultSpeakingKey")]),
+        Some(0) if !app.settings.is("isVoiceActivated") && !app.is_speaking_key_pressed => tf("press-key-to-speak", &[app.settings.text("defaultSpeakingKey")]),
+        Some(0) if window.is("mixing") => t("speaking-with-mix"),
+        Some(0) if window.is("mic-muted") => t("mic-muted"),
+        Some(0) => t("speaking"),
         Some(place) => tf("in-queue-position", &[&place.to_string()]),
     };
     div("flex items-center justify-between w-[154px] h-[50px] px-[10px] cursor-pointer bg-no-repeat bg-[position:0_2px] hover:bg-[position:-154px_2px] active:bg-[position:-308px_2px]")

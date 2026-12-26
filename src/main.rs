@@ -1,8 +1,10 @@
 //! RiceCall's desktop screens in pure Rust, with made-up data.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod app;
 mod assets;
+mod audio;
 mod data;
 mod dom;
 mod fonts;
@@ -11,6 +13,7 @@ mod popups;
 mod shots;
 mod storage;
 mod theme;
+mod tray;
 mod views;
 
 fn main() -> eframe::Result {
@@ -31,6 +34,7 @@ fn main() -> eframe::Result {
         fonts::install(&cc.egui_ctx);
         let mut app = app::App::new(&cc.egui_ctx);
         app.restore(&cc.egui_ctx);
+        app.connect_system(&cc.egui_ctx);
         // `--start home systemSetting` opens that page and that popup.
         if let [command, scenes @ ..] = arguments.as_slice()
             && command == "--start"

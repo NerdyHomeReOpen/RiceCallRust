@@ -8,7 +8,9 @@ use super::{
     parts::{LOCKED, check, choice, field, heading, label, number, pages},
 };
 use crate::{
+    actions,
     app::{App, Draft, Window, close},
+    audio::Sound,
     dom::{El, div, input, select},
     fonts,
     i18n::{t, tf},
@@ -142,7 +144,13 @@ fn audio(app: &App, window: &Window, settings: &Settings) -> El {
             )
             .child(field(
                 "record-save-path",
-                div("row").child(input(window.key("recordSavePath"), LOCKED).class("max-w-[300px]").read_only()).child(button("select-record-save-path", |_, _| {})),
+                div("row").child(input(window.key("recordSavePath"), LOCKED).class("max-w-[300px]").read_only()).child(button("select-record-save-path", |app, _| {
+                    let Draft::Settings(settings) = &app.win().draft else { return };
+                    let Some(folder) = rfd::FileDialog::new().set_directory(settings.text("recordSavePath")).pick_folder() else { return };
+                    let (key, folder) = (app.win().key("recordSavePath"), folder.to_string_lossy().into_owned());
+                    change(app, |settings| settings.set_text("recordSavePath", &folder));
+                    app.inputs.set(key, folder);
+                })),
             )),
         )
         .child(heading("mix-setting"))
@@ -205,16 +213,6 @@ fn hot_key(app: &App, window: &Window, settings: &Settings, index: usize) -> El 
         .when(is_listening && !conflict.is_empty(), |el| el.child(div("text-text-warning").text(tf("set-hotkey-error", &[conflict]))))
 }
 
-/// Name of a key as the browser's `KeyboardEvent.key` gives it.
-fn key_name(key: Key) -> String {
-    let name = key.name();
-    match key {
-        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => format!("Arrow{name}"),
-        _ if name.chars().count() == 1 => name.to_lowercase(),
-        _ => key.symbol_or_name().chars().next().filter(|_| name.len() > 1 && !name.is_ascii()).map_or_else(|| name.to_owned(), String::from),
-    }
-}
-
 /// Gives a pressed key to the field that waits for one.
 pub fn listen(app: &mut App, ctx: &Context) {
     let place = app.win().get("listening");
@@ -234,12 +232,7 @@ pub fn listen(app: &mut App, ctx: &Context) {
         Key::Escape => chosen.push_str(default),
         Key::Backspace => {}
         _ => {
-            for (is_down, name) in [(modifiers.ctrl, "Ctrl+"), (modifiers.shift, "Shift+"), (modifiers.alt, "Alt+")] {
-                if is_down {
-                    chosen.push_str(name);
-                }
-            }
-            chosen.push_str(&key_name(key));
+            chosen = actions::combination(key, modifiers);
             let Draft::Settings(settings) = &app.win().draft else { return };
             if HOT_KEYS.iter().any(|(other, _)| *other != name && settings.text(other) == chosen) {
                 let conflict = app.win().key("conflict");
@@ -254,13 +247,14 @@ pub fn listen(app: &mut App, ctx: &Context) {
 }
 
 fn sounds(settings: &Settings) -> El {
-    let effects = [
-        ("isEnterVoiceChannelSoundEnabled", "enter-channel-sound-label"),
-        ("isLeaveVoiceChannelSoundEnabled", "leave-channel-sound-label"),
-        ("isStartSpeakingSoundEnabled", "start-speaking-sound-label"),
-        ("isStopSpeakingSoundEnabled", "stop-speaking-sound-label"),
-        ("isReceiveDirectMessageSoundEnabled", "receive-direct-message-sound-label"),
-        ("isReceiveChannelMessageSoundEnabled", "receive-channel-message-sound-label"),
+    /// In the order of [`Sound::ALL`].
+    const LABELS: [&str; 6] = [
+        "enter-channel-sound-label",
+        "leave-channel-sound-label",
+        "start-speaking-sound-label",
+        "stop-speaking-sound-label",
+        "receive-direct-message-sound-label",
+        "receive-channel-message-sound-label",
     ];
     let head = |key: &str| div("flex flex-1 items-center p-[5px] bg-background-secondary border-r border-r-border cursor-pointer hover:bg-hover").text(t(key));
     let cell = || div("flex flex-1 items-center p-[5px] border-r border-r-border group-hover:bg-hover");
@@ -277,12 +271,14 @@ fn sounds(settings: &Settings) -> El {
                         .child(head("sound-effect-preview-label"))
                         .child(head("sound-effect-status-label")),
                 )
-                .children(effects.into_iter().map(|(name, key)| {
+                .children(Sound::ALL.into_iter().zip(LABELS).map(|(sound, key)| {
+                    let name = sound.setting();
                     let is_on = settings.is(name) && !is_silent;
                     div("group flex shrink-0 border-b border-b-border")
                         .child(cell().text(t(key)))
                         .child(cell().child(
-                            div("w-[17px] h-[17px] cursor-pointer bg-[url('/playback.svg')] bg-no-repeat bg-position-[0_0] bg-cover hover:bg-position-[-17px_0] active:bg-position-[-34px_0]"),
+                            div("w-[17px] h-[17px] cursor-pointer bg-[url('/playback.svg')] bg-no-repeat bg-position-[0_0] bg-cover hover:bg-position-[-17px_0] active:bg-position-[-34px_0]")
+                                .click(move |app, _| app.player.play(sound, app.settings.text("outputAudioDevice"))),
                         ))
                         .child(
                             cell()

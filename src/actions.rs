@@ -1,0 +1,164 @@
+//! What happens without a click on a screen: hot keys, and the status after a while without the mouse.
+
+use eframe::egui::{Context, Event, Key, Modifiers};
+
+use crate::{
+    app::{App, Screen},
+    audio::Sound,
+    data::Status,
+};
+
+/// One press of the volume keys, in percent.
+const VOLUME_STEP: i64 = 4;
+
+/// Name of a key as the browser's `KeyboardEvent.key` gives it.
+fn key_name(key: Key) -> String {
+    let name = key.name();
+    match key {
+        Key::Minus => "-".to_owned(),
+        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => format!("Arrow{}", name.trim_start_matches("Arrow")),
+        _ if key.symbol_or_name().chars().count() == 1 && key.symbol_or_name().is_ascii() => key.symbol_or_name().to_lowercase(),
+        _ => name.to_owned(),
+    }
+}
+
+/// A key with what is held down with it, such as `Ctrl+Shift+m`.
+pub fn combination(key: Key, modifiers: Modifiers) -> String {
+    let held = [(modifiers.ctrl, "Ctrl+"), (modifiers.shift, "Shift+"), (modifiers.alt, "Alt+"), (modifiers.mac_cmd, "Cmd+")];
+    held.into_iter().filter_map(|(is_down, name)| is_down.then_some(name)).chain([key_name(key).as_str()]).collect()
+}
+
+/// Reacts to the keys that were pressed in the main window. Like in the App, they do nothing while another program has the focus.
+pub fn hot_keys(app: &mut App, ctx: &Context) {
+    if app.screen.is_auth() {
+        return;
+    }
+    let (keys, has_focus) = ctx.input(|i| {
+        let key = |event: &Event| match event {
+            Event::Key { key, pressed, repeat: false, modifiers, .. } => Some((*key, *pressed, *modifiers)),
+            _ => None,
+        };
+        (i.events.iter().filter_map(key).collect::<Vec<_>>(), i.focused)
+    });
+    for (key, is_pressed, modifiers) in keys {
+        let name = combination(key, modifiers);
+        let is = |app: &App, setting: &str| app.settings.text(setting) == name;
+        if is(app, "defaultSpeakingKey") {
+            app.press_speaking_key(is_pressed);
+        } else if !is_pressed {
+            continue;
+        } else if is(app, "hotKeyIncreaseVolume") {
+            app.change_speaker_volume(VOLUME_STEP);
+        } else if is(app, "hotKeyDecreaseVolume") {
+            app.change_speaker_volume(-VOLUME_STEP);
+        } else if is(app, "hotKeyToggleSpeaker") {
+            app.main_window_mut().toggle("speaker-muted");
+        } else if is(app, "hotKeyToggleMicrophone") {
+            app.main_window_mut().toggle("mic-muted");
+        } else {
+            continue;
+        }
+        ctx.request_repaint();
+    }
+    if !has_focus {
+        app.press_speaking_key(false);
+    }
+}
+
+impl App {
+    pub fn play(&self, sound: Sound) {
+        if !self.settings.is("disableAllSoundEffect") && self.settings.is(sound.setting()) {
+            self.player.play(sound, self.settings.text("outputAudioDevice"));
+        }
+    }
+
+    pub fn press_speaking_key(&mut self, is_pressed: bool) {
+        let can_speak = !self.settings.is("isVoiceActivated") && self.store.queue_position() == Some(0);
+        if self.is_speaking_key_pressed != is_pressed && (can_speak || !is_pressed) {
+            self.is_speaking_key_pressed = is_pressed;
+            self.play(if is_pressed { Sound::StartSpeaking } else { Sound::StopSpeaking });
+        }
+    }
+
+    fn change_speaker_volume(&mut self, by: i64) {
+        let volume = self.settings.get("speakerVolume") + by;
+        self.settings.set("speakerVolume", volume.clamp(0, 100));
+        self.save_soon();
+    }
+
+    /// Changes the status when the mouse rested long enough, and back when it moves. A status the user chose stays.
+    pub fn watch_idle(&mut self, ctx: &Context) {
+        let did_move = ctx.input(|i| i.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::MouseWheel { .. })));
+        if did_move || !self.settings.is("isStatusAutoIdleEnabled") {
+            self.last_active = self.now;
+            if self.is_auto_idle {
+                self.is_auto_idle = false;
+                if self.store.user.status == Status::Idle {
+                    self.store.user.status = Status::Online;
+                    ctx.request_repaint();
+                }
+            }
+            return;
+        }
+        if matches!(self.screen, Screen::Login | Screen::LoggingIn) || self.store.user.status != Status::Online {
+            return;
+        }
+        let left = self.settings.get("statusAutoIdleMinutes") as f64 * 60.0 - (self.now - self.last_active);
+        if left <= 0.0 {
+            self.is_auto_idle = true;
+            self.store.user.status = Status::Idle;
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.min(3600.0)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_have_the_names_of_the_browser() {
+        let shift = Modifiers { shift: true, ..Modifiers::NONE };
+        let ctrl_alt = Modifiers { ctrl: true, alt: true, ..Modifiers::NONE };
+        assert_eq!(combination(Key::V, Modifiers::NONE), "v");
+        assert_eq!(combination(Key::M, shift), "Shift+m");
+        assert_eq!(combination(Key::F1, Modifiers::NONE), "F1");
+        assert_eq!(combination(Key::PageUp, ctrl_alt), "Ctrl+Alt+PageUp");
+        assert_eq!(combination(Key::ArrowLeft, Modifiers::NONE), "ArrowLeft");
+        assert_eq!(combination(Key::Minus, Modifiers::NONE), "-");
+        assert_eq!(combination(Key::Num5, Modifiers::NONE), "5");
+        assert_eq!(combination(Key::Space, Modifiers::NONE), "Space");
+    }
+    #[test]
+    fn the_status_is_idle_while_the_mouse_rests() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.screen = Screen::Home;
+        app.settings.set("isStatusAutoIdleEnabled", 1);
+        app.settings.set("statusAutoIdleMinutes", 10);
+        for (now, status) in [(0.0, Status::Online), (599.0, Status::Online), (601.0, Status::Idle)] {
+            app.now = now;
+            app.watch_idle(&ctx);
+            assert_eq!(app.store.user.status, status, "after {now} s");
+        }
+        app.store.user.status = Status::Dnd;
+        app.now = 5000.0;
+        app.watch_idle(&ctx);
+        assert_eq!(app.store.user.status, Status::Dnd, "a chosen status stays");
+    }
+
+    #[test]
+    fn the_speaking_key_needs_the_microphone() {
+        let mut app = App::new(&Context::default());
+        app.press_speaking_key(true);
+        assert!(!app.is_speaking_key_pressed);
+        app.store.toggle_mic();
+        app.press_speaking_key(true);
+        assert!(app.is_speaking_key_pressed);
+        app.settings.set("isVoiceActivated", 1);
+        app.press_speaking_key(false);
+        assert!(!app.is_speaking_key_pressed);
+    }
+}
