@@ -48,6 +48,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `src/popups/` | 彈窗，每一種是一個獨立的系統視窗 |
 | `src/text/` | 訊息與公告的 HTML、Markdown，以及輸入框裡每個字的樣子 |
 | `src/actions.rs`、`audio.rs`、`tray.rs`、`storage.rs` | 快捷鍵、音效、系統匣、設定檔 |
+| `src/autostart.rs` | 開機自動啟動 |
 | `src/accounts.rs`、`keys.rs` | 記住的帳號與登入頁；各系統怎麼加密密碼 |
 | `src/dom/` | 很薄的排版層：元素樹、Tailwind 樣式名稱、Flexbox、捲軸、滑鼠與輸入框 |
 | `src/app.rs` | 開了哪些視窗、每一格的流程 |

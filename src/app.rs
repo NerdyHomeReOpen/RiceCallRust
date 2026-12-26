@@ -9,6 +9,7 @@ use crate::{
     accounts::Remembered,
     actions, assets,
     audio::{Player, Sound},
+    autostart::Autostart,
     data::{self, Id, Store, time},
     dom::{self, Dom, El, Event, Inputs},
     fonts,
@@ -174,6 +175,8 @@ pub struct App {
     /// Those of the settings file, until a service is used.
     pub from_file: Remembered,
     pub keys: Keys,
+    /// Only the real program may change how the computer starts, not pictures and tests.
+    pub autostart: Option<Autostart>,
     /// The password that was filled in for a remembered account.
     pub filled_password: String,
     /// A picture that an editor showed as missing has come.
@@ -235,6 +238,7 @@ impl App {
             remembered: Remembered::made_up(),
             from_file: Remembered::default(),
             keys: Keys::NONE,
+            autostart: None,
             filled_password: String::new(),
             has_new_pictures: false,
             offline_since: None,
@@ -394,6 +398,7 @@ impl App {
         self.player = Player::start();
         self.voice = Voice::start(ctx, Hardware::Computer);
         self.has_devices = true;
+        self.autostart = Autostart::of_system();
         self.tray = Tray::new(ctx);
     }
 

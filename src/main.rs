@@ -6,6 +6,7 @@ mod actions;
 mod app;
 mod assets;
 mod audio;
+mod autostart;
 mod data;
 mod dom;
 mod fonts;

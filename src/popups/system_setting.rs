@@ -1,5 +1,7 @@
 //! What the user can change about the program, their privacy and the hot keys.
 
+use std::io;
+
 use eframe::egui::{Context, Event, Key};
 
 use super::{
@@ -11,6 +13,7 @@ use crate::{
     actions,
     app::{App, Draft, Window, close},
     audio::Sound,
+    autostart,
     dom::{El, div, input, select},
     fonts,
     i18n::{t, tf},
@@ -31,7 +34,11 @@ const HOT_KEYS: [(&str, &str); 6] = [
 ];
 
 pub fn prepare(app: &mut App, window: &mut Window) {
-    let settings = app.settings.clone();
+    let mut settings = app.settings.clone();
+    // The user may have changed it outside of the program.
+    if let Some(autostart) = &app.autostart {
+        settings.set("isAutoLaunchEnabled", autostart.is_on().into());
+    }
     for name in ["statusAutoIdleMinutes", "fontSize", "updateCheckInterval"] {
         app.inputs.set(window.key(name), settings.get(name).to_string());
     }
@@ -40,6 +47,15 @@ pub fn prepare(app: &mut App, window: &mut Window) {
     if app.has_devices {
         app.store.input_devices = devices::microphones();
         app.store.output_devices = devices::speakers();
+    }
+}
+
+fn start_with_computer(app: &App, is_wanted: bool) {
+    if let Some(autostart) = &app.autostart
+        && autostart.is_on() != is_wanted
+        && let Err(error) = autostart::own_line().ok_or(io::ErrorKind::NotFound.into()).and_then(|line| autostart.turn(is_wanted, &line))
+    {
+        eprintln!("starting with the computer was not changed: {error}");
     }
 }
 
@@ -68,6 +84,7 @@ pub fn view(app: &App, window: &Window) -> El {
             button("confirm", |app, event| {
                 if let Draft::Settings(settings) = std::mem::take(&mut app.win().draft) {
                     app.close();
+                    start_with_computer(app, settings.is("isAutoLaunchEnabled"));
                     app.apply_settings(&event.ctx, *settings);
                 }
             }),
