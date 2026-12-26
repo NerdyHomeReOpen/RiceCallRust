@@ -120,6 +120,8 @@ impl Shooter {
         crate::theme::set(Default::default());
         crate::dom::style::clear_cache();
         self.app = App::new(ctx);
+        self.app.set_locale(ctx, "zh-TW");
+        self.app.apply_settings(ctx, Default::default());
         if !prepare(&mut self.app, ctx, name) {
             eprintln!("unknown scene {name}");
             return;
@@ -135,7 +137,7 @@ impl Shooter {
         self.frames = 0;
     }
 
-    fn step(&mut self, step: &str, now: f64) {
+    fn step(&mut self, ctx: &Context, step: &str, now: f64) {
         let parts: Vec<&str> = step.split(':').collect();
         let number = |index: usize| parts.get(index).and_then(|part| part.parse::<f32>().ok()).unwrap_or(0.0);
         let button = |pos: Pos2, button: PointerButton, pressed: bool| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
@@ -172,6 +174,15 @@ impl Shooter {
                 }
             }
             "wait" => self.wait_until = now + f64::from(number(1)),
+            "locale" => self.app.set_locale(ctx, parts[1]),
+            "set" => {
+                let mut settings = self.app.settings.clone();
+                match parts[2].parse() {
+                    Ok(value) => settings.set(parts[1], value),
+                    Err(_) => settings.set_text(parts[1], parts[2]),
+                }
+                self.app.apply_settings(ctx, settings);
+            }
             other => eprintln!("unknown step {other}"),
         }
     }
@@ -215,7 +226,7 @@ impl eframe::App for Shooter {
         self.frames = 0;
         let now = self.app.now;
         match self.current.as_mut().and_then(|(_, steps)| steps.pop_front()) {
-            Some(step) => self.step(&step, now),
+            Some(step) => self.step(&ctx, &step, now),
             None => {
                 self.is_saving = true;
                 let picture = self.picture.clone();

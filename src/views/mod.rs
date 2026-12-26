@@ -19,7 +19,7 @@ pub use server::channel_name;
 use crate::{
     app::{App, Screen, Window},
     dom::{El, Event, div, image},
-    i18n::t,
+    i18n::{self, t},
     popups::Popup,
     theme::{self, Header},
 };
@@ -127,7 +127,7 @@ fn main_menu() -> Vec<menu::Item> {
         web("contact-us", "/contact"),
         item("about-ricecall", |app, _| app.open(Popup::AboutUs)),
     ];
-    let languages = LANGUAGES.iter().map(|name| menu::named(*name, |_, _| {})).collect();
+    let languages = i18n::LOCALES.iter().map(|(code, name)| menu::named(*name, move |app, event| app.set_locale(&event.ctx, code))).collect();
     Items::default()
         .add(item("system-setting", |app, _| app.open(Popup::SystemSetting)).icon("set.svg"))
         .add(item("change-theme", |app, _| app.open(Popup::ChangeTheme)).icon("skin.svg"))
@@ -139,9 +139,6 @@ fn main_menu() -> Vec<menu::Item> {
         .add(item("exit", |_, event| event.ctx.send_viewport_cmd_to(eframe::egui::ViewportId::ROOT, ViewportCommand::Close)))
         .build()
 }
-
-/// Only Traditional Chinese exists in this version; the others are listed like in the App.
-const LANGUAGES: [&str; 8] = ["繁體中文", "简体中文", "English", "Русский", "Português", "Español", "فارسی", "Türkçe"];
 
 pub fn open_url(ctx: &Context, url: &str) {
     ctx.open_url(eframe::egui::OpenUrl::new_tab(url));

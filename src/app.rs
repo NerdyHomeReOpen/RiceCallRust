@@ -3,14 +3,18 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, Context, Rect, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, vec2};
+use serde_json::{Value, json};
 
 use crate::{
     data::{self, Store},
-    dom::{Dom, El, Event, Inputs},
+    dom::{self, Dom, El, Event, Inputs},
+    fonts, i18n,
     popups::Popup,
+    storage, theme,
     views::{
         self,
         menu::{Card, Menu},
+        settings::Settings,
     },
 };
 
@@ -42,7 +46,7 @@ pub enum Draft {
     None,
     Server(Box<data::Server>),
     Channel(Box<data::Channel>),
-    Settings(Box<views::settings::Settings>),
+    Settings(Box<Settings>),
     Order(Vec<data::Id>),
     Crop(crate::popups::image_cropper::Crop),
 }
@@ -96,7 +100,7 @@ impl Window {
 
 pub struct App {
     pub store: Store,
-    pub settings: views::settings::Settings,
+    pub settings: Settings,
     pub inputs: Inputs,
     pub screen: Screen,
     /// The main window first, then the popups from back to front.
@@ -120,8 +124,17 @@ pub struct App {
     pub is_maximized: bool,
     pub main_size: Vec2,
     /// Themes the user made, the newest first.
-    pub themes: Vec<crate::theme::Theme>,
+    pub themes: Vec<theme::Theme>,
+    /// The "about" popup does not open at the start.
+    pub is_disclaimer_hidden: bool,
+    /// What is in the settings file.
+    saved: Option<Value>,
+    /// When to look for changes that belong into it.
+    save_at: f64,
 }
+
+/// Changes are written this many seconds after the last one.
+const SAVE_DELAY: f64 = 0.5;
 
 impl App {
     pub fn new(ctx: &Context) -> Self {
@@ -151,6 +164,9 @@ impl App {
             joining: None,
             is_maximized: false,
             themes: Vec::new(),
+            is_disclaimer_hidden: false,
+            saved: None,
+            save_at: 0.0,
             main_size: MAIN_SIZE,
         };
         app.inputs.set("login/account", app.store.accounts[0].clone());
@@ -247,10 +263,56 @@ impl App {
     }
 
     /// Takes over what the user confirmed in the system settings.
-    pub fn apply_settings(&mut self, ctx: &Context, settings: views::settings::Settings) {
+    pub fn apply_settings(&mut self, ctx: &Context, settings: Settings) {
         self.settings = settings;
+        fonts::choose(ctx, self.settings.text("font"));
+        dom::set_base_size(self.settings.get("fontSize") as f32);
         let level = if self.settings.is("isAlwaysOnTop") { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::WindowLevel(level));
+    }
+
+    pub fn set_locale(&mut self, ctx: &Context, code: &str) {
+        i18n::set_locale(code);
+        ctx.request_repaint();
+    }
+
+    /// Goes back to how the program was when it was closed.
+    pub fn restore(&mut self, ctx: &Context) {
+        let saved = storage::load();
+        i18n::set_locale(saved["locale"].as_str().unwrap_or(i18n::system_locale()));
+        let mut settings = Settings::default();
+        settings.read_json(&saved["settings"]);
+        self.apply_settings(ctx, settings);
+        self.themes = saved["themes"].as_array().into_iter().flatten().filter_map(storage::theme_from_json).collect();
+        if let Some(theme) = storage::theme_from_json(&saved["theme"]) {
+            theme::set(theme);
+        }
+        self.is_disclaimer_hidden = saved["isDisclaimerHidden"] == true;
+        self.saved = Some(self.to_json());
+        if !self.is_disclaimer_hidden {
+            self.open(Popup::AboutUs);
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "locale": i18n::locale(),
+            "settings": self.settings.to_json(),
+            "theme": storage::theme_to_json(&theme::current()),
+            "themes": self.themes.iter().map(storage::theme_to_json).collect::<Vec<_>>(),
+            "isDisclaimerHidden": self.is_disclaimer_hidden,
+        })
+    }
+
+    /// Writes the file when something in it changed. Without [`Self::restore`] nothing is ever written.
+    fn save(&mut self) {
+        let now = self.to_json();
+        if self.saved.as_ref().is_some_and(|saved| *saved != now) {
+            if let Err(error) = storage::save(&now) {
+                eprintln!("the settings were not saved: {error}");
+            }
+            self.saved = Some(now);
+        }
     }
 
     pub fn locate_me(&mut self) {
@@ -310,6 +372,7 @@ impl App {
         for (act, event) in acts {
             act(self, &event);
             if !event.is_hover {
+                self.save_at = self.now + SAVE_DELAY;
                 event.ctx.request_repaint();
             }
         }
@@ -401,6 +464,18 @@ impl eframe::App for App {
         }
         self.show_popups(&ctx);
         views::tick(self, &ctx);
+        if self.save_at > 0.0 {
+            if self.now >= self.save_at {
+                self.save_at = 0.0;
+                self.save();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.save_at - self.now));
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.save();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -411,4 +486,44 @@ impl eframe::App for App {
 /// Handler that closes the popup it belongs to.
 pub fn close(app: &mut App, _: &Event) {
     app.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_changed_is_there_after_a_restart() {
+        let folder = std::env::temp_dir().join(format!("ricecall-rust-test-{}", std::process::id()));
+        storage::TEST_FOLDER.set(Some(folder.clone()));
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.restore(&ctx);
+        assert!(app.popups().next().is_some(), "the first start shows the disclaimer");
+        app.save();
+        assert!(!folder.exists(), "nothing changed, so nothing is written");
+
+        app.set_locale(&ctx, "ja-JP");
+        let mut settings = app.settings.clone();
+        settings.set("fontSize", 15);
+        settings.set("closeToTray", 1);
+        app.apply_settings(&ctx, settings);
+        let picture = crate::assets::add(image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255])));
+        let own = theme::Theme { main: theme::rgb(0x91b719), secondary: theme::rgb(0xffffff), header: theme::Header::Image(picture) };
+        app.themes.insert(0, own.clone());
+        theme::set(own.clone());
+        app.is_disclaimer_hidden = true;
+        app.save();
+
+        i18n::set_locale("en-US");
+        theme::set(Default::default());
+        crate::assets::forget_own();
+        let mut app = App::new(&ctx);
+        app.restore(&ctx);
+        assert_eq!(i18n::locale(), "ja-JP");
+        assert_eq!((app.settings.get("fontSize"), app.settings.get("closeToTray")), (15, 1));
+        assert!(theme::current() == own && app.themes == [own]);
+        assert!(app.popups().next().is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

@@ -1,29 +1,54 @@
-//! Traditional Chinese texts of the App (`RiceCallStaticJson/docs/locales/zh-TW`).
+//! The texts of the App (`RiceCallStaticJson/docs/locales`) in the language the user chose.
 //!
 //! Keys work like in the App: `t("home")` reads `app.json`, `t("message:join-server")` another file.
 
-use std::{collections::HashMap, sync::LazyLock};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use serde_json::Value;
 
+include!(concat!(env!("OUT_DIR"), "/locales.rs"));
+
+/// Code and name of each language, in the order of the menu.
+pub const LOCALES: [(&str, &str); 9] = [
+    ("zh-TW", "繁體中文"),
+    ("zh-CN", "简体中文"),
+    ("en-US", "English"),
+    ("ja-JP", "日本語"),
+    ("ru-RU", "Русский"),
+    ("pt-BR", "Português"),
+    ("es-ES", "Español"),
+    ("fa-IR", "فارسی"),
+    ("tr-TR", "Türkçe"),
+];
+/// The language for texts that another one does not have.
+const DEFAULT: &str = "zh-TW";
+
 type Table = HashMap<String, String>;
 
-static TEXTS: LazyLock<Table> = LazyLock::new(|| {
-    let files = [
-        ("", include_str!("../assets/locales/app.json")),
-        ("message:", include_str!("../assets/locales/message.json")),
-        ("system:", include_str!("../assets/locales/system.json")),
-        ("badge:", include_str!("../assets/locales/badge.json")),
-        ("country:", include_str!("../assets/locales/country.json")),
-        ("position:", include_str!("../assets/locales/position.json")),
-    ];
+struct Texts {
+    locale: &'static str,
+    chosen: Rc<Table>,
+    default: Rc<Table>,
+}
+
+thread_local! {
+    static TEXTS: RefCell<Texts> = RefCell::new({
+        let default = Rc::new(load(DEFAULT));
+        Texts { locale: DEFAULT, chosen: default.clone(), default }
+    });
+}
+
+fn load(locale: &str) -> Table {
     let mut texts = Table::new();
-    for (prefix, json) in files {
-        let table: Value = serde_json::from_str(json).expect("locale file");
-        flatten(&mut texts, prefix, &table);
+    let packed = PACKED.iter().find(|(code, _)| *code == locale).expect("a known language").1;
+    let json = miniz_oxide::inflate::decompress_to_vec(packed).expect("packed by build.rs");
+    let files: Value = serde_json::from_slice(&json).expect("checked by the build");
+    for (file, table) in files.as_object().into_iter().flatten() {
+        let prefix = if file == "app" { String::new() } else { format!("{file}:") };
+        flatten(&mut texts, &prefix, table);
     }
     texts
-});
+}
 
 /// Nested texts get a key with dots, like in i18next.
 fn flatten(texts: &mut Table, prefix: &str, value: &Value) {
@@ -35,9 +60,40 @@ fn flatten(texts: &mut Table, prefix: &str, value: &Value) {
     }
 }
 
+pub fn locale() -> &'static str {
+    TEXTS.with_borrow(|texts| texts.locale)
+}
+
+/// Switches to a language; codes that do not exist change nothing.
+pub fn set_locale(code: &str) {
+    let Some((code, _)) = LOCALES.iter().find(|(known, _)| *known == code) else { return };
+    TEXTS.with_borrow_mut(|texts| {
+        if texts.locale != *code {
+            texts.locale = code;
+            texts.chosen = if *code == DEFAULT { texts.default.clone() } else { Rc::new(load(code)) };
+        }
+    });
+}
+
+/// The language that fits a tag of the operating system such as `en-GB`, `zh-Hant-HK` or `pt`.
+pub fn match_locale(tag: &str) -> Option<&'static str> {
+    let tag = tag.to_lowercase().replace('_', "-");
+    let mut parts = tag.split(['-', '.']);
+    let language = parts.next()?;
+    if language == "zh" {
+        return Some(if parts.any(|part| ["hans", "cn", "sg"].contains(&part)) { "zh-CN" } else { "zh-TW" });
+    }
+    LOCALES.iter().map(|(code, _)| *code).find(|code| code.split('-').next() == Some(language))
+}
+
+pub fn system_locale() -> &'static str {
+    sys_locale::get_locales().find_map(|tag| match_locale(&tag)).unwrap_or(DEFAULT)
+}
+
 /// The text of `key`, or the key itself when there is none (i18next does the same).
 pub fn t(key: &str) -> String {
-    TEXTS.get(key).cloned().unwrap_or_else(|| key.split_once(':').map_or(key, |(_, k)| k).to_owned())
+    let text = TEXTS.with_borrow(|texts| texts.chosen.get(key).or_else(|| texts.default.get(key)).cloned());
+    text.unwrap_or_else(|| key.split_once(':').map_or(key, |(_, k)| k).to_owned())
 }
 
 /// Like [`t`], with `{{0}}`, `{{1}}`, … replaced by `args`.
@@ -51,7 +107,30 @@ pub fn tf(key: &str, args: &[&str]) -> String {
 
 /// Keys of one file in alphabetical order, without its prefix.
 pub fn keys(prefix: &str) -> Vec<String> {
-    let mut keys: Vec<String> = TEXTS.keys().filter_map(|key| key.strip_prefix(prefix)).map(str::to_owned).collect();
+    let mut keys: Vec<String> = TEXTS.with_borrow(|texts| texts.default.keys().filter_map(|key| key.strip_prefix(prefix)).map(str::to_owned).collect());
     keys.sort_unstable();
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_has_texts() {
+        for (code, _) in LOCALES {
+            set_locale(code);
+            assert_eq!(locale(), code);
+            assert_ne!(t("home"), "home", "{code}");
+            assert_ne!(t("system:exit"), "exit", "{code}");
+        }
+        set_locale("xx-XX");
+        assert_eq!(locale(), "tr-TR");
+    }
+
+    #[test]
+    fn tags_of_the_system_pick_a_language() {
+        let tags = ["en-GB", "zh-Hant-HK", "zh_CN.UTF-8", "zh-Hans-TW", "pt", "de-DE"];
+        assert_eq!(tags.map(match_locale), [Some("en-US"), Some("zh-TW"), Some("zh-CN"), Some("zh-CN"), Some("pt-BR"), None]);
+    }
 }

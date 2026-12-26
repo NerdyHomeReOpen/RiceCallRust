@@ -44,7 +44,10 @@ pub fn view(app: &App, window: &Window) -> El {
                         .child(checkbox(is_hidden, |app, _| app.win().toggle("hide-next-time")))
                         .child(div("label").text(t("dont-show-next-time"))),
                 )
-                .child(button("close", close)),
+                .child(button("close", |app, event| {
+                    app.is_disclaimer_hidden |= app.win().is("hide-next-time");
+                    close(app, event);
+                })),
         )
 }
 

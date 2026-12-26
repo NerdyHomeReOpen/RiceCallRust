@@ -9,6 +9,7 @@ mod fonts;
 mod i18n;
 mod popups;
 mod shots;
+mod storage;
 mod theme;
 mod views;
 
@@ -29,6 +30,7 @@ fn main() -> eframe::Result {
     let start = move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> {
         fonts::install(&cc.egui_ctx);
         let mut app = app::App::new(&cc.egui_ctx);
+        app.restore(&cc.egui_ctx);
         // `--start home systemSetting` opens that page and that popup.
         if let [command, scenes @ ..] = arguments.as_slice()
             && command == "--start"

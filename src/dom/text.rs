@@ -12,7 +12,10 @@ use super::{
     el::{Act, Run},
     style::{Align, Computed, LineHeight, Target, TextStyle, When, sheet},
 };
-use crate::{assets, fonts};
+use crate::{
+    assets,
+    fonts::{self, Metrics},
+};
 
 fn is_wide(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x11ff | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xffef | 0x20000..=0x3ffff)
@@ -21,6 +24,21 @@ fn is_wide(c: char) -> bool {
 thread_local! {
     /// Pixels per point of the window that is being laid out.
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
+    /// Size of texts that no class gives another size.
+    static BASE_SIZE: Cell<f32> = const { Cell::new(13.0) };
+    static METRICS: Cell<Metrics> = const { Cell::new(fonts::ARIAL) };
+}
+
+pub fn set_base_size(size: f32) {
+    BASE_SIZE.set(size);
+}
+
+pub fn base_size() -> f32 {
+    BASE_SIZE.get()
+}
+
+pub fn set_metrics(metrics: Metrics) {
+    METRICS.set(metrics);
 }
 
 pub fn set_scale(pixels_per_point: f32) {
@@ -29,8 +47,8 @@ pub fn set_scale(pixels_per_point: f32) {
 
 /// Height over and under the baseline of a line with `line-height: normal`, in pixels: Chrome rounds each part.
 fn metrics(pixels: f32, has_wide: bool) -> (f32, f32) {
-    let gap = (0.033 * pixels).round();
-    let (ascent, descent) = arial(pixels);
+    let gap = (METRICS.get().2 * pixels).round();
+    let (ascent, descent) = latin(pixels);
     let (ascent, descent) = (ascent + (gap / 2.0).floor(), descent + (gap / 2.0).ceil());
     if has_wide {
         // PingFang TC has larger metrics, which grow every line that contains Chinese.
@@ -40,8 +58,9 @@ fn metrics(pixels: f32, has_wide: bool) -> (f32, f32) {
     }
 }
 
-fn arial(pixels: f32) -> (f32, f32) {
-    ((0.905 * pixels).round(), (0.212 * pixels).round())
+fn latin(pixels: f32) -> (f32, f32) {
+    let (ascent, descent, _) = METRICS.get();
+    ((ascent * pixels).round(), (descent * pixels).round())
 }
 
 pub fn line_height(text: &str, style: &TextStyle) -> f32 {
@@ -63,7 +82,7 @@ fn baseline(text: &str, style: &TextStyle) -> f32 {
     if style.line_height == LineHeight::Normal {
         return metrics(pixels, text.chars().any(is_wide)).0 / scale;
     }
-    let (ascent, descent) = arial(pixels);
+    let (ascent, descent) = latin(pixels);
     let leading = ((line_height(text, style) * scale - ascent - descent) / 2.0).floor();
     (leading + ascent) / scale
 }

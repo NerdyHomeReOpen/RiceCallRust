@@ -2,11 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{Value, json};
+
+use crate::storage;
+
 /// Switches, numbers and texts by the names the App uses in its store, with the App's defaults.
 #[derive(Clone, PartialEq)]
 pub struct Settings {
-    numbers: BTreeMap<&'static str, i64>,
-    texts: BTreeMap<&'static str, String>,
+    numbers: BTreeMap<String, i64>,
+    texts: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -35,8 +39,8 @@ impl Default for Settings {
             ("updateCheckInterval", 1),
         ];
         Self {
-            numbers: on.into_iter().map(|name| (name, 1)).chain(numbers).collect(),
-            texts: [("defaultSpeakingKey", "v".to_owned()), ("recordSavePath", documents())].into(),
+            numbers: on.into_iter().map(|name| (name, 1)).chain(numbers).map(|(name, value)| (name.to_owned(), value)).collect(),
+            texts: [("defaultSpeakingKey".to_owned(), "v".to_owned()), ("recordSavePath".to_owned(), documents())].into(),
         }
     }
 }
@@ -50,11 +54,11 @@ impl Settings {
         self.get(name) != 0
     }
 
-    pub fn set(&mut self, name: &'static str, value: i64) {
-        self.numbers.insert(name, value);
+    pub fn set(&mut self, name: &str, value: i64) {
+        self.numbers.insert(name.to_owned(), value);
     }
 
-    pub fn toggle(&mut self, name: &'static str) {
+    pub fn toggle(&mut self, name: &str) {
         self.set(name, i64::from(!self.is(name)));
     }
 
@@ -62,8 +66,26 @@ impl Settings {
         self.texts.get(name).map_or("", String::as_str)
     }
 
-    pub fn set_text(&mut self, name: &'static str, value: &str) {
-        self.texts.insert(name, value.to_owned());
+    pub fn set_text(&mut self, name: &str, value: &str) {
+        self.texts.insert(name.to_owned(), value.to_owned());
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({ "numbers": self.numbers, "texts": self.texts })
+    }
+
+    /// Takes over what `value` has; everything else keeps its default.
+    pub fn read_json(&mut self, value: &Value) {
+        for (name, number) in storage::entries(&value["numbers"]) {
+            if let Some(number) = number.as_i64() {
+                self.set(name, number);
+            }
+        }
+        for (name, text) in storage::entries(&value["texts"]) {
+            if let Some(text) = text.as_str() {
+                self.set_text(name, text);
+            }
+        }
     }
 }
 
@@ -71,4 +93,21 @@ impl Settings {
 fn documents() -> String {
     let home = std::env::home_dir().unwrap_or_default();
     home.join("Documents").to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_come_back_from_json() {
+        let mut settings = Settings::default();
+        settings.set("fontSize", 16);
+        settings.set_text("font", "Georgia");
+        let mut read = Settings::default();
+        read.read_json(&settings.to_json());
+        assert!(read == settings);
+        read.read_json(&json!({ "numbers": { "fontSize": "big" }, "texts": 3 }));
+        assert!(read == settings);
+    }
 }

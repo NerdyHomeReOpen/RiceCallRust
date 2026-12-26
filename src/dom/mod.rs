@@ -11,3 +11,4 @@ mod text;
 
 pub use el::{Act, Anchor, El, Event, InputSpec, Run, div, icon, image, input, rich, select, textarea, txt};
 pub use run::{Dom, Inputs};
+pub use text::{set_base_size, set_metrics};

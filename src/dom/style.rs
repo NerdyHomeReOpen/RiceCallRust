@@ -50,7 +50,7 @@ pub struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
-            size: 13.0,
+            size: super::text::base_size(),
             color: Color32::BLACK,
             bold: false,
             italic: false,

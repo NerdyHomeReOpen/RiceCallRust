@@ -3,7 +3,14 @@
 //!
 //! A texture is uploaded the first time it is drawn, so unused images cost no memory beyond the binary.
 
-use std::{cell::RefCell, collections::HashMap, io::Cursor, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Cursor,
+    sync::Arc,
+    time::Duration,
+};
 
 use eframe::egui::{Color32, ColorImage, Context, Pos2, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
 use image::{AnimationDecoder, RgbaImage};
@@ -22,7 +29,7 @@ struct Loaded {
     size: Vec2,
 }
 
-const OWN_PREFIX: &str = "own/";
+pub const OWN_PREFIX: &str = "own/";
 
 thread_local! {
     static CACHE: RefCell<HashMap<(String, bool), Option<Arc<Loaded>>>> = RefCell::default();
@@ -40,6 +47,11 @@ fn bytes(name: &str) -> Option<&'static [u8]> {
 /// Larger pictures than this do not fit into the memory of every graphics card.
 const MAX_SIDE: u32 = 2048;
 
+#[cfg(test)]
+pub fn forget_own() {
+    OWN.with_borrow_mut(HashMap::clear);
+}
+
 /// Reads a picture file of any type the App accepts.
 pub fn decode(data: &[u8]) -> Option<RgbaImage> {
     let image = image::load_from_memory(data).ok()?;
@@ -50,18 +62,23 @@ pub fn decode(data: &[u8]) -> Option<RgbaImage> {
 /// Every pixel of a still picture.
 pub fn pixels(name: &str) -> Option<RgbaImage> {
     if name.starts_with(OWN_PREFIX) {
-        return OWN.with_borrow(|own| own.get(name).cloned());
+        if let Some(pixels) = OWN.with_borrow(|own| own.get(name).cloned()) {
+            return Some(pixels);
+        }
+        let pixels = crate::storage::load_picture(name)?;
+        OWN.with_borrow_mut(|own| own.insert(name.to_owned(), pixels.clone()));
+        return Some(pixels);
     }
     Some(image::load_from_memory_with_format(bytes(name)?, image::ImageFormat::Png).ok()?.into_rgba8())
 }
 
 /// Keeps a picture the user chose. The name works everywhere the name of an embedded picture does.
 pub fn add(pixels: RgbaImage) -> String {
-    OWN.with_borrow_mut(|own| {
-        let name = format!("{OWN_PREFIX}{}", own.len());
-        own.insert(name.clone(), pixels);
-        name
-    })
+    let mut hasher = DefaultHasher::new();
+    (pixels.dimensions(), pixels.as_raw()).hash(&mut hasher);
+    let name = format!("{OWN_PREFIX}{:016x}", hasher.finish());
+    OWN.with_borrow_mut(|own| own.insert(name.clone(), pixels));
+    name
 }
 
 fn upload(ctx: &Context, name: &str, mut pixels: RgbaImage, gray: bool, smooth: bool) -> TextureHandle {

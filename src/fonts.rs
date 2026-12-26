@@ -21,6 +21,9 @@ pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
 }
 
+/// The font of the settings, empty for the usual ones.
+static CHOSEN: Mutex<String> = Mutex::new(String::new());
+
 struct SystemFonts(Mutex<(Collection, SourceCache)>);
 
 fn can_render(font: &QueryFont, c: char) -> bool {
@@ -40,7 +43,9 @@ impl SystemFonts {
         let mut found = None;
         let mut query = collection.query(cache);
         let generic = [GenericFamily::SansSerif, GenericFamily::SystemUi, GenericFamily::Emoji, GenericFamily::Serif];
-        query.set_families(names.iter().map(|n| QueryFamily::Named(n)).chain(generic.map(QueryFamily::Generic)));
+        let chosen = CHOSEN.lock().unwrap().clone();
+        let chosen = Some(chosen.as_str()).filter(|name| !name.is_empty() && *family != FontFamily::Monospace);
+        query.set_families(chosen.iter().chain(names).map(|n| QueryFamily::Named(n)).chain(generic.map(QueryFamily::Generic)));
         query.set_attributes(Attributes::new(FontWidth::NORMAL, FontStyle::Normal, weight));
         query.set_fallbacks(FallbackKey::new(Script::from_bytes(*b"Hani"), Language::parse("zh-TW").ok().as_ref()));
         query.matches_with(|font| {
@@ -78,7 +83,37 @@ impl FontProvider for SystemFonts {
 pub fn install(ctx: &Context) {
     let collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
     let cache = SourceCache::new(SourceCacheOptions::default());
-    ctx.add_font_provider(Arc::new(SystemFonts(Mutex::new((collection, cache)))));
+    ctx.set_font_providers(vec![Arc::new(SystemFonts(Mutex::new((collection, cache))))]);
+}
+
+/// Uses `family` for all texts; an empty name goes back to the usual fonts.
+pub fn choose(ctx: &Context, family: &str) {
+    let is_new = std::mem::replace(&mut *CHOSEN.lock().unwrap(), family.to_owned()) != family;
+    if is_new {
+        crate::dom::set_metrics(measure(family).unwrap_or(ARIAL));
+        install(ctx);
+    }
+}
+
+/// Ascent, descent and line gap of a font for a size of 1.
+pub type Metrics = (f32, f32, f32);
+
+pub const ARIAL: Metrics = (0.905, 0.212, 0.033);
+
+fn measure(family: &str) -> Option<Metrics> {
+    let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+    let mut cache = SourceCache::new(SourceCacheOptions::default());
+    let mut found = None;
+    let mut query = collection.query(&mut cache);
+    query.set_families([QueryFamily::Named(family)]);
+    query.matches_with(|font| {
+        found = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok().map(|face| {
+            let metrics = face.metrics(skrifa::instance::Size::new(1.0), skrifa::instance::LocationRef::default());
+            (metrics.ascent, -metrics.descent, metrics.leading)
+        });
+        QueryStatus::Stop
+    });
+    found
 }
 
 /// Names of the installed font families in alphabetical order.
