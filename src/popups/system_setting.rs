@@ -15,6 +15,7 @@ use crate::{
     fonts,
     i18n::{t, tf},
     views::settings::Settings,
+    voice::devices::{self, Device},
 };
 
 const PAGES: [&str; 7] = ["basic-setting", "audio-setting", "voice-setting", "privacy-setting", "hot-key-setting", "sound-effect-setting", "update-setting"];
@@ -36,6 +37,10 @@ pub fn prepare(app: &mut App, window: &mut Window) {
     }
     app.inputs.set(window.key("recordSavePath"), settings.text("recordSavePath"));
     window.draft = Draft::Settings(Box::new(settings));
+    if app.has_devices {
+        app.store.input_devices = devices::microphones();
+        app.store.output_devices = devices::speakers();
+    }
 }
 
 fn change(app: &mut App, change: impl FnOnce(&mut Settings)) {
@@ -123,17 +128,21 @@ fn basic(window: &Window, settings: &Settings) -> El {
 }
 
 fn audio(app: &App, window: &Window, settings: &Settings) -> El {
-    let devices = |names: &[String], default: &str| {
-        let first = names.first().cloned().unwrap_or_else(|| t("unknown-device"));
-        std::iter::once(format!("{} ({first})", t(default))).chain(names.iter().cloned()).collect()
-    };
-    let device = |name: &'static str, names: Vec<String>| {
-        select("w-full min-w-0", names, settings.get(name) as usize, move |app, index| change(app, |settings| settings.set(name, index as i64)))
+    // The first line follows the computer; the setting of the others is the id of the device.
+    let device = |name: &'static str, devices: &[Device], usual: &str| {
+        let first = devices.first().map_or_else(|| t("unknown-device"), |device| device.name.clone());
+        let names = std::iter::once(format!("{} ({first})", t(usual))).chain(devices.iter().map(|device| device.name.clone())).collect();
+        let ids: Vec<String> = devices.iter().map(|device| device.id.clone()).collect();
+        let chosen = ids.iter().position(|id| id == settings.text(name)).map_or(0, |index| index + 1);
+        select("w-full min-w-0", names, chosen, move |app, index| {
+            let id = index.checked_sub(1).map_or("", |index| &ids[index]);
+            change(app, |settings| settings.set_text(name, id));
+        })
     };
     div("col")
         .child(heading("audio-setting"))
-        .child(field("input-device", device("inputAudioDevice", devices(&app.store.input_devices, "default-microphone"))))
-        .child(field("output-device", device("outputAudioDevice", devices(&app.store.output_devices, "default-speaker"))))
+        .child(field("input-device", device("inputAudioDevice", &app.store.input_devices, "default-microphone")))
+        .child(field("output-device", device("outputAudioDevice", &app.store.output_devices, "default-speaker")))
         .child(heading("record-setting"))
         .child(
             field(

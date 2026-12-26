@@ -3,6 +3,8 @@
 //! Screens only read [`Store`] and call its methods. Without a service [`fake`] fills it and changes apply right here;
 //! with one, [`live`] fills it from what the service sends, and changes are requests to it.
 
+use crate::voice::devices::Device;
+
 mod changes;
 mod fake;
 pub mod live;
@@ -422,8 +424,9 @@ pub struct Store {
     pub is_queue_controlled: bool,
     pub latency: u32,
     pub staff: Vec<Staff>,
-    pub input_devices: Vec<String>,
-    pub output_devices: Vec<String>,
+    /// Microphones and speakers, the usual one first.
+    pub input_devices: Vec<Device>,
+    pub output_devices: Vec<Device>,
 }
 
 /// The most characters a member may write in a channel at once.
@@ -549,5 +552,20 @@ impl Store {
     pub fn queue_position(&self) -> Option<usize> {
         let place = self.queue.iter().position(|id| *id == self.user.id)?.saturating_sub(self.queue_direct);
         Some(if self.current_channel().voice_mode == VoiceMode::Queue { place } else { 0 })
+    }
+
+    /// Only moderators may speak right now, and the user is none.
+    pub fn is_held_back(&self) -> bool {
+        self.is_queue_controlled && self.current_server().permission < permission::CHANNEL_MOD
+    }
+
+    /// Whether the user's voice should reach the channel.
+    pub fn has_microphone(&self) -> bool {
+        self.queue_position() == Some(0) && !self.is_held_back()
+    }
+
+    /// The service's name for a user, empty for made-up ones.
+    pub fn name_of(&self, id: Id) -> String {
+        self.live.as_ref().map_or_else(String::new, |live| live.ids.name(id).to_owned())
     }
 }

@@ -5,12 +5,20 @@ edition = "2024"
 publish = false
 description = "RiceCall desktop client UI prototype in pure Rust (mock data only)"
 
+[features]
+default = ["voice"]
+# Voice through Main Service. The first build downloads Google's WebRTC, 260 MB, from LiveKit's releases on GitHub.
+voice = ["dep:futures-core", "dep:futures-executor", "dep:libwebrtc"]
+
 [dependencies]
 cpal = "0.18.2"
 eframe = { version = "0.38", default-features = false, features = ["glow", "clipboard", "links", "wayland", "x11"] }
 # Same versions as egui uses, so nothing is built twice.
 fontique = { version = "0.13", default-features = false, features = ["system", "fontconfig-dlopen"] }
+futures-core = { version = "0.3", optional = true }
+futures-executor = { version = "0.3", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "webp"] }
+libwebrtc = { version = "0.5.2", optional = true }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 nanomp3 = "0.2.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }

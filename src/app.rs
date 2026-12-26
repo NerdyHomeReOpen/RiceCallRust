@@ -21,6 +21,7 @@ use crate::{
         menu::{Card, Menu},
         settings::Settings,
     },
+    voice::{Hardware, Voice},
 };
 
 pub const AUTH_SIZE: Vec2 = vec2(640.0, 480.0);
@@ -141,6 +142,9 @@ pub struct App {
     /// What is in the settings file.
     saved: Option<Value>,
     pub player: Player,
+    pub voice: Voice,
+    /// The devices of this computer are shown, not made-up ones.
+    pub has_devices: bool,
     tray: Option<Tray>,
     /// The main window is only in the tray.
     is_hidden: bool,
@@ -201,6 +205,8 @@ impl App {
             is_disclaimer_hidden: false,
             saved: None,
             player: Player::default(),
+            voice: Voice::default(),
+            has_devices: false,
             tray: None,
             is_hidden: false,
             is_speaking_key_pressed: false,
@@ -368,6 +374,8 @@ impl App {
     /// Sounds and the tray icon, which pictures and tests do without. Needs the main thread.
     pub fn connect_system(&mut self, ctx: &Context) {
         self.player = Player::start();
+        self.voice = Voice::start(ctx, Hardware::Computer);
+        self.has_devices = true;
         self.tray = Tray::new(ctx);
     }
 
@@ -638,6 +646,7 @@ impl eframe::App for App {
         self.now = ctx.input(|i| i.time);
         self.answer_tray(ctx);
         self.receive();
+        self.tell_voice();
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -651,6 +660,7 @@ impl eframe::App for App {
         self.show_popups(&ctx);
         views::tick(self, &ctx);
         self.watch_idle(&ctx);
+        self.tell_voice();
         if self.save_at > 0.0 {
             if self.now >= self.save_at {
                 self.save_at = 0.0;

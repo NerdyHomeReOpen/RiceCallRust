@@ -35,7 +35,7 @@ impl Default for Settings {
             ("fontSize", 13),
             ("micVolume", 100),
             ("speakerVolume", 100),
-            ("voiceThreshold", 20),
+            ("voiceThreshold", 1),
             ("updateCheckInterval", 1),
         ];
         Self {

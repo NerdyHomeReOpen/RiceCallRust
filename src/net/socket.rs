@@ -23,6 +23,7 @@ use super::http::{Address, Failure, Token};
 
 const HEARTBEAT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest wait before connecting again.
 const MAX_DELAY: Duration = Duration::from_secs(20);
 
@@ -44,7 +45,7 @@ type Stream = WebSocket<TcpStream>;
 
 enum Command {
     /// A new connection to write to.
-    Attach(Stream),
+    Attach(Box<Stream>),
     Detach,
     Raw(&'static str),
     Emit(&'static str, Vec<Value>, Option<Answer>),
@@ -79,6 +80,11 @@ impl Socket {
         let _ = self.commands.send(Command::Emit(event, payloads, None));
     }
 
+    /// Hands out something that asks the service and waits for the answer, for other threads.
+    pub fn asker(&self) -> Asker {
+        Asker { commands: self.commands.clone() }
+    }
+
     /// Tells the service that the user leaves and waits a moment for it to close the connection.
     pub fn leave(self) {
         self.has_left.store(true, Ordering::Relaxed);
@@ -86,6 +92,25 @@ impl Socket {
         let end = Instant::now() + Duration::from_secs(1);
         while !self.reader.is_finished() && Instant::now() < end {
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Asks the service over the connection. Not for the App's thread, because it waits.
+#[derive(Clone)]
+pub struct Asker {
+    commands: Sender<Command>,
+}
+
+impl Asker {
+    pub fn ask(&self, event: &'static str, payload: Value) -> Result<Value, Failure> {
+        let (sender, answer) = mpsc::channel();
+        let _ = self.commands.send(Command::Emit(event, vec![payload], Some(Box::new(move |value| drop(sender.send(value))))));
+        // A lost connection forgets its questions, which ends the wait early.
+        match answer.recv_timeout(ANSWER_TIMEOUT) {
+            Ok(mut answer) if answer["ok"] == true => Ok(answer["data"].take()),
+            Ok(answer) => Err(Failure::from_body(answer["error"]["status"].as_u64().unwrap_or(0) as u16, &answer["error"])),
+            Err(_) => Err(Failure::no_answer("message:request-timeout")),
         }
     }
 }
@@ -116,7 +141,7 @@ fn write(inbox: &Receiver<Command>, answers: &Answers, tell: &Arc<Tell>) {
         // A failed write shows in the reading thread, which connects again.
         match command {
             Command::Attach(new) => {
-                let new = stream.insert(new);
+                let new = stream.insert(*new);
                 beat_at = Instant::now();
                 for text in waiting.drain(..) {
                     let _ = new.send(Message::text(text));
@@ -223,7 +248,7 @@ fn read(mut stream: Stream, commands: &Sender<Command>, answers: &Answers, tell:
                 Some(Packet::Connected) => {
                     let Ok(writer) = writer_of(&stream) else { break End::Lost { was_connected: false } };
                     is_connected = true;
-                    let _ = commands.send(Command::Attach(writer));
+                    let _ = commands.send(Command::Attach(Box::new(writer)));
                     tell(Signal::Connected);
                 }
                 Some(Packet::Refused(failure)) => {
@@ -359,6 +384,35 @@ mod tests {
         let server = thread::spawn(move || text(&mut stream));
         socket.leave();
         assert_eq!(server.join().unwrap(), r#"42["disconnectUser"]"#);
+    }
+
+    #[test]
+    fn questions_wait_for_their_answers() {
+        let (listener, socket, told) = start();
+        let (mut stream, _) = accept(&listener);
+        stream.send(Message::text(r#"40{"sid":"y"}"#)).unwrap();
+        assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Connected));
+        let asker = socket.asker();
+        let answers = thread::spawn(move || [1, 2, 3].map(|number| asker.ask("question", json!(number))));
+        // The heartbeat asks too.
+        let question = |stream: &mut Stream| loop {
+            if let Some((id, _)) = text(stream).split_once("[\"question\"") {
+                break id[2..].to_owned();
+            }
+        };
+        for answer in [r#"{"ok":true,"data":{"id":"x"}}"#, r#"{"ok":false,"error":{"status":403,"message":"message:permission-denied"}}"#] {
+            let id = question(&mut stream);
+            stream.send(Message::text(format!("43{id}[{answer}]"))).unwrap();
+        }
+        // The third one is lost with the connection, long before the time is over.
+        question(&mut stream);
+        drop(stream);
+        let start = Instant::now();
+        let [first, second, third] = answers.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(first, Ok(json!({ "id": "x" })));
+        assert_eq!(second.unwrap_err().message, "message:permission-denied");
+        assert_eq!(third.unwrap_err().status, 0);
     }
 
     #[test]

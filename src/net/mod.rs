@@ -2,6 +2,7 @@
 
 pub mod http;
 pub mod session;
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
 mod socket;
 
 use std::{
@@ -19,7 +20,7 @@ use self::{
     http::{Address, Failure, Service},
     socket::Socket,
 };
-pub use self::socket::Signal;
+pub use self::socket::{Asker, Signal};
 use crate::app::App;
 
 /// The version of the App this one stands in for. The service refuses versions that are too old.
@@ -90,6 +91,11 @@ impl Link {
         {
             socket.emit(event, payloads);
         }
+    }
+
+    /// For questions over the connection, to be asked on another thread.
+    pub fn asker(&self) -> Option<Asker> {
+        self.socket.as_ref().map(Socket::asker)
     }
 
     pub fn get(&self, path: &'static str, query: Vec<(&'static str, String)>, then: impl FnOnce(&mut App, Result<Value, Failure>) + Send + 'static) {

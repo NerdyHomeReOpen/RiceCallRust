@@ -219,6 +219,10 @@ fn notice(kind: MessageKind, content: &str, at: i64) -> Message {
     Message { kind, sender: None, content: content.into(), at }
 }
 
+fn device(name: &str) -> Device {
+    Device { id: name.to_owned(), name: name.to_owned() }
+}
+
 pub fn store() -> Store {
     let people = people();
     let person = |id: Id| people[id as usize - 1].clone();
@@ -344,8 +348,8 @@ pub fn store() -> Store {
             Staff { title: "developer", contact: "Taro", ricecall: "", github: "NerdyHomeReOpen", discord: "0" },
             Staff { title: "machine-network", contact: "Nori", ricecall: "10004", github: "", discord: "" },
         ],
-        input_devices: ["內建麥克風", "USB 耳機麥克風"].map(Into::into).to_vec(),
-        output_devices: ["內建喇叭", "USB 耳機"].map(Into::into).to_vec(),
+        input_devices: ["內建麥克風", "USB 耳機麥克風"].map(device).to_vec(),
+        output_devices: ["內建喇叭", "USB 耳機"].map(device).to_vec(),
         friends,
         members,
         ..Default::default()

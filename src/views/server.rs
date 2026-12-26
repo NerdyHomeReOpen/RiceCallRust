@@ -121,7 +121,7 @@ fn status_line(app: &App) -> El {
         .child(
             div("relative min-w-[20px] min-h-[20px] ml-[8px] bg-[url('/channel/NetworkStatus.svg')] bg-no-repeat")
                 .bg_pos(-20.0 * column as f32, 0.0)
-                .title(format!("{}\n{}", tf("latency", &[&latency.to_string()]), tf("audio-latency", &["-"]))),
+                .title(format!("{}\n{}", tf("latency", &[&latency.to_string()]), tf("audio-latency", &[&app.voice.round_trip().to_string()]))),
         )
         .child(div("ml-[3px] truncate text-[14px] text-text-color-quinary").text(channel_name(&app.store.current_channel())))
 }
@@ -156,7 +156,7 @@ fn queue_tab(app: &App, member: &Member, place: i64) -> El {
     div("relative flex gap-[2px] items-center h-[25px] py-[2px] pr-[20px] mr-[5px] pl-[10px]")
         .key(id)
         .class(if app.selected == key { "bg-selected" } else { "hover:bg-hover" })
-        .child(voice_icon(member))
+        .child(voice_icon(app, member))
         .child(permission_icon(member.user.gender, member.permission))
         .child(div("text-text-color-quaternary").text(format!("{}.", place + 1)))
         .when(member.user.vip > 0, |el| el.child(vip_icon(member.user.vip)))
@@ -275,10 +275,10 @@ fn drop_members(app: &mut App, channel: Id) {
     }
 }
 
-fn voice_icon(member: &Member) -> El {
+fn voice_icon(app: &App, member: &Member) -> El {
     let column = if member.is_voice_muted {
         1
-    } else if member.is_speaking {
+    } else if member.is_speaking || app.is_talking(member.user.id) {
         2
     } else {
         3
@@ -304,7 +304,7 @@ fn member_tab(app: &App, member: &Member) -> El {
         .key(("member", id))
         .class(if app.selected == key { "bg-selected" } else { "hover:bg-hover" })
         .child(div("min-w-[12px] min-h-[12px] bg-[url('/channel/audioState.svg')] bg-no-repeat").bg_pos(if member.is_text_muted { 0.0 } else { -36.0 }, 0.0))
-        .child(voice_icon(member))
+        .child(voice_icon(app, member))
         .child(permission_icon(member.user.gender, member.permission))
         .when(member.user.vip > 0, |el| el.child(vip_icon(member.user.vip)))
         .child(div("truncate").class(name_color(member)).text(member.display_name()))
@@ -646,14 +646,14 @@ fn toolbar(app: &App, window: &Window) -> El {
                 .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.svg')] bg-no-repeat"))
                 .child(
                     div("relative flex gap-[5px] items-center")
-                        .child(volume(app, window, "micVolume", "mic-muted", "mic-volume-open", "bg-[url('/channel/Mic.svg')]", -16))
+                        .child(volume(app, window, "micVolume", "mic-volume-open", "bg-[url('/channel/Mic.svg')]", -16))
                         .child(
                             div("w-[8px] h-[8px] cursor-pointer bg-[url('/channel/triangle.svg')] bg-no-repeat bg-[position:0_0] rotate-180 hover:bg-[position:-9px_0] active:bg-[position:-18px_0]")
                                 .click(|app, _| app.win().set("mic-mode", 1)),
                         )
                         .when(window.is("mic-mode"), |el| el.child(mic_mode_menu(app))),
                 )
-                .child(volume(app, window, "speakerVolume", "speaker-muted", "speaker-volume-open", "bg-[url('/channel/speaker.svg')]", -18))
+                .child(volume(app, window, "speakerVolume", "speaker-volume-open", "bg-[url('/channel/speaker.svg')]", -18))
                 .child(
                     div("flex flex-row items-center")
                         .child(
@@ -705,20 +705,25 @@ fn mic_button(app: &App, window: &Window) -> El {
     } else {
         ("bg-[url('/channel/mic_state_menu.svg')]", "bg-[position:0_0]", "text-status-mic-idle text-[17px]", "take-mic")
     };
-    let icon = if is_taken {
-        // The picture rises with the voice; this version pretends one.
-        let level = ((app.now * 6.0).sin() * 3.0 + 4.0) as i32;
-        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_speaking_vol.svg')]").bg_pos(-24.0 * level.clamp(0, 9) as f32, 0.0)
+    let is_forbidden = app.store.member(app.store.user.id).is_some_and(|member| member.is_voice_muted);
+    let is_held_back = app.store.is_held_back();
+    let icon = if is_forbidden || is_held_back {
+        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_mic_state.svg')] bg-[position:-72px_0]")
+    } else if is_taken {
+        // The picture rises with the voice.
+        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_speaking_vol.svg')]").bg_pos(-24.0 * app.voice.step() as f32, 0.0)
     } else {
         div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_mic_state.svg')]").class(if is_queuing { "bg-[position:-24px_0]" } else { "bg-[position:0_0]" })
     };
     let hint = match place {
         None => String::new(),
-        Some(0) if !app.settings.is("isVoiceActivated") && !app.is_speaking_key_pressed => tf("press-key-to-speak", &[app.settings.text("defaultSpeakingKey")]),
-        Some(0) if window.is("mixing") => t("speaking-with-mix"),
-        Some(0) if window.is("mic-muted") => t("mic-muted"),
-        Some(0) => t("speaking"),
-        Some(place) => tf("in-queue-position", &[&place.to_string()]),
+        Some(place) if place > 0 => tf("in-queue-position", &[&place.to_string()]),
+        _ if is_forbidden => t("mic-forbidden"),
+        _ if is_held_back => t("mic-controlled"),
+        _ if !app.settings.is("isVoiceActivated") && !app.is_speaking_key_pressed => tf("press-key-to-speak", &[app.settings.text("defaultSpeakingKey")]),
+        _ if window.is("mixing") => t("speaking-with-mix"),
+        _ if app.settings.get("micVolume") == 0 => t("mic-muted"),
+        _ => t("speaking"),
     };
     div("flex items-center justify-between w-[154px] h-[50px] px-[10px] cursor-pointer bg-no-repeat bg-[position:0_2px] hover:bg-[position:-154px_2px] active:bg-[position:-308px_2px]")
         .class(background)
@@ -744,12 +749,12 @@ fn mic_button(app: &App, window: &Window) -> El {
 }
 
 /// A speaker or microphone picture whose volume column opens while the pointer is over it.
-fn volume(app: &App, window: &Window, setting: &'static str, muted: &'static str, open: &'static str, picture: &'static str, muted_x: i32) -> El {
+fn volume(app: &App, window: &Window, setting: &'static str, open: &'static str, picture: &'static str, muted_x: i32) -> El {
     let value = app.settings.get(setting) as f32 / 100.0;
     let icon = || {
         div("relative w-[18px] h-[18px] cursor-pointer")
             .child(div("absolute top-0 left-0 w-[18px] h-[18px] bg-no-repeat").class(picture))
-            .when(window.is(muted), |el| el.child(div("absolute top-0 left-0 w-[18px] h-[18px] bg-no-repeat").class(picture).bg_pos(muted_x as f32, 0.0)))
+            .when(value == 0.0, |el| el.child(div("absolute top-0 left-0 w-[18px] h-[18px] bg-no-repeat").class(picture).bg_pos(muted_x as f32, 0.0)))
     };
     let slider = div("w-[14px] h-[120px] my-[10px] cursor-pointer").paint(move |painter, rect| paint_volume(painter, rect, value)).drag(move |app, event| {
         let place = ((event.rect.bottom() - 7.0 - event.pos.y) / (event.rect.height() - 14.0)).clamp(0.0, 1.0);
@@ -765,7 +770,7 @@ fn volume(app: &App, window: &Window, setting: &'static str, muted: &'static str
         el.child(
             div("absolute bottom-[-3px] left-[-3px] z-1000 flex flex-col items-center justify-end w-[24px] p-[3px] bg-background rounded-[3px] shadow-box-shadow")
                 .child(slider)
-                .child(icon().click(move |app, _| app.win().toggle(muted))),
+                .child(icon().click(move |app, _| app.toggle_muted(setting))),
         )
     })
 }
@@ -781,7 +786,7 @@ fn paint_volume(painter: &eframe::egui::Painter, rect: Rect, value: f32) {
 fn mic_mode_menu(app: &App) -> El {
     let is_auto = app.settings.is("isVoiceActivated");
     let threshold = app.settings.get("voiceThreshold") as f32 / 100.0;
-    let loudness = ((app.now * 3.0).sin() * 0.25 + 0.35) as f32;
+    let loudness = app.voice.percent() as f32 / 100.0;
     let choice = |is_on: bool, value: i64| radio(is_on, move |app: &mut App, _: &Event| app.settings.set("isVoiceActivated", value));
     div("absolute right-0 bottom-full z-1000 flex flex-col gap-[5px] w-[250px] p-[10px] bg-background rounded-[3px] shadow-box-shadow")
         .child(div("").text(t("current-speaking-mode")))

@@ -17,6 +17,7 @@ mod text;
 mod theme;
 mod tray;
 mod views;
+mod voice;
 
 use net::http::Address;
 

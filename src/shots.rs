@@ -20,6 +20,7 @@ use crate::{
     net::http::Address,
     popups::{DialogKind, Popup},
     views,
+    voice::{Hardware, Pretend, Voice, devices},
 };
 
 /// What a scene shows: a screen of the main window or a popup.
@@ -83,6 +84,8 @@ struct Shooter {
     /// The main window is shown although a popup is open.
     is_main: bool,
     server: Option<Address>,
+    /// Stands for the microphone and the speaker, so that pictures neither listen nor make a noise.
+    sound: Arc<Pretend>,
     /// The window's pixels, once they have been read.
     picture: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
 }
@@ -114,6 +117,7 @@ pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>) -> efram
             is_saving: None,
             is_main: false,
             server,
+            sound: Default::default(),
             picture: Default::default(),
         }))
     };
@@ -135,6 +139,7 @@ impl Shooter {
         self.is_main = false;
         if let Some(server) = self.server.clone().filter(|_| name == "live") {
             self.app.use_service(server);
+            self.app.voice = Voice::start(ctx, Hardware::Pretend(self.sound.clone()));
         } else if !prepare(&mut self.app, ctx, name) {
             eprintln!("unknown scene {name}");
             return;
@@ -201,6 +206,8 @@ impl Shooter {
                 self.app.inputs.set("login/password", password);
                 self.app.log_in(ctx);
             }
+            // The user says something for so many seconds.
+            "say" => *self.sound.says.lock().unwrap() = devices::melody(number(1)),
             // Which window is seen: the front popup, or the main one behind it.
             "main" => self.is_main = true,
             "front" => self.is_main = false,
@@ -255,6 +262,7 @@ impl eframe::App for Shooter {
         }
         self.app.now = ctx.input(|i| i.time);
         self.app.receive();
+        self.app.tell_voice();
         let index = if self.is_main { 0 } else { self.app.popups().count() };
         self.app.main_size = if index > 0 { app::MAIN_SIZE } else { size };
         self.app.show(ui, index);

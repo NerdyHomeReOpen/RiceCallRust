@@ -11,7 +11,9 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 
 `--server` 後面可以接別的網址，但只接受這台電腦（`localhost`、`127.0.0.1`）。程式不含加密連線（TLS），所以也連不到外面的服務。
 
-需要 Rust 1.92 以上。Linux 還需要 `libxkbcommon` 與 OpenGL。
+需要 Rust 1.92 以上和 C++ 編譯器（macOS 是 Xcode，Windows 是 Visual Studio）。Linux 還需要 `libxkbcommon` 與 OpenGL。
+
+第一次編譯會從 LiveKit 的 GitHub 下載預先編好的 WebRTC（約 270 MB，解開後約 1.1 GB）。不需要語音時加上 `--no-default-features`，就不會下載。
 
 其他指令：
 
@@ -21,6 +23,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `cargo run -- --shots <資料夾> [場景…]` | 不開視窗，把畫面存成 PNG；場景後面可以接動作，例如 `server@menu:80:233,wait:0.2` |
 | `RICECALL_LOGIN=<帳號:密碼> cargo run -- --server --shots <資料夾> live@login,wait:1,main,save:home` | 登入後照步驟操作並存圖 |
 | `RICECALL_LOGINS=<帳號:密碼>,<帳號:密碼> cargo test two_people -- --ignored --nocapture` | 兩個帳號在測試用的 Main Service 上互動 |
+| `RICECALL_LOGINS=… cargo test a_voice_reaches -- --ignored --nocapture` | 一個帳號說話、另一個聽，比對聲音；不使用真的麥克風與喇叭 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖轉成 `assets/img` |
 | `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 9 種語言的文字 |
@@ -33,6 +36,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | --- | --- |
 | `src/data/` | 資料型別和 `Store`。畫面只透過 `changes.rs` 的方法改資料：有連線時送出事件，沒連線時直接改假資料（`fake.rs`） |
 | `src/net/` | HTTP、Socket.IO 與登入流程；收到的 JSON 由 `src/data/wire.rs` 和 `live.rs` 變成畫面用的型別 |
+| `src/voice/` | 麥克風、喇叭、說話偵測與 mediasoup 連線；自己的執行緒，畫面只說「應該是什麼狀態」 |
 | `src/views/` | 主視窗的畫面；每個畫面是「狀態 → 元素樹」的函式 |
 | `src/popups/` | 彈窗，每一種是一個獨立的系統視窗 |
 | `src/text/` | 訊息與公告的 HTML、Markdown，以及輸入框裡每個字的樣子 |
@@ -64,7 +68,9 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | pulldown-cmark | 解析 Markdown | MIT |
 | rfd | 系統的選檔、存檔視窗 | MIT |
 | serde_json | 讀寫設定、讀語言檔 | MIT 或 Apache-2.0 |
-| cpal | 播放聲音 | Apache-2.0 |
+| cpal | 麥克風與喇叭 | Apache-2.0 |
+| libwebrtc（可選） | 語音連線、Opus、抖動緩衝、回音消除、降噪 | Apache-2.0；內含的 WebRTC 是 BSD-3-Clause |
+| futures-core、futures-executor（可選） | 等待 libwebrtc 的結果 | MIT 或 Apache-2.0 |
 | nanomp3 | 解開 MP3 音效 | MIT 或 Apache-2.0 |
 | tray-icon（含 muda） | 系統匣圖示與選單（macOS、Windows） | MIT 或 Apache-2.0 |
 | sys-locale | 系統語言 | MIT 或 Apache-2.0 |

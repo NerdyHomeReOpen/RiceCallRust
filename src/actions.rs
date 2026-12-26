@@ -5,11 +5,15 @@ use eframe::egui::{Context, Event, Key, Modifiers};
 use crate::{
     app::{App, Screen},
     audio::Sound,
-    data::Status,
+    data::{Id, Status},
+    voice::{Dials, Wanted},
 };
 
 /// One press of the volume keys, in percent.
 const VOLUME_STEP: i64 = 4;
+
+/// The volume after a mute when the one before is not known.
+const VOLUME_AFTER_MUTE: i64 = 50;
 
 /// Name of a key as the browser's `KeyboardEvent.key` gives it.
 fn key_name(key: Key) -> String {
@@ -52,9 +56,9 @@ pub fn hot_keys(app: &mut App, ctx: &Context) {
         } else if is(app, "hotKeyDecreaseVolume") {
             app.change_speaker_volume(-VOLUME_STEP);
         } else if is(app, "hotKeyToggleSpeaker") {
-            app.main_window_mut().toggle("speaker-muted");
+            app.toggle_muted("speakerVolume");
         } else if is(app, "hotKeyToggleMicrophone") {
-            app.main_window_mut().toggle("mic-muted");
+            app.toggle_muted("micVolume");
         } else {
             continue;
         }
@@ -78,6 +82,48 @@ impl App {
             self.is_speaking_key_pressed = is_pressed;
             self.play(if is_pressed { Sound::StartSpeaking } else { Sound::StopSpeaking });
         }
+    }
+
+    /// Turns a volume to 0, or back to what it was.
+    pub fn toggle_muted(&mut self, volume: &str) {
+        let before = format!("{volume}BeforeMute");
+        let now = self.settings.get(volume);
+        if now == 0 {
+            let old = self.settings.get(&before);
+            self.settings.set(volume, if old > 0 { old } else { VOLUME_AFTER_MUTE });
+        } else {
+            self.settings.set(&before, now);
+            self.settings.set(volume, 0);
+        }
+        self.save_soon();
+    }
+
+    /// Tells the sound's threads how things should be.
+    pub fn tell_voice(&mut self) {
+        let settings = &self.settings;
+        let has_channel = self.screen == Screen::Server && self.store.server.is_some();
+        self.voice.want(Wanted {
+            is_taken: has_channel && self.store.has_microphone(),
+            microphone: settings.text("inputAudioDevice").to_owned(),
+            speaker: settings.text("outputAudioDevice").to_owned(),
+            has_echo_cancellation: settings.is("isEchoCancellationEnabled"),
+            has_noise_cancellation: settings.is("isNoiseCancellationEnabled"),
+            bitrate: if has_channel { self.store.current_channel().bitrate } else { 64_000 },
+        });
+        // Amplified, the microphone is five times as loud.
+        let full = if settings.is("isMicrophoneAmplificationEnabled") { 20.0 } else { 100.0 };
+        self.voice.turn(Dials {
+            microphone_volume: settings.get("micVolume") as f32 / full,
+            speaker_volume: settings.get("speakerVolume") as f32 / 100.0,
+            threshold: settings.get("voiceThreshold") as i32,
+            is_open: settings.is("isVoiceActivated") || self.is_speaking_key_pressed,
+            muted: self.muted.iter().map(|id| self.store.name_of(*id)).collect(),
+        });
+    }
+
+    /// Whether somebody can be heard right now; the others only with a service.
+    pub fn is_talking(&self, user: Id) -> bool {
+        if user == self.store.user.id { self.voice.is_talking() } else { self.voice.hears(&self.store.name_of(user)) }
     }
 
     fn change_speaker_volume(&mut self, by: i64) {

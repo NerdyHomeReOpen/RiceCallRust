@@ -1,0 +1,307 @@
+//! The sound of the voice groups: the microphone, the speaker and the connections of both.
+//!
+//! The App says how things should be, and a thread of its own makes them so, because devices and the service take time.
+//! With the feature `voice`, sound goes through Main Service; without it only the microphone can be tried out.
+
+mod clean;
+pub mod devices;
+mod level;
+mod microphone;
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
+mod mixer;
+#[cfg(feature = "voice")]
+mod room;
+#[cfg(feature = "voice")]
+mod sdp;
+#[cfg(feature = "voice")]
+mod sfu;
+
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
+    thread,
+    time::Duration,
+};
+
+use eframe::egui::Context;
+
+pub use self::devices::{Frame, Pretend};
+use self::{
+    devices::{BLOCK, Line},
+    microphone::Microphone,
+    mixer::Mixer,
+};
+use crate::net::Asker;
+
+/// How often the connections are looked at.
+const CHECK_EVERY: Duration = Duration::from_millis(500);
+
+/// Where sound comes from and goes to.
+#[derive(Clone)]
+pub enum Hardware {
+    /// The microphone and the speaker that the user chose.
+    Computer,
+    /// Neither is touched, for pictures and tests: they must not listen to a room or make a noise in it.
+    Pretend(Arc<Pretend>),
+}
+
+/// How things should be. The App says it again and again; only changes do something.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Wanted {
+    /// The user has the microphone.
+    pub is_taken: bool,
+    /// Ids of devices; empty for the usual ones.
+    pub microphone: String,
+    pub speaker: String,
+    pub has_echo_cancellation: bool,
+    pub has_noise_cancellation: bool,
+    pub bitrate: u32,
+}
+
+/// What the sound's threads look at for every piece of sound, and what they show.
+pub struct Shared {
+    microphone_volume: AtomicU32,
+    speaker_volume: AtomicU32,
+    threshold: AtomicI32,
+    /// No key has to be pressed to speak, or it is.
+    is_open: AtomicBool,
+    /// The users whom this one does not want to hear.
+    muted: Mutex<HashSet<String>>,
+
+    /// The loudness of the microphone while it is above the threshold, otherwise 0.
+    percent: AtomicI32,
+    is_talking: AtomicBool,
+    talking: Mutex<HashSet<String>>,
+    /// Milliseconds to the service and back.
+    round_trip: AtomicU32,
+    ctx: Context,
+}
+
+impl Shared {
+    fn new(ctx: &Context) -> Self {
+        Self {
+            microphone_volume: AtomicU32::new(1.0_f32.to_bits()),
+            speaker_volume: AtomicU32::new(1.0_f32.to_bits()),
+            threshold: AtomicI32::new(1),
+            is_open: AtomicBool::new(true),
+            muted: Default::default(),
+            percent: AtomicI32::new(0),
+            is_talking: AtomicBool::new(false),
+            talking: Default::default(),
+            round_trip: AtomicU32::new(0),
+            ctx: ctx.clone(),
+        }
+    }
+}
+
+/// Settings that work at once, without a new device or connection.
+pub struct Dials {
+    /// 1 leaves the sound as it is.
+    pub microphone_volume: f32,
+    pub speaker_volume: f32,
+    /// From 0 to 100.
+    pub threshold: i32,
+    pub is_open: bool,
+    /// Ids of the users whom this one does not want to hear.
+    pub muted: HashSet<String>,
+}
+
+enum Command {
+    Want(Wanted),
+    Enter(Asker, String),
+    Leave,
+    Add { user: String, producer: String },
+    Remove { producer: String },
+}
+
+/// The App's side. The default one does nothing.
+#[derive(Default)]
+pub struct Voice {
+    link: Option<(Sender<Command>, Arc<Shared>)>,
+    wanted: Wanted,
+}
+
+impl Voice {
+    pub fn start(ctx: &Context, hardware: Hardware) -> Self {
+        let (commands, inbox) = channel();
+        let shared = Arc::new(Shared::new(ctx));
+        let engine = Engine::new(shared.clone(), hardware);
+        let thread = thread::Builder::new().name("voice".into()).spawn(move || run(&inbox, engine));
+        Self { link: thread.is_ok().then_some((commands, shared)), wanted: Wanted::default() }
+    }
+
+    pub fn want(&mut self, wanted: Wanted) {
+        if self.wanted != wanted {
+            self.wanted = wanted.clone();
+            self.send(Command::Want(wanted));
+        }
+    }
+
+    pub fn turn(&self, dials: Dials) {
+        let Some((_, shared)) = &self.link else { return };
+        shared.microphone_volume.store(dials.microphone_volume.to_bits(), Relaxed);
+        shared.speaker_volume.store(dials.speaker_volume.to_bits(), Relaxed);
+        shared.threshold.store(dials.threshold, Relaxed);
+        shared.is_open.store(dials.is_open, Relaxed);
+        *shared.muted.lock().unwrap() = dials.muted;
+    }
+
+    /// The service let the user into a channel, or tells it again after a lost connection.
+    pub fn enter(&self, asker: Asker, channel: &str) {
+        self.send(Command::Enter(asker, channel.to_owned()));
+    }
+
+    pub fn leave(&self) {
+        self.send(Command::Leave);
+    }
+
+    /// Somebody else in the channel has taken the microphone.
+    pub fn add(&self, user: &str, producer: &str) {
+        self.send(Command::Add { user: user.to_owned(), producer: producer.to_owned() });
+    }
+
+    pub fn remove(&self, producer: &str) {
+        self.send(Command::Remove { producer: producer.to_owned() });
+    }
+
+    /// How loud the user speaks, from 0 to 100. 0 means that nothing is sent.
+    pub fn percent(&self) -> i32 {
+        self.link.as_ref().map_or(0, |(_, shared)| shared.percent.load(Relaxed))
+    }
+
+    pub fn step(&self) -> i32 {
+        level::step(self.percent())
+    }
+
+    pub fn is_talking(&self) -> bool {
+        self.link.as_ref().is_some_and(|(_, shared)| shared.is_talking.load(Relaxed))
+    }
+
+    /// Whether another user can be heard right now.
+    pub fn hears(&self, user: &str) -> bool {
+        self.link.as_ref().is_some_and(|(_, shared)| shared.talking.lock().unwrap().contains(user))
+    }
+
+    /// Milliseconds to the service and back for sound; 0 without a connection.
+    pub fn round_trip(&self) -> u32 {
+        self.link.as_ref().map_or(0, |(_, shared)| shared.round_trip.load(Relaxed))
+    }
+
+    fn send(&self, command: Command) {
+        if let Some((commands, _)) = &self.link {
+            let _ = commands.send(command);
+        }
+    }
+}
+
+fn run(commands: &Receiver<Command>, mut engine: Engine) {
+    loop {
+        // Without a connection there is nothing to look after.
+        let command = if engine.is_connected() { commands.recv_timeout(CHECK_EVERY) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        match command {
+            Ok(command) => engine.obey(command),
+            Err(RecvTimeoutError::Timeout) => engine.check(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Where the user's sound goes: nowhere, or to the channel.
+type Outlet = Arc<Mutex<Option<Box<dyn FnMut(&[Frame; BLOCK]) + Send>>>>;
+
+/// Holds the devices and the connections, on a thread of its own.
+struct Engine {
+    shared: Arc<Shared>,
+    hardware: Hardware,
+    wanted: Wanted,
+    microphone: Option<Microphone>,
+    outlet: Outlet,
+    mixer: Arc<Mixer>,
+    speaker: Option<Line>,
+    #[cfg(feature = "voice")]
+    room: Option<room::Room>,
+}
+
+impl Engine {
+    fn new(shared: Arc<Shared>, hardware: Hardware) -> Self {
+        Self {
+            mixer: Arc::new(Mixer::new(shared.clone())),
+            shared,
+            hardware,
+            wanted: Wanted::default(),
+            microphone: None,
+            outlet: Default::default(),
+            speaker: None,
+            #[cfg(feature = "voice")]
+            room: None,
+        }
+    }
+
+    fn obey(&mut self, command: Command) {
+        match command {
+            Command::Want(wanted) => self.want(wanted),
+            Command::Enter(asker, channel) => self.enter(asker, channel),
+            Command::Leave => self.leave(),
+            Command::Add { user, producer } => self.add(&user, &producer),
+            Command::Remove { producer } => self.remove(&producer),
+        }
+        self.tend_speaker();
+    }
+
+    fn want(&mut self, new: Wanted) {
+        let old = std::mem::replace(&mut self.wanted, new.clone());
+        if (Wanted { speaker: old.speaker.clone(), bitrate: old.bitrate, ..new.clone() }) != old {
+            self.mixer.set_echo(None);
+            self.microphone = None;
+            if new.is_taken {
+                self.open_microphone();
+            }
+        }
+        if old.speaker != new.speaker {
+            self.speaker = None;
+        }
+        self.change_sending(&old);
+    }
+
+    fn open_microphone(&mut self) {
+        match Microphone::open(&self.hardware, &self.wanted, self.shared.clone(), self.outlet.clone()) {
+            Ok(microphone) => {
+                self.mixer.set_echo(self.wanted.has_echo_cancellation.then(|| microphone.echo()));
+                self.microphone = Some(microphone);
+            }
+            Err(error) => eprintln!("the microphone cannot be used: {error}"),
+        }
+    }
+
+    /// The speaker runs only while there is somebody to hear.
+    fn tend_speaker(&mut self) {
+        let has_talkers = !self.mixer.talkers.lock().unwrap().is_empty();
+        if has_talkers && self.speaker.is_none() {
+            let mixer = self.mixer.clone();
+            match devices::play(&self.hardware, &self.wanted.speaker, move |frames| mixer.give(frames)) {
+                Ok(speaker) => self.speaker = Some(speaker),
+                Err(error) => eprintln!("the speaker cannot be used: {error}"),
+            }
+        } else if !has_talkers {
+            self.speaker = None;
+        }
+    }
+}
+
+/// Without the connections there is no channel to talk to.
+#[cfg(not(feature = "voice"))]
+impl Engine {
+    fn enter(&mut self, _: Asker, _: String) {}
+    fn leave(&mut self) {}
+    fn add(&mut self, _: &str, _: &str) {}
+    fn remove(&mut self, _: &str) {}
+    fn change_sending(&mut self, _: &Wanted) {}
+    fn check(&mut self) {}
+    fn is_connected(&self) -> bool {
+        false
+    }
+}

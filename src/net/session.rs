@@ -86,6 +86,7 @@ impl App {
     pub fn log_out(&mut self, ctx: &Context, why: Option<&Failure>) {
         if let Some(live) = self.store.live.take() {
             live.link.leave(false);
+            self.voice.leave();
             self.inbox = None;
             self.store = Store::signed_out(std::mem::take(&mut self.store));
         }
@@ -170,6 +171,15 @@ impl App {
     fn on_event(&mut self, name: &str, payloads: &[Value]) {
         let first = payloads.first().unwrap_or(&Value::Null);
         match name {
+            "joinSfuChannel" => {
+                let asker = self.store.live.as_ref().and_then(|live| live.link.asker());
+                if let (Some(asker), Some(channel)) = (asker, first["channelId"].as_str()) {
+                    self.voice.enter(asker, channel);
+                }
+            }
+            "leaveSfuChannel" => self.voice.leave(),
+            "sfuProducerAdd" => self.voice.add(first["userId"].as_str().unwrap_or_default(), first["producerId"].as_str().unwrap_or_default()),
+            "sfuProducerRemove" => self.voice.remove(first["producerId"].as_str().unwrap_or_default()),
             "tokenUpdate" => {
                 if let (Some(live), Some(token)) = (&self.store.live, first["token"].as_str()) {
                     *live.link.service.token.lock().unwrap() = token.to_owned();
@@ -575,7 +585,7 @@ mod tests {
         io::{ErrorKind, Read, Write},
         net::{Shutdown, TcpListener, TcpStream},
         sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicBool, Ordering},
         },
         thread,
@@ -583,7 +593,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time};
+    use crate::{
+        data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time},
+        voice::{Frame, Hardware, Pretend, Voice, devices},
+    };
 
     impl App {
         fn member_named(&self, name: &str) -> Option<&Member> {
@@ -656,13 +669,21 @@ mod tests {
         fn turn(&mut self) {
             self.app.now = self.start.elapsed().as_secs_f64();
             self.app.receive();
+            self.app.tell_voice();
+        }
+
+        /// Gives the person a pretended microphone and speaker; what they hear is kept.
+        fn talk(&mut self, says: &[Frame]) -> Arc<Pretend> {
+            let sound = Arc::new(Pretend { says: Mutex::new(says.to_vec()), heard: Some(Mutex::default()) });
+            self.app.voice = Voice::start(&Context::default(), Hardware::Pretend(sound.clone()));
+            sound
         }
 
         #[track_caller]
         fn enter(&mut self, number: &str) {
             self.wait("the voice group", |app| app.store.servers.iter().any(|server| server.display_id == number));
             assert!(self.app.enter_number(number));
-            self.wait("being in the voice group", |app| app.screen == Screen::Server && app.joining.is_none() && !app.store.channels.is_empty() && !app.store.members.is_empty());
+            self.wait("being in the voice group", |app| app.screen == Screen::Server && app.joining.is_none() && app.store.channel_by_id(app.store.channel).is_some() && !app.store.members.is_empty());
         }
 
         #[track_caller]
@@ -1072,12 +1093,109 @@ mod tests {
         assert!(person.app.screen == Screen::Login && person.says("example.com"));
     }
 
+    /// Finds the melody in what was heard: where it starts, how alike it is and how many notes are the same.
+    fn compare(said: &[Frame], heard: &[Frame]) -> (usize, f64, usize) {
+        let alike = |start: usize, step: usize| {
+            let (mut both, mut a, mut b) = (0.0, 0.0, 0.0);
+            for (said, heard) in said.iter().zip(&heard[start..]).step_by(step) {
+                for side in 0..2 {
+                    let (said, heard) = (f64::from(said[side]), f64::from(heard[side]));
+                    (both, a, b) = (both + said * heard, a + said * said, b + heard * heard);
+                }
+            }
+            both / (a * b).sqrt().max(1e-9)
+        };
+        let best = |places: std::ops::Range<usize>, by: usize, step: usize| places.step_by(by).max_by(|a, b| alike(*a, step).total_cmp(&alike(*b, step))).unwrap();
+        let rough = best(0..heard.len() - said.len(), 12, 60);
+        let start = best(rough.saturating_sub(24)..(rough + 24).min(heard.len() - said.len()), 1, 4);
+        // The height of a tone is how often it rises through zero.
+        let length = 12_000;
+        let height = |frames: &[Frame], side: usize| frames.windows(2).filter(|pair| pair[0][side] <= 0.0 && pair[1][side] > 0.0).count();
+        let places = (0..said.len() / length).flat_map(|note| [0, 1].map(|side| (note * length + 1200, side)));
+        let same = places.filter(|(place, side)| height(&said[*place..place + 9600], *side).abs_diff(height(&heard[start + place..start + place + 9600], *side)) <= 1).count();
+        (start, alike(start, 1), same)
+    }
+
+    /// `cargo test a_voice_reaches -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn a_voice_reaches_the_others() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
+        let (says, hears) = (a.talk(&[]), b.talk(&[]));
+        a.enter("80000001");
+        b.enter("80000001");
+        let place = a.app.store.current_channel().name;
+        if b.app.store.current_channel().name != place {
+            let id = b.app.store.channels.iter().find(|channel| channel.name == place).unwrap().id;
+            b.app.store.enter_channel(id, None);
+            b.wait("being in the same channel", |app| app.store.channel == id);
+        }
+        let name = a.app.store.user.name.clone();
+        b.wait("seeing the other", |app| app.member_named(&name).is_some());
+        let speaker = b.app.member_named(&name).unwrap().user.id;
+        assert!(!b.app.is_talking(speaker));
+
+        // The microphone brings the connection, and the voice shows on both sides.
+        a.app.store.toggle_mic();
+        a.wait("the microphone", |app| app.store.has_microphone());
+        a.wait("the connection for speaking", |app| app.voice.round_trip() > 0);
+        b.wait("the connection for hearing", |app| app.voice.round_trip() > 0);
+        let melody = devices::melody(4.0);
+        *says.says.lock().unwrap() = melody.clone();
+        a.wait("the own voice", |app| app.voice.is_talking() && app.voice.step() > 0);
+        b.wait("the voice of the other", |app| app.is_talking(speaker));
+        b.wait("silence again", |app| !app.is_talking(speaker));
+        let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
+        let (start, alike, same) = compare(&melody, &heard);
+        println!("heard {:.1} s; the melody starts after {} ms, {:.1} % alike, {same} of 32 notes", heard.len() as f32 / 48_000.0, start / 48, alike * 100.0);
+        assert!(same >= 30, "{same} of 32 notes");
+
+        // Who is muted here is not heard, and neither is who has given back the microphone.
+        b.app.muted.insert(speaker);
+        *says.says.lock().unwrap() = devices::melody(1.0);
+        a.wait("speaking again", |app| app.voice.is_talking());
+        for _ in 0..5 {
+            b.settle();
+            assert!(!b.app.is_talking(speaker));
+        }
+        b.app.muted.clear();
+        a.app.store.toggle_mic();
+        a.wait("being without the microphone", |app| !app.store.has_microphone() && !app.voice.is_talking());
+        let quiet = |sound: &Pretend| sound.heard.as_ref().unwrap().lock().unwrap().len();
+        b.settle();
+        b.wait("the speaker at rest", |_| {
+            let before = quiet(&hears);
+            thread::sleep(Duration::from_millis(50));
+            quiet(&hears) == before
+        });
+        // In another channel it goes on.
+        for person in [&mut a, &mut b] {
+            let id = person.app.store.channels.iter().find(|channel| channel.name == "聊天").unwrap().id;
+            person.app.store.enter_channel(id, None);
+            person.wait("the other channel", |app| app.store.channel == id);
+        }
+        a.app.store.toggle_mic();
+        a.wait("the microphone in the other channel", |app| app.store.has_microphone());
+        *says.says.lock().unwrap() = devices::melody(3.0);
+        b.wait("the voice in the other channel", |app| app.is_talking(speaker));
+
+        a.app.store.leave_server();
+        a.wait("being out", |app| app.store.server.is_none());
+        a.wait("no connection", |app| app.voice.round_trip() == 0);
+        b.wait("silence without the other", |app| !app.is_talking(speaker));
+        b.app.store.leave_server();
+        b.wait("being out", |app| app.store.server.is_none());
+    }
+
     /// The other side for taking pictures: signs in as the second account, talks for a while and leaves.
     #[test]
     #[ignore = "needs the test stack"]
     fn companion() {
         let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
         let mut person = Person::sign_in(logins.split_once(',').expect("two accounts").1);
+        person.talk(&devices::melody(25.0));
         person.enter("80000001");
         person.app.store.toggle_mic();
         let me = person.app.store.user.id;
