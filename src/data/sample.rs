@@ -6,9 +6,11 @@ use super::{permission::*, time::now, *};
 /// 2026-12-28 22:52:40 in Taipei, where the pictures were taken.
 const AT: i64 = 1798469560;
 const HOUR: i64 = 60 * 60;
+/// Most of the pictures were taken a little earlier.
+pub const NOW: i64 = AT - 22 * 60 - 10;
 
 pub fn badge(name: &str) -> Badge {
-    Badge { name: name.into(), description: "這是徽章的說明".into(), icon: "im/IMLogo.png".into() }
+    Badge { name: name.into(), description: "這是徽章的說明".into(), icon: "default/userAvatar.webp".into() }
 }
 
 fn user(id: Id, name: &str, level: u32) -> User {
@@ -93,6 +95,7 @@ fn member(user: User, permission: u8) -> Member {
         contribution: 2500,
         joined_at: AT,
         channel: Some(2),
+        entered_at: 0,
         is_text_muted: false,
         is_voice_muted: false,
         is_speaking: false,
@@ -163,6 +166,14 @@ pub fn store() -> Store {
             Application { sender: first, description: "你好".into(), at: AT },
             Application { sender: second, description: "很長的附言，看看它會不會換行，".repeat(8), at: AT - 6000 },
         ],
+        member_applications: (21..=27)
+            .rev()
+            .map(|id| {
+                let long = "我想加入這個群，因為我每天都在這裡和朋友聊天 ".repeat(8);
+                let text = if id == 23 { long } else { "想加入會員 I would like to become a member".into() };
+                Application { sender: user(id, &format!("QA使用者{id}"), 12), description: text, at: AT - 36 * HOUR }
+            })
+            .collect(),
         invitations: vec![Invitation { server: 1, description: "歡迎".into(), at: AT }, Invitation { server: 2, description: "歡迎".into(), at: AT - 6000 }],
         announcements: vec![announcement("更新公告", 1), announcement("活動公告", 2)],
         servers: servers(),

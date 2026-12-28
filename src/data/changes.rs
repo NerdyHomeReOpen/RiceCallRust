@@ -450,8 +450,10 @@ impl Store {
         if from == Some(to) || self.channel_by_id(to).is_none_or(|channel| channel.visibility == Visibility::Readonly) {
             return;
         }
+        let last = self.members.iter().map(|member| member.entered_at).max().unwrap_or(0);
         if let Some(member) = self.member_mut(user) {
             member.channel = Some(to);
+            member.entered_at = (last + 1).max(time::now() * 1000);
         }
         if user == self.user.id {
             self.channel = to;
@@ -623,6 +625,7 @@ impl Store {
                 contribution: 0,
                 joined_at: time::now(),
                 channel: None,
+                entered_at: 0,
                 is_text_muted: false,
                 is_voice_muted: false,
                 is_speaking: false,
@@ -659,7 +662,9 @@ impl Store {
 
     pub fn move_in_queue(&mut self, id: Id, from: usize, to: usize) {
         if !self.send_to_queue("moveUserQueuePosition", id, Some(to as i64)) {
-            self.queue.swap(from, to);
+            let start = self.queue_direct;
+            let member = self.queue.remove(start + from);
+            self.queue.insert(start + to, member);
         }
     }
 
@@ -713,6 +718,35 @@ mod tests {
 
     fn sent(store: &Store) -> Vec<(&'static str, Vec<Value>)> {
         store.live.as_ref().unwrap().link.sent.take()
+    }
+
+    #[test]
+    fn the_others_move_up_when_someone_becomes_second_in_the_queue() {
+        let mut store = crate::data::sample_store();
+        store.queue = vec![10, 201, 202, 203];
+        store.move_in_queue(203, 3, 1);
+        assert_eq!(store.queue, [10, 203, 201, 202]);
+    }
+
+    #[test]
+    fn who_came_last_into_a_channel_stands_first() {
+        let mut store = crate::data::sample_store();
+        let names = |store: &Store, channel: Id| store.members_in(channel).iter().map(|member| member.user.id).collect::<Vec<_>>();
+        assert_eq!(names(&store, 2), [10, 201, 202, 203, 204]);
+        store.move_member(202, 3);
+        store.move_member(201, 3);
+        store.move_member(203, 3);
+        assert_eq!(names(&store, 3), [203, 201, 202]);
+
+        let mut store = session();
+        for (id, at) in [("x", 2_000), ("y", 3_000)] {
+            store.receive("serverOnlineMemberAdd", &[json!({ "data": { "userId": id, "name": id, "currentChannelId": "c2", "properties": { "serverId": "s", "lastJoinChannelAt": at } } })]);
+        }
+        let place = |store: &Store, name: &str| store.members.iter().position(|member| member.user.name == name);
+        assert!(place(&store, "x") < place(&store, "y"));
+        let channel = store.members.iter().find(|member| member.user.name == "x").unwrap().channel.unwrap();
+        let order: Vec<&str> = store.members_in(channel).iter().map(|member| member.user.name.as_str()).filter(|name| ["x", "y"].contains(name)).collect();
+        assert_eq!(order, ["y", "x"]);
     }
 
     #[test]

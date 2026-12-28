@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 
 use super::{
-    el::{Act, Run},
+    el::{Act, Run, Stand},
     style::{Align, Computed, LineHeight, Scopes, Target, TextStyle, When, sheet},
 };
 use crate::{
@@ -230,6 +230,9 @@ impl Shaped {
                 }
             }
         }
+        if let Some(shadow) = style.shadow {
+            painter.galley_with_override_text_color(pos + vec2(0.0, 1.0), self.galley.clone(), shadow.gamma_multiply(opacity));
+        }
         painter.galley_with_override_text_color(pos, self.galley.clone(), style.color.gamma_multiply(opacity));
     }
 }
@@ -298,13 +301,18 @@ pub fn flow(ctx: &Context, runs: &[Run], base: &TextStyle, width: f32) -> Flow {
                 lines.push(Vec::new());
                 x = 0.0;
             }
-            Run::Image { size, .. } => {
+            Run::Image { size, stand, .. } => {
+                let room = match stand {
+                    Stand::Letters => 0.0,
+                    Stand::Top(shift) => shift.x,
+                    Stand::Mark { after, .. } => *after,
+                };
                 if x > 0.0 && x + size.x > width {
                     lines.push(Vec::new());
                     x = 0.0;
                 }
-                x += size.x;
-                lines.last_mut().unwrap().push(Item { run: index, text: None, size: *size });
+                x += size.x + room;
+                lines.last_mut().unwrap().push(Item { run: index, text: None, size: *size + vec2(room, 0.0) });
             }
             Run::Text { text, classes, .. } => {
                 let (style, _) = run_style(classes, base);
@@ -334,30 +342,43 @@ pub fn flow(ctx: &Context, runs: &[Run], base: &TextStyle, width: f32) -> Flow {
         }
     }
 
+    // The letters themselves begin here above their line, without the room between lines.
+    let letters_top = latin(base.size * SCALE.get()).0 / SCALE.get();
     let (mut pieces, mut y, mut widest) = (Vec::new(), 0.0, 0.0f32);
     for line in lines {
         let line_width: f32 = line.iter().map(|item| item.size.x).sum();
-        let text_height = line.iter().filter_map(|item| item.text.as_ref()).map(|(text, style)| line_height(text, style)).fold(0.0, f32::max);
-        let empty_height = if line.is_empty() { line_height("", base) } else { 0.0 };
-        let height = line.iter().map(|item| item.size.y).fold(text_height.max(empty_height), f32::max);
+        // How far each part goes above and below the line on which the letters stand.
+        let reach = |item: &Item| match (&item.text, &runs[item.run]) {
+            (Some((text, style)), _) => (baseline(text, style), line_height(text, style) - baseline(text, style)),
+            (_, Run::Image { size, stand: Stand::Letters, .. }) => (size.y, 0.0),
+            (_, Run::Image { size, stand: Stand::Top(_), .. }) => (letters_top, size.y - letters_top),
+            _ => (0.0, 0.0),
+        };
+        // An empty line, and one with only small letters or pictures, is as high as one with text of the usual size.
+        let usual = (baseline("", base), line_height("", base) - baseline("", base));
+        let (above, below) = line.iter().map(reach).fold(usual, |a, b| (a.0.max(b.0), a.1.max(b.1)));
         let mut x = match base.align {
             _ if !width.is_finite() => 0.0,
             Align::Left => 0.0,
             Align::Center => (width - line_width) / 2.0,
             Align::Right => width - line_width,
         };
-        let line_base = line.iter().filter_map(|item| item.text.as_ref()).map(|(text, style)| baseline(text, style)).fold(0.0, f32::max);
         for item in line {
-            let (top, item_height) = match &item.text {
-                Some((text, style)) => ((height - text_height) / 2.0 + line_base - baseline(text, style), line_height(text, style)),
-                None => ((height - item.size.y) / 2.0, item.size.y),
-            };
-            let rect = Rect::from_min_size(pos2(x, y + top), vec2(item.size.x, item_height));
+            let mut corner = pos2(x, y + above - reach(&item).0);
+            let mut size = vec2(item.size.x, item.text.as_ref().map_or(item.size.y, |(text, style)| line_height(text, style)));
+            if let Run::Image { size: picture, stand, .. } = &runs[item.run] {
+                size = *picture;
+                match stand {
+                    Stand::Letters => {}
+                    Stand::Top(shift) => corner += *shift,
+                    Stand::Mark { top, .. } => corner.y = y + top,
+                }
+            }
             x += item.size.x;
-            pieces.push(Piece { rect, run: item.run, text: item.text });
+            pieces.push(Piece { rect: Rect::from_min_size(corner, size), run: item.run, text: item.text });
         }
         widest = widest.max(line_width);
-        y += height;
+        y += above + below;
     }
     Flow { pieces, size: vec2(widest, y) }
 }
@@ -371,8 +392,8 @@ impl Flow {
             let area = piece.rect.translate(rect.min.to_vec2());
             let hovered = pointer.is_some_and(|(pos, _)| area.contains(pos));
             let is_link = match &runs[piece.run] {
-                Run::Text { click, .. } | Run::Image { click, .. } => click.is_some(),
-                Run::Break => false,
+                Run::Text { click, .. } => click.is_some(),
+                _ => false,
             };
             match (&piece.text, &runs[piece.run]) {
                 (Some((text, style)), Run::Text { classes, .. }) => {
@@ -399,12 +420,54 @@ impl Flow {
             if is_link && hovered {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 if pointer.is_some_and(|(_, click)| click)
-                    && let Run::Text { click, .. } | Run::Image { click, .. } = &mut runs[piece.run]
+                    && let Run::Text { click, .. } = &mut runs[piece.run]
                 {
                     clicked = click.take();
                 }
             }
         }
         clicked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(runs: Vec<Run>) -> Flow {
+        let ctx = Context::default();
+        let base = TextStyle { size: 12.0, line_height: LineHeight::Factor(1.5), ..Default::default() };
+        let mut result = None;
+        ctx.run_ui(Default::default(), |ui| result = Some(flow(ui.ctx(), &runs, &base, 200.0))).textures_delta.clear();
+        result.unwrap()
+    }
+
+    #[test]
+    fn pictures_stand_on_the_line_of_the_letters() {
+        // Letters stand 13 px below the top of an 18 px line.
+        let flow = lines(vec![Run::text("a", ""), Run::image("smiles/1.gif", vec2(19.0, 19.0))]);
+        assert_eq!(flow.size.y, 24.0);
+        assert_eq!(flow.pieces.iter().map(|piece| piece.rect.top()).collect::<Vec<_>>(), [6.0, 0.0]);
+    }
+
+    #[test]
+    fn a_mark_takes_room_beside_the_text_but_no_height() {
+        let plain = lines(vec![Run::text("a", "")]).size;
+        let marked = lines(vec![Run::mark("channel/NT_NOTIFY.png", 12.0, 3.0, -1.0), Run::text("a", "")]);
+        assert_eq!(marked.size, plain + vec2(15.0, 0.0));
+        assert_eq!(marked.pieces[0].rect, Rect::from_min_size(pos2(0.0, -1.0), vec2(12.0, 12.0)));
+    }
+
+    #[test]
+    fn a_line_height_that_is_no_whole_number_rounds_down() {
+        // In Chrome 12 px * 4 / 3 are a little less than 16 px, and so there is no whole pixel above the letters.
+        let style = run_style("leading-[calc(4/3)]", &TextStyle { size: 12.0, ..Default::default() }).0;
+        assert_eq!((baseline("a", &style), line_height("a", &style).round()), (11.0, 16.0));
+    }
+
+    #[test]
+    fn small_letters_do_not_make_a_line_lower() {
+        assert_eq!(lines(vec![Run::text("a", "text-[8px]")]).size.y, 18.0);
+        assert_eq!(lines(vec![Run::text("a", "text-[24px]")]).size.y, 36.0);
     }
 }

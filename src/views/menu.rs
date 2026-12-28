@@ -49,13 +49,15 @@ pub fn separator() -> Item {
 }
 
 impl Item {
+    /// What the item says, with a `*` when it is gray, or `-` for a line between items.
+    #[cfg(test)]
+    pub fn shown(&self) -> String {
+        if self.is_separator { "-".into() } else { format!("{}{}", self.label, if self.is_disabled { "*" } else { "" }) }
+    }
+
     pub fn icon(mut self, name: &'static str) -> Self {
         self.icon = name;
         self
-    }
-
-    pub fn checked(self, is_checked: bool) -> Self {
-        if is_checked { self.icon("ctrl/icon_menu_checked.png") } else { self }
     }
 
     pub fn disabled(mut self, is_disabled: bool) -> Self {
@@ -141,11 +143,6 @@ impl Menu {
         Self::new(Kind::Items(items), Anchor::At { pos: event.pos, is_right: true, is_down: true })
     }
 
-    /// A context menu over the pointer.
-    pub fn over_pointer(event: &Event, items: Vec<Item>) -> Self {
-        Self::new(Kind::Items(items), Anchor::At { pos: event.pos, is_right: true, is_down: false })
-    }
-
     pub fn below(event: &Event, items: Vec<Item>) -> Self {
         Self::new(Kind::Items(items), below(event.rect))
     }
@@ -157,7 +154,8 @@ impl Menu {
     }
 
     pub fn mic(event: &Event, items: Vec<Item>) -> Self {
-        Self::new(Kind::Mic(items), above(event.rect))
+        const SHADOW: f32 = 8.0;
+        Self::new(Kind::Mic(items), above(event.rect.translate(Vec2::new(-SHADOW, 0.0))))
     }
 
     pub fn status(event: &Event) -> Self {
@@ -169,7 +167,9 @@ impl Menu {
     }
 
     pub fn emoji(event: &Event, is_above: bool, picker: emoji::Picker) -> Self {
-        Self::new(Kind::Emoji(picker), if is_above { above(event.rect) } else { below(event.rect) })
+        const GAP: f32 = 6.0;
+        let button = event.rect.expand2(Vec2::new(0.0, GAP));
+        Self::new(Kind::Emoji(picker), if is_above { above(button) } else { below(button) })
     }
 
     pub fn emoji_mut(&mut self) -> Option<&mut emoji::Picker> {
@@ -357,7 +357,7 @@ fn member_card(member: &Member) -> El {
                 .child(
                     div("shrink-0 w-[157px] pl-[5px] leading-[16px]")
                         .child(div("h-[20px] truncate text-user-card-name").text(user.name.clone()))
-                        .child(div("line-clamp-3 break-words text-user-card-note").text(user.signature.clone())),
+                        .child(div("line-clamp-3 text-user-card-note").text(user.signature.clone())),
                 )
                 .child(widgets::level_icon(user, true)),
         )

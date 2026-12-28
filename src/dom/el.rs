@@ -24,8 +24,19 @@ pub type Paint = Box<dyn FnOnce(&Painter, Rect)>;
 pub enum Run {
     Text { text: String, classes: Cow<'static, str>, click: Option<Act> },
     /// `column` is the left edge of the part that is shown, in pixels of the picture; without it all of it is shown.
-    Image { name: String, size: Vec2, column: Option<f32>, click: Option<Act> },
+    Image { name: String, size: Vec2, column: Option<f32>, stand: Stand },
     Break,
+}
+
+/// How a picture stands in a line of text.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stand {
+    /// On the line on which the letters stand.
+    Letters,
+    /// From the top of the letters downwards, and then moved: `align-text-top` with `left` and `top`.
+    Top(Vec2),
+    /// Beside the text without making the line higher, so many pixels below its top. `after` is the room to the text.
+    Mark { top: f32, after: f32 },
 }
 
 impl Run {
@@ -38,12 +49,17 @@ impl Run {
     }
 
     pub fn image(name: impl Into<String>, size: Vec2) -> Self {
-        Self::Image { name: name.into(), size, column: None, click: None }
+        Self::Image { name: name.into(), size, column: None, stand: Stand::Letters }
     }
 
     /// One cell of a picture with several in a row.
-    pub fn cell(name: impl Into<String>, column: f32, size: Vec2) -> Self {
-        Self::Image { name: name.into(), size, column: Some(column), click: None }
+    pub fn cell(name: impl Into<String>, column: f32, size: Vec2, shift: Vec2) -> Self {
+        Self::Image { name: name.into(), size, column: Some(column), stand: Stand::Top(shift) }
+    }
+
+    /// A square picture in front of a text.
+    pub fn mark(name: impl Into<String>, side: f32, after: f32, top: f32) -> Self {
+        Self::Image { name: name.into(), size: Vec2::splat(side), column: None, stand: Stand::Mark { top, after } }
     }
 }
 
@@ -225,6 +241,13 @@ impl El {
     }
 
     /// Adds classes, e.g. those of a selected tab.
+    pub fn when_some<T>(self, value: Option<T>, change: impl FnOnce(Self, T) -> Self) -> Self {
+        match value {
+            Some(value) => change(self, value),
+            None => self,
+        }
+    }
+
     pub fn class(mut self, classes: &str) -> Self {
         if !classes.is_empty() {
             self.classes = format!("{} {classes}", self.classes).into();

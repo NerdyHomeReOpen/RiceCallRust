@@ -595,6 +595,6 @@ fn server_announcement(app: &App) -> El {
                 ),
         )
         .child(
-            div("flex flex-1 flex-col min-h-0 p-[10px] overflow-y-auto bg-background").child(markdown::view(&app.store.current_server().announcement)),
+            div("flex flex-1 flex-col min-h-0 p-[10px] overflow-y-auto bg-background").child(markdown::announcement(&app.store.current_server().announcement)),
         )
 }

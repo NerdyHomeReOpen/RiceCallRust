@@ -267,6 +267,7 @@ pub fn member(ids: &mut Ids, value: &Value, channel: Option<Id>) -> Member {
         contribution: number(&own["contribution"]),
         joined_at: seconds(&own["joinedAt"]),
         channel: ids.maybe(&value["currentChannelId"]),
+        entered_at: own["lastJoinChannelAt"].as_f64().unwrap_or(0.0) as i64,
         is_text_muted: is(&own["isTextMuted"]),
         is_voice_muted: is(&own["isVoiceMuted"]),
         is_speaking: false,

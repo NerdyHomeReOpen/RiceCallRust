@@ -8,7 +8,7 @@ use crate::voice::devices::Device;
 mod changes;
 mod fake;
 pub mod live;
-mod sample;
+pub mod sample;
 pub mod time;
 pub mod wire;
 
@@ -268,6 +268,8 @@ pub struct Member {
     pub contribution: u32,
     pub joined_at: i64,
     pub channel: Option<Id>,
+    /// When the member came into the channel, in milliseconds.
+    pub entered_at: i64,
     pub is_text_muted: bool,
     pub is_voice_muted: bool,
     pub is_speaking: bool,
@@ -451,8 +453,11 @@ impl Store {
         self.channel_by_id(self.channel).cloned().unwrap_or_default()
     }
 
-    pub fn members_in(&self, channel: Id) -> impl Iterator<Item = &Member> {
-        self.members.iter().filter(move |member| member.channel == Some(channel))
+    /// Who is in a channel; the one who came last stands first.
+    pub fn members_in(&self, channel: Id) -> Vec<&Member> {
+        let mut members: Vec<&Member> = self.members.iter().filter(|member| member.channel == Some(channel)).collect();
+        members.sort_by_key(|member| std::cmp::Reverse(member.entered_at));
+        members
     }
 
     pub fn online_count(&self) -> usize {

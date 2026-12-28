@@ -21,7 +21,7 @@ struct Group<'a> {
     contents: Vec<&'a str>,
 }
 
-/// `is_channel` adds permission icons and the menu of a member.
+/// `is_channel` is for the messages in a channel, whose lines are closer; the others are those of a conversation.
 pub fn view<'a>(messages: impl Iterator<Item = &'a Message>, is_channel: bool) -> El {
     let mut groups: Vec<Group> = Vec::new();
     for message in messages {
@@ -35,41 +35,68 @@ pub fn view<'a>(messages: impl Iterator<Item = &'a Message>, is_channel: bool) -
             _ => groups.push(Group { first: message, contents: vec![&message.content] }),
         }
     }
-    div("relative flex flex-1 flex-col gap-[5px] min-w-0 max-w-full").children(groups.into_iter().map(|group| match &group.first.sender {
-        Some(sender) => from_sender(sender, &group, is_channel),
-        None => notice(group.first),
-    }))
+    let mut before: Option<bool> = None;
+    let rows = groups.into_iter().map(|group| {
+        let is_notice = group.first.sender.is_none();
+        // Notices stand apart from each other and a little more from messages.
+        let gap = match before.replace(is_notice) {
+            Some(before) if is_channel && before != is_notice => "mt-[6px]",
+            Some(true) if is_channel && is_notice => "mt-[3px]",
+            _ => "",
+        };
+        let row = match &group.first.sender {
+            Some(sender) if is_channel => in_channel(sender, &group),
+            Some(sender) => in_conversation(sender, &group),
+            None => notice(group.first, is_channel),
+        };
+        row.class(gap)
+    });
+    div("relative flex flex-1 flex-col shrink-0 min-w-0 max-w-full").class(if is_channel { "channel-log" } else { "gap-[5px]" }).children(rows)
 }
 
-fn from_sender(sender: &Sender, group: &Group, is_channel: bool) -> El {
+fn sender_name(sender: &Sender, usual: &'static str) -> El {
     let id = sender.id;
-    let color = if sender.vip > 0 { "text-text-vip-name hover:text-text-vip-name-hover" } else { "text-text-username" };
-    div("flex flex-col gap-[3px] items-start justify-start shrink-0 min-w-0")
+    let color = if sender.vip > 0 { "text-text-vip-name hover:text-text-vip-name-hover" } else { usual };
+    div("truncate cursor-pointer hover:underline").class(color).text(sender.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id)))
+}
+
+fn in_channel(sender: &Sender, group: &Group) -> El {
+    let id = sender.id;
+    let (is_moderator, has_vip) = (sender.permission >= permission::CHANNEL_MOD, sender.vip > 0);
+    div("flex shrink-0 flex-col items-start min-w-0")
         .child(
-            div("flex flex-row gap-[3px] items-center overflow-hidden")
-                .when(is_channel && sender.permission >= permission::CHANNEL_MOD, |el| el.child(permission_icon(sender.gender, sender.permission)))
-                .when(is_channel && sender.vip > 0, |el| el.child(vip_icon(sender.vip)))
-                .child(div("truncate cursor-pointer hover:underline").class(color).text(sender.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id))))
-                .child(div("min-w-fit ml-[5px] text-text-color-quinary").text(time::stamp(group.first.at)))
-                .when(is_channel, |el| {
-                    el.menu(move |app, event| {
-                        let items = sender_menu(app, id);
-                        app.win().menu = Some(Menu::at_pointer(event, items));
-                    })
+            div("flex items-end max-w-full pl-[13px] overflow-hidden")
+                .class_if(is_moderator || has_vip, "min-h-[20px]")
+                .when(is_moderator, |el| el.child(permission_icon(sender.gender, sender.permission).class("self-start mt-px")))
+                .when(has_vip, |el| el.child(vip_icon(sender.vip).class("self-start mt-[2px] mr-[5px]")))
+                .child(sender_name(sender, "text-text-message-name"))
+                .child(div("shrink-0 ml-[5px] text-text-message-time").text(time::stamp(group.first.at)))
+                .menu(move |app, event| {
+                    let items = sender_menu(app, id);
+                    app.win().menu = Some(Menu::at_pointer(event, items));
                 }),
+        )
+        .child(div("flex flex-col gap-[3px] items-start max-w-full pl-[30px]").children(group.contents.iter().map(|content| markdown::log(content))))
+}
+
+fn in_conversation(sender: &Sender, group: &Group) -> El {
+    div("flex shrink-0 flex-col gap-[3px] items-start justify-start min-w-0")
+        .child(
+            div("flex flex-row gap-[3px] items-center max-w-full overflow-hidden")
+                .child(sender_name(sender, "text-text-username"))
+                .child(div("shrink-0 ml-[5px] text-text-color-quinary").text(time::stamp(group.first.at))),
         )
         .children(group.contents.iter().map(|content| markdown::view(content)))
 }
 
-pub fn notice(message: &Message) -> El {
+fn notice(message: &Message, is_channel: bool) -> El {
     let icon = match message.kind {
-        MessageKind::Warn => "bg-[url('/channel/NT_WARNING.png')]",
-        MessageKind::Alert => "bg-[url('/channel/NT_ANNOUNCEMENT.png')]",
-        _ => "bg-[url('/channel/NT_NOTIFY.png')]",
+        MessageKind::Warn => "channel/NT_WARNING.png",
+        MessageKind::Alert => "channel/NT_ANNOUNCEMENT.png",
+        _ => "channel/NT_NOTIFY.png",
     };
-    div("flex flex-row gap-[3px] items-start justify-start shrink-0 min-w-0")
-        .child(div("w-[12px] min-w-[12px] h-[12px] mt-[4px] bg-no-repeat bg-center").class(icon))
-        .child(markdown::view(&message.content))
+    let look = if is_channel { "shrink-0 min-w-0 pt-[4px] pl-[10px] text-text-message-prompt" } else { "shrink-0 min-w-0" };
+    div(look).child(markdown::prompt(&message.content, icon, is_channel))
 }
 
 fn sender_menu(app: &App, id: Id) -> Vec<super::menu::Item> {

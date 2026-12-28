@@ -1,6 +1,9 @@
 //! Dates as the App writes them. Times are seconds since 1970.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    sync::atomic::{AtomicI64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::i18n::{t, tf};
 
@@ -8,12 +11,22 @@ use crate::i18n::{t, tf};
 const OFFSET: i64 = 8 * 3600;
 const DAY: i64 = 86400;
 
+/// Milliseconds between the clock of the computer and the one that is shown, for pictures of a certain day.
+static SHIFT: AtomicI64 = AtomicI64::new(0);
+
+/// Lets it be this time now, or the real one.
+pub fn pretend(at: Option<i64>) {
+    SHIFT.store(0, Ordering::Relaxed);
+    SHIFT.store(at.map_or(0, |at| (at - now()) * 1000), Ordering::Relaxed);
+}
+
 pub fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64)
+    (now_ms() / 1000) as i64
 }
 
 pub fn now_ms() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis())
+    let real = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis());
+    real.saturating_add_signed(SHIFT.load(Ordering::Relaxed).into())
 }
 
 /// Year, month and day of a count of days since 1970 (Howard Hinnant's algorithm).

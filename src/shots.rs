@@ -88,6 +88,18 @@ const OF_APP: &[(&str, &str)] = &[
     ("main-home", "home"),
     ("main-personal", "personal"),
     ("main-friend", "friends"),
+    ("main-channel", "server"),
+    ("main-channel-3col", "server@set:channelUIMode:1"),
+    ("main-channel-current", "server@window:tree-current:1"),
+    ("float-menu-gear", "server@click:250:88,move:600:300,part:237:100:123:208"),
+    ("float-menu-member", "server@menu:100:409,move:600:300,part:100:272:159:338"),
+    ("float-voice", "server@click:300:594,move:600:200,part:278:435:210:136"),
+    ("float-mic-key", "server@set:isVoiceActivated:0,click:801:594,move:600:200,part:567:402:240:180"),
+    ("float-mic-auto", "server@set:isVoiceActivated:1,click:801:594,move:600:200,part:567:402:240:180"),
+    ("float-emoji", "server@click:291:505,move:2:300,part:282:236:300:254"),
+    ("float-card", "server@move:100:409,wait:0.5,part:254:397:275:190"),
+    ("float-card-badges", "server@move:100:457,wait:0.5,part:254:420:275:190"),
+    ("float-card-vip", "server@move:100:481,wait:0.5,part:254:420:275:190"),
 ];
 
 #[cfg_attr(not(all(feature = "video", target_os = "macos")), allow(dead_code))]
@@ -123,6 +135,8 @@ struct Shooter {
     picture: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
     /// The scene ends when its picture is here; until then it has to be drawn.
     is_ending: bool,
+    /// Only this part of the window is saved.
+    part: Option<egui::Rect>,
 }
 
 pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>, is_film: bool) -> eframe::Result {
@@ -160,6 +174,7 @@ pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>, is_film:
             sound: Default::default(),
             picture: Default::default(),
             is_ending: false,
+            part: None,
         }))
     };
     eframe::run_native("RiceCall shots", options, Box::new(start))
@@ -180,6 +195,7 @@ impl Shooter {
         let (name, steps) = content.split_once('@').unwrap_or((content, ""));
         crate::theme::set(Default::default());
         crate::dom::style::clear_cache();
+        crate::data::time::pretend(of_app.map(|_| crate::data::sample::NOW));
         self.app = App::new(ctx);
         if of_app.is_some() {
             self.app.store = crate::data::sample_store();
@@ -205,6 +221,7 @@ impl Shooter {
             name.to_owned()
         } else if name == "live" { "live".to_owned() } else { scene.replace([':', '@', ',', '/', ' ', '*'], "_") };
         self.current = Some((title, steps.split(',').filter(|step| !step.is_empty()).map(str::to_owned).collect()));
+        self.part = None;
         self.pointer = pos2(-1.0, -1.0);
         self.events.push(Event::PointerGone);
         self.frames = 0;
@@ -281,6 +298,9 @@ impl Shooter {
             "mouse" => self.native.push(Native::Mouse(pos2(number(1), number(2)), None)),
             "wheel" => self.native.push(Native::Mouse(pos2(number(1), number(2)), Some(number(3) as i32))),
             "size" => self.main_size = vec2(number(1), number(2)),
+            // A number that the main window keeps, like which of two pages is shown.
+            "window" => self.app.win().set(parts[1].to_owned().leak(), number(2) as i64),
+            "part" => self.part = Some(egui::Rect::from_min_size(pos2(number(1), number(2)), vec2(number(3), number(4)))),
             "note" => println!("{now:6.1} s  {}", parts[1..].join(":")),
             "locale" => self.app.set_locale(ctx, parts[1]),
             "set" => {
@@ -379,6 +399,10 @@ impl Shooter {
     }
 
     fn save(&mut self, name: &str, image: &Arc<egui::ColorImage>) {
+        let image = match self.part {
+            Some(part) => Arc::new(image.region(&part, None)),
+            None => image.clone(),
+        };
         let bytes: Vec<u8> = image.pixels().iter().flat_map(|pixel| pixel.to_array()).collect();
         let [width, height] = image.resolution().map(|side| side as u32);
         let path = self.folder.join(format!("{name}.png"));

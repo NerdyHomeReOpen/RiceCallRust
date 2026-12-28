@@ -56,6 +56,8 @@ pub struct TextStyle {
     pub break_all: bool,
     /// `text-shadow: 0 0 4px <colour>`.
     pub glow: Option<Color32>,
+    /// `text-shadow: 0 1px 0 <colour>`.
+    pub shadow: Option<Color32>,
 }
 
 impl Default for TextStyle {
@@ -74,6 +76,7 @@ impl Default for TextStyle {
             nowrap: false,
             break_all: false,
             glow: None,
+            shadow: None,
         }
     }
 }
@@ -656,6 +659,10 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
         let glow = color(&format!("[{}]", value.rsplit('_').next()?))?;
         return boxed(0, move |c| c.text.glow = Some(glow));
     }
+    if let Some(value) = bracket(name, "text-shadow-").and_then(|value| value.strip_prefix("0_1px_0_")) {
+        let shadow = color(&format!("[{value}]"))?;
+        return boxed(0, move |c| c.text.shadow = Some(shadow));
+    }
     if let Some(value) = name.strip_prefix("text-") {
         if let Some(size) = bracket(value, "").and_then(len) {
             return boxed(0, move |c| c.text.size = size.px);
@@ -675,7 +682,8 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
                 Some(sum) if sum.starts_with("1em+") => LineHeight::More(len(&sum[4..])?.px),
                 Some(share) => {
                     let (a, b) = share.split_once('/')?;
-                    LineHeight::Factor(a.parse::<f32>().ok()? / b.parse::<f32>().ok()?)
+                    // Chrome cuts off the digits that do not fit.
+                    LineHeight::Factor(a.parse::<f32>().ok()? / b.parse::<f32>().ok()? * (1.0 - 1e-6))
                 }
                 None => LineHeight::Factor(value.parse().ok()?),
             },
@@ -901,6 +909,7 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         "grid" => |c| c.layout.display = Display::Grid,
         "hidden" => |c| c.layout.display = Display::None,
         "invisible" => |c| c.invisible = true,
+        "visible" => |c| c.invisible = false,
         "flex-row" => |c| c.layout.flex_direction = FlexDirection::Row,
         "flex-col" => |c| c.layout.flex_direction = FlexDirection::Column,
         "flex-wrap" => |c| c.layout.flex_wrap = FlexWrap::Wrap,
@@ -1041,6 +1050,14 @@ mod tests {
     }
 
     #[test]
+    fn a_text_shadow_without_blur_is_not_a_glow() {
+        let light = color("text-shadow-light");
+        assert!(light.is_some());
+        let style = computed("text-shadow-[0_1px_0_var(--text-shadow-light)]", &[]).text;
+        assert_eq!((style.shadow, style.glow), (light, None));
+    }
+
+    #[test]
     fn single_sides_win_over_shorthands() {
         let style = computed("pl-[3px] p-[10px] px-[5px]", &[]).layout.padding;
         assert_eq!(style.left, LengthPercentage::length(3.0));
@@ -1144,7 +1161,7 @@ mod tests {
     #[test]
     fn line_heights_follow_the_size_of_the_text() {
         assert_eq!(computed("leading-[calc(1em+3px)]", &[]).text.line_height, LineHeight::More(3.0));
-        assert_eq!(computed("leading-[calc(4/3)]", &[]).text.line_height, LineHeight::Factor(4.0 / 3.0));
+        assert_eq!(computed("leading-[calc(4/3)]", &[]).text.line_height, LineHeight::Factor(4.0 / 3.0 * (1.0 - 1e-6)));
         assert_eq!(computed("leading-[1.5]", &[]).text.line_height, LineHeight::Factor(1.5));
     }
 

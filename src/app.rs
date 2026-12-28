@@ -293,6 +293,14 @@ impl App {
         self.windows.push((window, Some(popup)));
     }
 
+    /// Opens a popup with pages at one of them, also when it is open already.
+    pub fn open_at(&mut self, popup: Popup, page: i64) {
+        self.open(popup.clone());
+        if let Some((window, _)) = self.windows.iter_mut().find(|(_, open)| open.as_ref().is_some_and(|open| open.is_same(&popup))) {
+            window.set("tab", page);
+        }
+    }
+
     /// Lets the front popup be the one whose handlers run.
     #[cfg(test)]
     pub fn current_for_test(&mut self) {

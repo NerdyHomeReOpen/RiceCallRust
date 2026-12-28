@@ -25,7 +25,15 @@ struct Style {
     is_pre: bool,
     /// Bare addresses become links, and `:1:` stays as it is.
     is_official: bool,
+    /// The text is a line of the messages in a channel.
+    is_log: bool,
+    /// Pictures are not wider.
+    widest: f32,
 }
+
+/// Widest pictures in messages and in the announcements of voice groups.
+const SMALL: f32 = 256.0;
+const BIG: f32 = 1024.0;
 
 impl Style {
     fn run(&self, text: String) -> Run {
@@ -190,10 +198,10 @@ impl Painter {
                     self.block(text(element, style, "my-[10px]"));
                 }
             }
-            "h1" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[20px]")),
-            "h2" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[16px]")),
-            "h3" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[14px]")),
-            "h4" | "h5" | "h6" => self.block(text(element, style, "")),
+            "h1" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[20px] font-bold")),
+            "h2" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[16px] font-bold")),
+            "h3" => self.block(text(element, style, "mt-[16px] mb-[8px] text-[14px] font-bold")),
+            "h4" | "h5" | "h6" => self.block(text(element, style, "font-bold")),
             "blockquote" => {
                 let inside = trimmed(blocks(&element.children, &style.inside(element)));
                 self.block(div("my-[10px] pr-[8px] pl-[12px] text-text-color-quaternary border-l-4 border-l-border rounded-r-[4px]").children(inside));
@@ -209,7 +217,7 @@ impl Painter {
                 // Only pictures of the service on this computer are read; of others this version shows the address.
                 if let Some(address) = element.attribute("src").filter(|url| crate::assets::is_readable(url)) {
                     let shown = address.to_owned();
-                    let picture = super::web_picture(address, vec2(if style.is_official { 860.0 } else { 256.0 }, f32::INFINITY));
+                    let picture = super::web_picture(address, vec2(style.widest, f32::INFINITY));
                     self.block(picture.class("cursor-pointer").click(move |app, _| app.win().picture = Some(shown)));
                 } else if let Some(address) = element.attribute("src").filter(|url| is_web_url(url)) {
                     let label = element.attribute("alt").filter(|alt| !alt.is_empty()).unwrap_or(address);
@@ -245,10 +253,11 @@ impl Painter {
             _ => (tag, 2, "male"),
         };
         let picture = if gender == "female" { "channel/UserIconsFemale.png" } else { "channel/UserIconsMale.png" };
-        self.runs.push(Run::cell(picture, 14.0 * f32::from(level.clamp(1, 8) - 1), vec2(14.0, 16.0)));
+        let shift = if style.is_log { vec2(2.0, -4.0) } else { vec2(0.0, 0.0) };
+        self.runs.push(Run::cell(picture, 14.0 * f32::from(level.clamp(1, 8) - 1), vec2(14.0, 16.0), shift));
         let look = Look { color: None, ..style.look };
         let Run::Text { text, classes, .. } = (Style { look, ..style.clone() }).run(name.to_owned()) else { return };
-        self.runs.push(Run::text(text, format!("{classes} text-text-username")));
+        self.runs.push(Run::text(text, format!("{classes} {}", if style.is_log { "text-text-message-name" } else { "text-text-username" })));
     }
 
     fn list(&mut self, list: &Element, style: &Style, depth: usize) {
@@ -454,22 +463,54 @@ fn with_tags(text: &str) -> String {
     result + rest
 }
 
-fn show(nodes: &[Node], is_official: bool) -> El {
-    let style = Style { is_official, ..Style::default() };
-    div("min-w-0 max-w-full leading-[1.5]").children(trimmed(blocks(nodes, &style)))
+fn show(nodes: &[Node], style: Style, mark: Option<Run>) -> El {
+    let mut painter = Painter::default();
+    painter.runs.extend(mark);
+    let has_mark = !painter.runs.is_empty();
+    // A mark stands in front of the words of the first paragraph.
+    let (first, rest) = match nodes.split_first() {
+        Some((Node::Element(first), rest)) if has_mark && first.name == "p" => (first.children.as_slice(), rest),
+        _ => (nodes, &[][..]),
+    };
+    painter.nodes(first, &Style { is_pre: has_mark, ..style.clone() }, 0);
+    painter.flush("");
+    painter.nodes(rest, &style, 0);
+    painter.flush("");
+    div(if style.is_log { "min-w-0 max-w-full" } else { "min-w-0 max-w-full leading-[1.5]" }).children(trimmed(painter.blocks))
 }
 
-/// A message, or an announcement of a voice group or channel.
-pub fn view(text: &str) -> El {
+fn tree_of(text: &str) -> Vec<Node> {
     // `message:key` is a text that every App translates itself.
     let text = if text.starts_with("message:") { t(text) } else { text.to_owned() };
-    show(&parse(&html::sanitize(&with_tags(&text)), Options::empty(), false), false)
+    parse(&html::sanitize(&with_tags(&text)), Options::empty(), false)
+}
+
+/// A message.
+pub fn view(text: &str) -> El {
+    show(&tree_of(text), Style { widest: SMALL, ..Default::default() }, None)
+}
+
+/// A message among those of a channel, whose lines are closer.
+pub fn log(text: &str) -> El {
+    show(&tree_of(text), Style { widest: SMALL, is_log: true, ..Default::default() }, None)
+}
+
+/// What the service says, behind an icon.
+pub fn prompt(text: &str, icon: &str, is_log: bool) -> El {
+    let mark = if is_log { Run::mark(icon, 12.0, 4.0, -1.0) } else { Run::mark(icon, 12.0, 3.0, 4.0) };
+    show(&tree_of(text), Style { widest: SMALL, is_log, ..Default::default() }, Some(mark))
+}
+
+/// The announcement of a voice group or channel.
+pub fn announcement(text: &str) -> El {
+    show(&tree_of(text), Style { widest: BIG, ..Default::default() }, None)
 }
 
 /// An official announcement, which has tables and no HTML (`shared/announcement-markdown.ts`).
 pub fn official(text: &str) -> El {
     let text = text.strip_prefix("![banner](").and_then(|rest| rest.split_once(')')).map_or(text, |(_, rest)| rest.trim_start());
-    show(&parse(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH, true), true)
+    let tree = parse(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH, true);
+    show(&tree, Style { is_official: true, widest: 860.0, ..Default::default() }, None)
 }
 
 #[cfg(test)]

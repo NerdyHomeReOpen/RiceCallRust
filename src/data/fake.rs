@@ -53,7 +53,7 @@ fn people() -> Vec<User> {
         user(15, "路過的訪客", Male, 1, 0, Online, ""),
         user(16, "豆花", Female, 5, 0, Online, "加粉圓"),
     ];
-    let anchor = || badge("certified-anchor", "im/IMLogo.png");
+    let anchor = || badge("certified-anchor", "ricecall_logo.png");
     let voice = || badge("certified-good-voice", "golden_pea.png");
     let collection = || badge("holy-night-collection", "silver_pea.png");
     people[0].badges = vec![anchor(), collection()];
@@ -194,6 +194,7 @@ fn members(people: &[User]) -> Vec<Member> {
             contribution: 600 - id * 31,
             joined_at: now() - i64::from(id) * 23 * DAY,
             channel,
+            entered_at: 0,
             is_text_muted: id == 15,
             is_voice_muted: id == 15,
             is_speaking: matches!(id, 2 | 12 | 7),
