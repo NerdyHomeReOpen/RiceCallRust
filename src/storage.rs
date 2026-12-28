@@ -96,7 +96,11 @@ pub fn theme_to_json(theme: &Theme) -> Value {
 pub fn theme_from_json(value: &Value) -> Option<Theme> {
     let color = |value: &Value| value.as_str().and_then(theme::hex);
     let header = match &value["header"] {
-        Value::String(name) => Header::Image(assets::pixels(name).is_some().then(|| name.clone())?),
+        Value::String(name) => {
+            // The pictures of the themes had another type up to 0.5.1.
+            let name = name.strip_suffix(".svg").map_or(name.clone(), |stem| format!("{stem}.jpg"));
+            Header::Image(assets::pixels(&name).is_some().then_some(name)?)
+        }
         Value::Array(colors) => Header::Gradient(color(colors.first()?)?, color(colors.get(1)?)?),
         _ => Header::Plain,
     };
@@ -117,10 +121,13 @@ mod tests {
 
     #[test]
     fn a_theme_survives_the_file() {
-        for header in [Header::Plain, Header::Image("skin/img_love.svg".into()), Header::Gradient(theme::rgb(0x91b719), theme::rgb(0x729714))] {
+        for header in [Header::Plain, Header::Image("skin/img_love.jpg".into()), Header::Gradient(theme::rgb(0x91b719), theme::rgb(0x729714))] {
             let theme = Theme { main: theme::rgb(0x91b719), secondary: Color32::WHITE, header };
             assert!(theme_from_json(&theme_to_json(&theme)) == Some(theme));
         }
+        // Up to 0.5.1 the pictures of the themes were drawings.
+        let old = theme_from_json(&json!({ "main": "#aa7a52", "secondary": "#000000", "header": "skin/img_love.svg" }));
+        assert!(old.unwrap().header == Header::Image("skin/img_love.jpg".into()));
         assert!(theme_from_json(&json!({ "main": "#123456", "secondary": "#ffffff", "header": "own/12ab" })).is_none());
         assert!(theme_from_json(&Value::Null).is_none());
     }

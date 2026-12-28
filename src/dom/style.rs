@@ -3,15 +3,22 @@
 //! Only the utilities that the App uses are supported. An unknown class is reported once on stderr,
 //! so a typo or a missing utility shows up when the screen is opened.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::LazyLock,
+};
 
 use eframe::egui::{Color32, CursorIcon, Vec2, vec2};
 use taffy::{
     AlignContent, AlignItems, Dimension, Display, FlexDirection, FlexWrap, GridTemplateComponent, LengthPercentage, LengthPercentageAuto,
     Overflow, Position, RepetitionCount, TrackSizingFunction,
-    style_helpers::{TaffyGridSpan as _, fr, length, minmax, repeat},
+    MaxTrackSizingFunction, MinTrackSizingFunction,
+    style_helpers::{TaffyGridLine as _, TaffyGridSpan as _, auto, fr, length, max_content, min_content, minmax, repeat},
 };
 
+use super::{components::COMPONENTS, frame::Frame};
 use crate::theme;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -27,6 +34,8 @@ pub enum LineHeight {
     Normal,
     Px(f32),
     Factor(f32),
+    /// The size of the text and so many pixels.
+    More(f32),
 }
 
 /// Text properties, which children inherit.
@@ -112,6 +121,10 @@ pub struct Computed {
     /// top-left, top-right, bottom-right, bottom-left
     pub radius: [f32; 4],
     pub shadow: Option<Shadow>,
+    /// `border-image`
+    pub frame: Option<Frame>,
+    /// A line of one pixel on the inner edge of the box, over everything else.
+    pub outline: Option<Color32>,
     pub opacity: f32,
     pub z: i32,
     pub sticky: bool,
@@ -144,6 +157,8 @@ impl Default for Computed {
             dashed: false,
             radius: [0.0; 4],
             shadow: None,
+            frame: None,
+            outline: None,
             opacity: 1.0,
             z: 0,
             sticky: false,
@@ -180,25 +195,40 @@ pub enum When {
 
 type Apply = Box<dyn Fn(&mut Computed)>;
 
+/// Which of two rules for the same thing wins, like in CSS: important ones, utilities before the shared classes, the more exact selector,
+/// the later one in the table, and at last single sides before axes and shorthands.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+struct Rank {
+    is_important: bool,
+    is_utility: bool,
+    exactness: usize,
+    place: usize,
+    side: u8,
+}
+
 pub struct Rule {
     pub target: Target,
     pub when: When,
-    /// Later layers win: component classes, then shorthands, axes, single sides, then state variants.
-    rank: u8,
+    rank: Rank,
     pub apply: Apply,
 }
+
+/// Which classes of the ancestors have rules for what is inside them, one bit for each.
+pub type Scopes = u64;
 
 #[derive(Default)]
 pub struct Sheet {
     pub rules: Vec<Rule>,
+    /// What this element adds to the scopes of its children.
+    pub scopes: Scopes,
     pub is_group: bool,
     pub has_before: bool,
     pub has_after: bool,
 }
 
 thread_local! {
-    static SHEETS: RefCell<HashMap<String, Rc<Sheet>>> = RefCell::default();
-    static UNKNOWN: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    static SHEETS: RefCell<HashMap<Scopes, HashMap<String, Rc<Sheet>>>> = RefCell::default();
+    static UNKNOWN: RefCell<HashSet<String>> = RefCell::default();
 }
 
 /// Forgets parsed classes, which contain resolved theme colours.
@@ -206,80 +236,78 @@ pub fn clear_cache() {
     SHEETS.with_borrow_mut(HashMap::clear);
 }
 
-pub fn sheet(classes: &str) -> Rc<Sheet> {
-    if let Some(sheet) = SHEETS.with_borrow(|sheets| sheets.get(classes).cloned()) {
+pub fn sheet(classes: &str, scopes: Scopes) -> Rc<Sheet> {
+    if let Some(sheet) = SHEETS.with_borrow(|sheets| sheets.get(&scopes)?.get(classes).cloned()) {
         return sheet;
     }
     let mut sheet = Sheet::default();
-    add_classes(&mut sheet, classes, Target::Own, When::Always, false);
+    let names: Vec<&str> = classes.split_whitespace().collect();
+    let has_all = |wanted: &[&str]| wanted.iter().all(|name| names.contains(name));
+    for (bit, scope) in RULES.scopes.iter().enumerate() {
+        if has_all(scope) {
+            sheet.scopes |= 1 << bit;
+        }
+    }
+    // A control that is disabled itself looks like one inside something disabled.
+    let around = scopes | sheet.scopes & RULES.disabled;
+    for (place, component) in RULES.components.iter().enumerate() {
+        if has_all(&component.names) && component.scope.is_none_or(|bit| around & 1 << bit != 0) {
+            let exactness = component.names.len() + component.scope.map_or(0, |bit| RULES.scopes[bit].len());
+            add_classes(&mut sheet, component.classes, Rank { exactness, place, ..Rank::default() });
+        }
+    }
+    for name in names {
+        if !RULES.names.contains(name) {
+            add_classes(&mut sheet, name, Rank { is_utility: true, ..Rank::default() });
+        }
+    }
     sheet.rules.sort_by_key(|rule| rule.rank);
     let sheet = Rc::new(sheet);
-    SHEETS.with_borrow_mut(|sheets| sheets.insert(classes.to_owned(), sheet.clone()));
+    SHEETS.with_borrow_mut(|sheets| sheets.entry(scopes).or_default().insert(classes.to_owned(), sheet.clone()));
     sheet
 }
 
-/// The shared classes of `globals.css` (`@layer components`), written with the same utilities.
-fn component(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "col" => "flex flex-col gap-[5px] justify-start",
-        "row" => "flex flex-row gap-[5px] items-center",
-        "button" => {
-            "flex items-center justify-center w-max min-w-[80px] h-[27px] px-[10px] shrink-0 whitespace-nowrap text-text-color-secondary text-center \
-             cursor-pointer border border-border rounded-[5px] gradient-button hover:gradient-button-hover"
-        }
-        "button-primary" => {
-            "text-text-inverse border border-button-primary-border gradient-none bg-button-primary hover:gradient-none hover:bg-button-primary-hover \
-             active:bg-button-primary-active"
-        }
-        "button-success" => {
-            "text-text-inverse border border-button-success-border gradient-none bg-button-success hover:gradient-none hover:bg-button-success-hover \
-             active:bg-button-success-active"
-        }
-        "input-box" => "flex w-full",
-        "popup-wrapper" => "flex flex-1 flex-col overflow-hidden bg-popup-background",
-        "popup-tabs" => "flex h-[40px] bg-sidebar",
-        "popup-tab" => "flex items-center justify-center w-max min-w-[100px] h-full px-[10px] text-[12px] text-center",
-        "popup-tab-active" => "bg-popup-tab-active",
-        "popup-body" => "flex flex-1 min-h-0",
-        "popup-sidebar" => "flex h-full min-h-0 bg-no-repeat bg-cover border-r border-r-popup-sidebar-border bg-[url('/setting_left_bg.svg')]",
-        "popup-sidebar-tabs" => "flex flex-col w-[145px] h-full",
-        "popup-sidebar-tab" => {
-            "flex items-center justify-center w-[146px] min-w-full min-h-[28px] px-[10px] py-[5px] text-center cursor-pointer border-y border-r \
-             border-y-transparent border-r-transparent"
-        }
-        "popup-sidebar-tab-active" => "bg-popup-background border-y-popup-sidebar-border",
-        "popup-content" => "flex flex-col w-full h-full px-[30px] py-[15px] overflow-x-hidden overflow-y-auto",
-        "popup-footer" => "flex shrink-0 gap-[10px] items-center justify-end px-[8px] py-[6px] bg-footer-background border-t border-t-border",
-        "dialog-content" => "flex w-full h-fit px-[30px] py-[20px]",
-        "dialog-message" => "flex items-center justify-center",
-        "dialog-icon" => "w-[36px] min-w-[36px] h-[36px] mr-[10px] bg-no-repeat bg-contain",
-        "label" => "py-[5px] pr-[5px] leading-[13px] shrink-0",
-        "label-header" => "flex items-center after:self-center after:w-full after:h-px after:ml-[5px] after:bg-main-color",
-        "sub-text" => "text-text-color-quaternary",
-        "hint-text" => "text-[12px] text-text-color-quaternary",
-        "link-text" => "font-medium text-text-link cursor-pointer hover:text-text-link-hover hover:underline",
-        "error-text" => "text-text-warning",
-        "note-text" => "mt-[3px] text-right",
-        "search-box" => "flex items-center w-max bg-background border border-border",
-        "search-icon" => {
-            "min-w-[17px] min-h-[17px] m-[5px] bg-cover bg-[url('/channel/channel_search.svg')] bg-position-[0_0] group-hover:bg-position-[-17px_0]"
-        }
-        "resize-handle" => "min-w-[3px] h-full cursor-ew-resize bg-border hover:bg-border-secondary active:bg-border-secondary",
-        "resize-handle-vertical" => "w-full min-h-[3px] cursor-ns-resize bg-border hover:bg-border-secondary active:bg-border-secondary",
-        "disabled" => "text-text-color-senary! pointer-events-none! grayscale!",
-        "vip-icon" => "min-w-[14px] min-h-[14px] mr-[2px] bg-no-repeat bg-auto bg-[url('/channel/vip_icons.svg')]",
-        "vip-icon-big" => "min-w-[55px] min-h-[14px] mr-[2px] bg-no-repeat",
-        "permission-male" => "w-[14px] min-w-[14px] h-[16px] min-h-[16px] mr-[2px] bg-no-repeat bg-auto bg-[url('/channel/UserIconsMale.svg')]",
-        "permission-female" => "w-[14px] min-w-[14px] h-[16px] min-h-[16px] mr-[2px] bg-no-repeat bg-auto bg-[url('/channel/UserIconsFemale.svg')]",
-        _ => return None,
-    })
+/// [`COMPONENTS`] with its selectors taken apart.
+struct Rules {
+    components: Vec<Component>,
+    /// The ancestors that selectors name. The place of each is its bit in [`Scopes`].
+    scopes: Vec<Vec<&'static str>>,
+    disabled: Scopes,
+    /// All names in selectors. They are not utilities.
+    names: HashSet<&'static str>,
 }
+
+struct Component {
+    scope: Option<usize>,
+    names: Vec<&'static str>,
+    classes: &'static str,
+}
+
+static RULES: LazyLock<Rules> = LazyLock::new(|| {
+    let mut rules = Rules { components: Vec::new(), scopes: Vec::new(), disabled: 0, names: HashSet::new() };
+    for (selector, classes) in COMPONENTS {
+        let (ancestor, own) = selector.split_once(' ').map_or((None, *selector), |(ancestor, own)| (Some(ancestor), own));
+        let split = |names: &'static str| names.split('.').collect::<Vec<_>>();
+        let scope = ancestor.map(split).map(|names| {
+            rules.names.extend(&names);
+            rules.scopes.iter().position(|other| *other == names).unwrap_or_else(|| {
+                rules.scopes.push(names);
+                rules.scopes.len() - 1
+            })
+        });
+        rules.names.extend(split(own));
+        rules.components.push(Component { scope, names: split(own), classes });
+    }
+    assert!(rules.scopes.len() <= Scopes::BITS as usize);
+    rules.disabled = rules.scopes.iter().position(|names| names == &["disabled"]).map_or(0, |bit| 1 << bit);
+    rules
+});
 
 /// Classes that need no translation: animations, resets, and names the App only uses as markers.
 fn is_ignored(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "transition", "duration-", "ease-", "animate-", "content-[", "appearance-", "outline-", "will-change", "backdrop-", "snap-", "touch-", "aria-",
-        "select-", "align-", "no-underline", "scroll-smooth", "box-border", "resize-none", "aspect-square", "whitespace-pre-wrap", "wrap-", "group",
+        "select-", "align-", "no-underline", "scroll-smooth", "box-border", "resize-none", "whitespace-pre-wrap", "wrap-", "group",
         "pointer-events-auto",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix))
@@ -303,13 +331,13 @@ fn split_variants(class: &str) -> Vec<&str> {
     parts
 }
 
-fn add_classes(sheet: &mut Sheet, classes: &str, target: Target, when: When, is_component: bool) {
+fn add_classes(sheet: &mut Sheet, classes: &str, rank: Rank) {
     for class in classes.split_whitespace() {
         let mut parts = split_variants(class);
         let name = parts.pop().unwrap_or_default();
         // `!` at the end is `!important`.
         let (name, is_important) = name.strip_suffix('!').map_or((name, false), |name| (name, true));
-        let (mut target, mut when, mut is_scrollbar, mut skip) = (target, when, false, false);
+        let (mut target, mut when, mut is_scrollbar, mut skip) = (Target::Own, When::Always, false, false);
         for variant in parts {
             match variant {
                 "before" => target = Target::Before,
@@ -331,7 +359,7 @@ fn add_classes(sheet: &mut Sheet, classes: &str, target: Target, when: When, is_
             sheet.is_group = true;
         }
         if is_scrollbar {
-            sheet.rules.push(Rule { target, when, rank: 5, apply: Box::new(|c| c.hide_scrollbar = true) });
+            sheet.rules.push(Rule { target, when, rank, apply: Box::new(|c| c.hide_scrollbar = true) });
             continue;
         }
         match target {
@@ -339,24 +367,18 @@ fn add_classes(sheet: &mut Sheet, classes: &str, target: Target, when: When, is_
             Target::After => sheet.has_after = true,
             Target::Own => {}
         }
-        // `.input-box.row` and `.input-box.col` have no gap.
-        let is_input_box = matches!(name, "row" | "col") && classes.split_whitespace().any(|class| class == "input-box");
-        if is_input_box {
-            add_classes(sheet, "gap-0", target, when, true);
-        }
-        if let Some(classes) = component(name) {
-            let classes = if is_input_box { classes.replace("gap-[5px] ", "") } else { classes.to_owned() };
-            let classes = classes.as_str();
-            add_classes(sheet, classes, target, when, true);
-        } else if let Some((rank, apply)) = utility(name) {
-            let rank = match when {
-                When::Always => rank + if is_component { 0 } else { 4 },
-                When::FocusWithin => 10,
-                When::Hover | When::GroupHover => 11,
-                When::Active | When::GroupActive => 12,
-            };
-            // Component variants (`.button:hover`) lose against utilities of the same state only.
-            sheet.rules.push(Rule { target, when, rank: rank * 2 + u8::from(!is_component) + if is_important { 40 } else { 0 }, apply });
+        // Tailwind sorts utilities by their state. In the shared classes every state makes a selector more exact.
+        let state = match when {
+            When::Always => 0,
+            When::GroupHover => 1,
+            When::GroupActive => 2,
+            When::FocusWithin => 3,
+            When::Hover => 4,
+            When::Active => 5,
+        };
+        let exactness = rank.exactness + if rank.is_utility { state } else { state.min(1) };
+        if let Some((side, apply)) = utility(name) {
+            sheet.rules.push(Rule { target, when, rank: Rank { is_important, exactness, side, ..rank }, apply });
         } else if !is_ignored(name) {
             report(class);
         }
@@ -505,6 +527,10 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
         let value = dimension(value)?;
         return boxed(0, move |c| c.layout.size.height = value);
     }
+    // The smallest size of a flex item is that of its content anyway.
+    if name == "min-w-min" {
+        return boxed(0, |c| c.layout.min_size.width = LengthPercentageAuto::auto());
+    }
     if name == "min-w-max" || name == "min-w-fit" {
         return boxed(0, |c| c.layout.flex_shrink = 0.0);
     }
@@ -537,12 +563,20 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
         let value = signed(value)?;
         return boxed(rank, move |c| set_side(&mut c.layout.margin, sides, value));
     }
+    if let Some(value) = name.strip_prefix("gap-x-") {
+        let value = padding(value)?;
+        return boxed(1, move |c| c.layout.gap.width = value);
+    }
+    if let Some(value) = name.strip_prefix("gap-y-") {
+        let value = padding(value)?;
+        return boxed(1, move |c| c.layout.gap.height = value);
+    }
     if let Some(value) = name.strip_prefix("gap-") {
         let value = padding(value)?;
         return boxed(0, move |c| c.layout.gap = taffy::Size { width: value, height: value });
     }
     for (prefix, sides, rank) in
-        [("inset-", &[0usize, 1, 2, 3][..], 0), ("top-", &[0][..], 1), ("right-", &[1][..], 1), ("bottom-", &[2][..], 1), ("left-", &[3][..], 1)]
+        [("inset-x-", &[1usize, 3][..], 1), ("inset-y-", &[0, 2][..], 1), ("inset-", &[0, 1, 2, 3][..], 0), ("top-", &[0][..], 2), ("right-", &[1][..], 2), ("bottom-", &[2][..], 2), ("left-", &[3][..], 2)]
     {
         if let Some(value) = name.strip_prefix(prefix) {
             let value = signed(value)?;
@@ -551,6 +585,16 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
     }
 
     // Flex and grid
+    if let Some(value) = bracket(name, "flex-").filter(|value| value.contains('_')) {
+        let mut parts = value.split('_');
+        let (grow, shrink) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        let basis = dimension(&format!("[{}]", parts.next()?))?;
+        return boxed(0, move |c| {
+            c.layout.flex_grow = grow;
+            c.layout.flex_shrink = shrink;
+            c.layout.flex_basis = basis;
+        });
+    }
     if let Some(value) = name.strip_prefix("flex-") {
         let grow: f32 = value.trim_matches(['[', ']']).parse().ok()?;
         return boxed(0, move |c| {
@@ -566,6 +610,9 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
     if let Some(value) = bracket(name, "auto-rows-") {
         let px = len(value)?.px;
         return boxed(0, move |c| c.layout.grid_auto_rows = vec![length(px)]);
+    }
+    if name == "col-span-full" {
+        return boxed(0, |c| c.layout.grid_column = taffy::Line { start: taffy::GridPlacement::from_line_index(1), end: taffy::GridPlacement::from_line_index(-1) });
     }
     if let Some(value) = name.strip_prefix("col-span-") {
         let span: u16 = value.parse().ok()?;
@@ -619,7 +666,14 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
         let height = match len(value) {
             Some(len) => LineHeight::Px(len.px),
             None if value == "normal" => LineHeight::Normal,
-            None => LineHeight::Factor(value.parse().ok()?),
+            None => match value.strip_prefix("calc(").and_then(|value| value.strip_suffix(')')) {
+                Some(sum) if sum.starts_with("1em+") => LineHeight::More(len(&sum[4..])?.px),
+                Some(share) => {
+                    let (a, b) = share.split_once('/')?;
+                    LineHeight::Factor(a.parse::<f32>().ok()? / b.parse::<f32>().ok()?)
+                }
+                None => LineHeight::Factor(value.parse().ok()?),
+            },
         };
         return boxed(0, move |c| c.text.line_height = height);
     }
@@ -640,6 +694,27 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
     }
     if let Some(value) = bracket(name, "bg-position-") {
         return position_of(value);
+    }
+    for (axis, prefix) in ["bg-x-", "bg-y-"].into_iter().enumerate() {
+        if let Some(value) = bracket(name, prefix) {
+            let place = len(value)?;
+            return boxed(1, move |c| c.bg_pos[axis] = place);
+        }
+    }
+    if let Some(value) = bracket(name, "frame-") {
+        let frame = Frame::parse(value)?;
+        return boxed(0, move |c| c.frame = Some(frame.clone()));
+    }
+    if let Some(value) = bracket(name, "frame-source-") {
+        let picture: Rc<str> = value.into();
+        return boxed(1, move |c| {
+            if let Some(frame) = &mut c.frame {
+                frame.picture = picture.clone();
+            }
+        });
+    }
+    if let Some(color) = name.strip_prefix("outline-").and_then(color) {
+        return boxed(0, move |c| c.outline = Some(color));
     }
     if let Some(value) = bracket(name, "bg-size-") {
         if value == "100%_100%" {
@@ -751,28 +826,56 @@ fn border(value: &str) -> Option<(u8, Apply)> {
     boxed(rank, move |c| sides.iter().for_each(|i| c.border_color[*i] = color))
 }
 
-fn grid_columns(value: &str) -> Option<Vec<GridTemplateComponent<String>>> {
-    if let Some(args) = value.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
-        let (count, track) = args.split_once(',')?;
-        let track: TrackSizingFunction = match track {
-            "1fr" | "minmax(0,1fr)" => minmax(length(0.0), fr(1.0)),
-            _ => {
-                let (min, _) = track.strip_prefix("minmax(")?.split_once(',')?;
-                minmax(length(len(min)?.px), fr(1.0))
-            }
-        };
-        let count = match count {
-            "auto-fill" => RepetitionCount::AutoFill,
-            "auto-fit" => RepetitionCount::AutoFit,
-            n => RepetitionCount::Count(n.parse().ok()?),
-        };
-        return Some(vec![repeat(count, vec![track])]);
+/// The parts of a list with spaces, which are `_` here; those inside of brackets belong together.
+fn split_tracks(value: &str) -> Vec<&str> {
+    let mut depth = 0;
+    let is_gap = |c: char| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        c == '_' && depth == 0
+    };
+    value.split(is_gap).collect()
+}
+
+fn track(value: &str) -> Option<TrackSizingFunction> {
+    let min = |value: &str| -> Option<MinTrackSizingFunction> {
+        Some(match value {
+            "auto" => auto(),
+            "max-content" => max_content(),
+            "min-content" => min_content(),
+            _ => length(len(value)?.px),
+        })
+    };
+    let max = |value: &str| -> Option<MaxTrackSizingFunction> {
+        Some(match value {
+            "auto" => auto(),
+            "max-content" => max_content(),
+            "min-content" => min_content(),
+            _ => match value.strip_suffix("fr") {
+                Some(share) => fr(share.parse::<f32>().ok()?),
+                None => length(len(value)?.px),
+            },
+        })
+    };
+    if let Some((low, high)) = value.strip_prefix("minmax(").and_then(|args| args.strip_suffix(')')).and_then(|args| args.split_once(',')) {
+        return Some(minmax(min(low)?, max(high)?));
     }
-    value
-        .split('_')
-        .map(|track| match track.strip_suffix("fr") {
-            Some(n) => Some(GridTemplateComponent::Single(minmax(length(0.0), fr(n.parse::<f32>().ok()?)))),
-            None => Some(GridTemplateComponent::Single(length(len(track)?.px))),
+    // A share of the room may become smaller than its content here, unlike in CSS: the App has `minmax(0, 1fr)` nearly everywhere.
+    Some(minmax(if value.ends_with("fr") { length(0.0) } else { min(value)? }, max(value)?))
+}
+
+fn grid_columns(value: &str) -> Option<Vec<GridTemplateComponent<String>>> {
+    split_tracks(value)
+        .into_iter()
+        .map(|part| {
+            let Some((count, tracks)) = part.strip_prefix("repeat(").and_then(|args| args.strip_suffix(')')).and_then(|args| args.split_once(',')) else {
+                return Some(GridTemplateComponent::Single(track(part)?));
+            };
+            let count = match count {
+                "auto-fill" => RepetitionCount::AutoFill,
+                "auto-fit" => RepetitionCount::AutoFit,
+                number => RepetitionCount::Count(number.parse().ok()?),
+            };
+            Some(repeat(count, split_tracks(tracks).into_iter().map(track).collect::<Option<_>>()?))
         })
         .collect()
 }
@@ -867,6 +970,12 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         "italic" => |c| c.text.italic = true,
         "underline" => |c| c.text.underline = true,
         "line-through" => |c| c.text.strike = true,
+        "aspect-video" => |c| c.layout.aspect_ratio = Some(16.0 / 9.0),
+        "aspect-square" => |c| c.layout.aspect_ratio = Some(1.0),
+        "content-center" => |c| c.layout.align_content = AlignContent::CENTER,
+        "content-center-safe" => |c| c.layout.align_content = AlignContent::SAFE_CENTER,
+        "content-start" => |c| c.layout.align_content = AlignContent::START,
+        "frame-none" => |c| c.frame = None,
         "bg-none" => |c| {
             c.image = None;
             c.gradient = None;
@@ -909,8 +1018,14 @@ mod tests {
     use super::*;
 
     fn computed(classes: &str, active: &[When]) -> Computed {
+        inside(&[], classes, active)
+    }
+
+    /// The style of an element with ancestors of these classes, the outermost first.
+    fn inside(ancestors: &[&str], classes: &str, active: &[When]) -> Computed {
+        let scopes = ancestors.iter().fold(Scopes::default(), |scopes, classes| scopes | sheet(classes, scopes).scopes);
         let mut result = Computed::default();
-        for rule in &sheet(classes).rules {
+        for rule in &sheet(classes, scopes).rules {
             if rule.target == Target::Own && (rule.when == When::Always || active.contains(&rule.when)) {
                 (rule.apply)(&mut result);
             }
@@ -948,8 +1063,74 @@ mod tests {
         assert_eq!(style.border_color[1], theme::color("border"));
     }
 
+    fn picture(style: &Computed) -> &str {
+        style.frame.as_ref().map_or("", |frame| &*frame.picture)
+    }
+
+    #[test]
+    fn a_selected_tab_has_another_picture() {
+        assert_eq!(picture(&computed("popup-tab", &[])), "ctrl/cells/tab-normal.png");
+        assert_eq!(picture(&computed("popup-tab selected", &[])), "ctrl/cells/tab-selected.png");
+        // The later rule wins among equals, like in the App.
+        assert_eq!(picture(&computed("popup-tab", &[When::Hover])), "ctrl/cells/tab-hover.png");
+        assert_eq!(picture(&computed("button button-primary", &[When::Hover])), "ctrl/cells/button-blue-hover.png");
+        assert_eq!(picture(&computed("button button-primary", &[When::Hover, When::Active])), "ctrl/cells/button-blue-active.png");
+    }
+
+    #[test]
+    fn what_is_around_an_element_changes_it() {
+        let height = |ancestors: &[&str], classes: &str| inside(ancestors, classes, &[]).layout.size.height;
+        assert_eq!(height(&[], "button"), Dimension::length(25.0));
+        assert_eq!(height(&["popup-footer small", "flex"], "button"), Dimension::length(24.0));
+        assert_eq!(height(&["popup-footer"], "button"), Dimension::length(25.0));
+        assert_eq!(height(&["popup-footer small"], "button h-[30px]"), Dimension::length(30.0));
+    }
+
+    #[test]
+    fn disabled_controls_have_their_own_look() {
+        for style in [computed("button disabled", &[]), inside(&["disabled"], "button button-primary", &[When::Hover])] {
+            assert_eq!(style.text.color, theme::color("text-button-disabled"));
+            assert_eq!(picture(&style), "ctrl/cells/button-disabled.png");
+        }
+        let check = computed("check checked disabled", &[]);
+        assert_eq!((check.bg_pos[0].px, check.bg_pos[1].px), (-54.0, -18.0));
+    }
+
+    #[test]
+    fn a_picture_with_states_moves_along_one_axis() {
+        let style = computed("check checked", &[When::Hover]);
+        assert_eq!((style.bg_pos[0].px, style.bg_pos[1].px), (-18.0, -18.0));
+    }
+
+    #[test]
+    fn a_state_of_the_element_changes_its_picture_in_front() {
+        let mut style = Computed::default();
+        for rule in &sheet("select-box", Scopes::default()).rules {
+            if rule.target == Target::After && matches!(rule.when, When::Always | When::Hover) {
+                (rule.apply)(&mut style);
+            }
+        }
+        assert_eq!((style.bg_pos[0].px, style.layout.inset.top), (-26.0, LengthPercentageAuto::length(5.0)));
+    }
+
+    #[test]
+    fn line_heights_follow_the_size_of_the_text() {
+        assert_eq!(computed("leading-[calc(1em+3px)]", &[]).text.line_height, LineHeight::More(3.0));
+        assert_eq!(computed("leading-[calc(4/3)]", &[]).text.line_height, LineHeight::Factor(4.0 / 3.0));
+        assert_eq!(computed("leading-[1.5]", &[]).text.line_height, LineHeight::Factor(1.5));
+    }
+
+    /// Reads one class per line from the file in `CLASSES` and prints those that no screen could use yet.
+    #[test]
+    #[ignore = "a tool for comparing with a new version of the App"]
+    fn list_unknown_classes() {
+        for class in std::fs::read_to_string(std::env::var("CLASSES").unwrap()).unwrap().lines() {
+            sheet(class, Scopes::default());
+        }
+    }
+
     #[test]
     fn url_with_slashes() {
-        assert_eq!(computed("bg-[url('/channel/ID.svg')]", &[]).image.as_deref(), Some("channel/ID.svg"));
+        assert_eq!(computed("bg-[url('/channel/ID.png')]", &[]).image.as_deref(), Some("channel/ID.png"));
     }
 }

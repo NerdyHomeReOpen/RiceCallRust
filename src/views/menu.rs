@@ -35,7 +35,7 @@ pub fn named(label: impl Into<String>, action: impl Fn(&mut App, &Event) + 'stat
 }
 
 pub fn submenu(key: &str, items: Vec<Item>) -> Item {
-    Item { label: t(key), icon: "ctrl/icon_submenu.svg", submenu: items, ..Default::default() }
+    Item { label: t(key), icon: "ctrl/icon_submenu.png", submenu: items, ..Default::default() }
 }
 
 pub fn separator() -> Item {
@@ -49,7 +49,7 @@ impl Item {
     }
 
     pub fn checked(self, is_checked: bool) -> Self {
-        if is_checked { self.icon("ctrl/icon_menu_checked.svg") } else { self }
+        if is_checked { self.icon("ctrl/icon_menu_checked.png") } else { self }
     }
 
     pub fn disabled(mut self, is_disabled: bool) -> Self {
@@ -169,7 +169,7 @@ impl Menu {
     }
 }
 
-const SEPARATOR: &str = "block min-w-full min-h-px my-[2px] bg-[url('/ctrl/menu_spliter.svg')] bg-no-repeat bg-size-[100%_100%]";
+const SEPARATOR: &str = "block min-w-full min-h-px my-[2px] bg-[url('/ctrl/menu_spliter.png')] bg-no-repeat bg-size-[100%_100%]";
 
 fn run(action: Option<Action>) -> impl FnOnce(&mut App, &Event) {
     move |app, event| {
@@ -181,7 +181,7 @@ fn run(action: Option<Action>) -> impl FnOnce(&mut App, &Event) {
 }
 
 fn list(items: &[Item], anchor: Anchor, is_submenu: bool) -> El {
-    let is_right = !matches!(anchor, Anchor::At { is_right: false, .. } | Anchor::Beside { is_right: false });
+    let is_right = !matches!(anchor, Anchor::At { is_right: false, .. });
     let classes = "fixed z-10000 flex-col justify-around overflow-hidden bg-background rounded-[3px] shadow-box-shadow min-w-max";
     div(classes).class(if is_submenu { "hidden group-hover:flex" } else { "flex" }).children(items.iter().map(|item| {
         if item.is_separator {
@@ -201,7 +201,7 @@ fn list(items: &[Item], anchor: Anchor, is_submenu: bool) -> El {
             })
             .child(txt(item.label.clone()));
         if is_arrow {
-            let anchor = Anchor::Beside { is_right };
+            let anchor = Anchor::Submenu;
             row.child(list(&item.submenu, anchor, true).anchor(anchor)).click(|_, _| {})
         } else if item.is_disabled {
             row
@@ -225,7 +225,7 @@ fn mic_list(items: &[Item]) -> El {
 fn status_list() -> El {
     div("fixed z-10000 flex flex-col items-center justify-between bg-background rounded-[3px] shadow-box-shadow").children(Status::CHOICES.into_iter().map(|status| {
         div("box-content flex flex-col items-center justify-center w-[13px] h-[13px] px-[5px] py-[3px] hover:bg-hover")
-            .child(div("min-w-[13px] min-h-[13px] bg-[url('/user_state.svg')] bg-no-repeat").bg_pos(-13.0 * status.column(), 0.0))
+            .child(div("min-w-[13px] min-h-[13px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * status.column(), 0.0))
             .click(move |app, _| {
                 app.store.set_status(status);
                 app.win().menu = None;
@@ -247,7 +247,7 @@ fn notification_list(app: &App) -> El {
         let rest = pictures.len().saturating_sub(3);
         menu.child(
             div("relative flex flex-col gap-[6px] items-start justify-center w-full px-[30px] py-[6px] text-text-color rounded-[3px] hover:cursor-pointer hover:bg-hover")
-                .child(div("absolute left-[6px] w-[16px] h-[16px] bg-[url('/icon_notice_friend.svg')] bg-no-repeat bg-center"))
+                .child(div("absolute left-[6px] w-[16px] h-[16px] bg-[url('/icon_notice_friend.png')] bg-no-repeat bg-center"))
                 .text(format!("{} ({})", t(key), pictures.len()))
                 .click(move |app, _| {
                     app.win().menu = None;
@@ -356,7 +356,7 @@ fn member_card(member: &Member) -> El {
                 .child(
                     div("flex flex-col")
                         .child(div("flex items-center mb-[5px]").when(member.nickname.is_some(), |el| {
-                            el.child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-[url('/channel/groupcard.svg')] bg-no-repeat bg-contain"))
+                            el.child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-[url('/channel/groupcard.png')] bg-no-repeat bg-contain"))
                                 .child(div("truncate text-text-username").text(member.display_name()))
                         }))
                         .child(
@@ -366,7 +366,7 @@ fn member_card(member: &Member) -> El {
                                         .child(widgets::permission_icon(user.gender, member.permission))
                                         .child(div("text-text-permission").text(format!("[{}]", t(permission::key(member.permission))))),
                                 )
-                                .child(div("min-w-[2px] min-h-[12px] mx-[5px] bg-[url('/icon_v_split.svg')] bg-no-repeat"))
+                                .child(div("min-w-[2px] min-h-[12px] mx-[5px] bg-[url('/icon_v_split.png')] bg-no-repeat"))
                                 .child(
                                     div("flex items-center")
                                         .text(format!("{}:", t("contribution")))

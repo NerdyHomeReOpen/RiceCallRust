@@ -63,9 +63,9 @@ fn from_sender(sender: &Sender, group: &Group, is_channel: bool) -> El {
 
 pub fn notice(message: &Message) -> El {
     let icon = match message.kind {
-        MessageKind::Warn => "bg-[url('/channel/NT_WARNING.svg')]",
-        MessageKind::Alert => "bg-[url('/channel/NT_ANNOUNCEMENT.svg')]",
-        _ => "bg-[url('/channel/NT_NOTIFY.svg')]",
+        MessageKind::Warn => "bg-[url('/channel/NT_WARNING.png')]",
+        MessageKind::Alert => "bg-[url('/channel/NT_ANNOUNCEMENT.png')]",
+        _ => "bg-[url('/channel/NT_NOTIFY.png')]",
     };
     div("flex flex-row gap-[3px] items-start justify-start shrink-0 min-w-0")
         .child(div("w-[12px] min-w-[12px] h-[12px] mt-[4px] bg-no-repeat bg-center").class(icon))

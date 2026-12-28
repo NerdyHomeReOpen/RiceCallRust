@@ -7,8 +7,8 @@ use serde_json::Value;
 use super::*;
 use crate::{i18n, net::http::is_here};
 
-const USER_PICTURE: &str = "default/userAvatar.svg";
-const SERVER_PICTURE: &str = "default/serverAvatar.svg";
+const USER_PICTURE: &str = "default/userAvatar.webp";
+const SERVER_PICTURE: &str = "default/serverAvatar.webp";
 
 /// Numbers for the long ids of the service, which are easier to copy and compare. 0 is nothing.
 #[derive(Default)]

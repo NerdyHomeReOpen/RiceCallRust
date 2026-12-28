@@ -303,7 +303,7 @@ fn sounds(settings: &Settings) -> El {
                     div("group flex shrink-0 border-b border-b-border")
                         .child(cell().text(t(key)))
                         .child(cell().child(
-                            div("w-[17px] h-[17px] cursor-pointer bg-[url('/playback.svg')] bg-no-repeat bg-position-[0_0] bg-cover hover:bg-position-[-17px_0] active:bg-position-[-34px_0]")
+                            div("w-[17px] h-[17px] cursor-pointer bg-[url('/playback.png')] bg-no-repeat bg-position-[0_0] bg-cover hover:bg-position-[-17px_0] active:bg-position-[-34px_0]")
                                 .click(move |app, _| app.player.play(sound, app.settings.text("outputAudioDevice"))),
                         ))
                         .child(

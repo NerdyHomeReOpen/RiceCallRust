@@ -52,6 +52,8 @@ impl Run {
 pub struct InputSpec {
     pub key: String,
     pub placeholder: String,
+    /// The colour of the placeholder, when it is not the usual one.
+    pub hint_color: Option<&'static str>,
     pub password: bool,
     pub multiline: bool,
     pub read_only: bool,
@@ -110,8 +112,10 @@ pub(super) struct Inline {
 pub enum Anchor {
     /// A corner of the element is at this point; it extends to the right / down from there, or to the left / up.
     At { pos: Pos2, is_right: bool, is_down: bool },
-    /// Beside the parent element, like a submenu.
-    Beside { is_right: bool },
+    /// Beside the menu whose entry is the parent of this element.
+    Submenu,
+    /// Near the pointer at this place, like a tooltip.
+    Pointer(Pos2),
 }
 
 pub struct El {
@@ -188,22 +192,13 @@ pub fn select(
     selected: usize,
     on_select: impl FnOnce(&mut App, usize) + 'static,
 ) -> El {
-    let classes = format!("group relative flex w-[100px] min-w-max shrink-0 max-w-full cursor-pointer {}", classes.into());
+    let classes = format!("select-box shrink-0 cursor-pointer {}", classes.into());
     let label = options.get(selected).cloned().unwrap_or_default();
     // Like in a browser, the field is as wide as its longest option; characters over U+02FF count double.
     let width = |text: &&String| text.chars().map(|c| if c > '\u{2ff}' { 2 } else { 1 }).sum::<usize>();
     let widest = options.iter().max_by_key(width).cloned().unwrap_or_default();
-    new(classes.into(), Kind::Select { options, selected, on_select: Some(Box::new(on_select)) })
-        .child(
-            div("relative flex items-center w-full h-[26px] pl-[4px] pr-[25px] bg-background border border-border shadow-input-inset group-hover:border-border-secondary")
-                .child(div("flex flex-1 flex-col min-w-0").child(div("truncate").text(label)).child(div("h-0 overflow-hidden whitespace-nowrap").text(widest))),
-        )
-        .child(div("absolute top-[1px] right-[1px] bottom-[1px] w-[25px] group-hover:gradient-select group-active:gradient-select-active"))
-        .child(div("absolute top-[3px] right-[24px] w-[2px] h-[20px] bg-no-repeat bg-[url('/channel/icon_v_split.svg')]"))
-        .child(div(
-            "absolute top-[7px] right-[1px] w-[20px] h-[12px] bg-no-repeat bg-[url('/login_combobox_triangle.svg')] bg-position-[-7px_0] \
-             group-hover:bg-position-[-33px_0] group-active:bg-position-[-59px_0]",
-        ))
+    let texts = div("flex flex-1 flex-col min-w-0").child(div("truncate").text(label)).child(div("h-0 overflow-hidden whitespace-nowrap").text(widest));
+    new(classes.into(), Kind::Select { options, selected, on_select: Some(Box::new(on_select)) }).child(div("select").child(texts))
 }
 
 impl El {
@@ -346,6 +341,13 @@ impl El {
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         if let Kind::Input(spec) = &mut self.kind {
             spec.placeholder = text.into();
+        }
+        self
+    }
+
+    pub fn hint_color(mut self, name: &'static str) -> Self {
+        if let Kind::Input(spec) = &mut self.kind {
+            spec.hint_color = Some(name);
         }
         self
     }

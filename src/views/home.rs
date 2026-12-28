@@ -44,15 +44,15 @@ pub fn view(app: &App, window: &Window) -> El {
 
 fn left_buttons(app: &App, window: &Window) -> El {
     div("flex items-center w-auto")
-        .child(div("min-w-[15px] min-h-[15px] mr-[15px] cursor-pointer bg-position-[0_0] hover:bg-position-[-16px_0] bg-[url('/icon_left_arrow.svg')]"))
-        .child(div("min-w-[15px] min-h-[15px] mr-[15px] cursor-pointer bg-position-[0_0] hover:bg-position-[-16px_0] bg-[url('/icon_right_arrow.svg')]"))
+        .child(div("min-w-[15px] min-h-[15px] mr-[15px] cursor-pointer bg-position-[0_0] hover:bg-position-[-16px_0] bg-[url('/icon_left_arrow.png')]"))
+        .child(div("min-w-[15px] min-h-[15px] mr-[15px] cursor-pointer bg-position-[0_0] hover:bg-position-[-16px_0] bg-[url('/icon_right_arrow.png')]"))
         .child(search_bar(app, window))
 }
 
 fn middle_button(is_personal: bool) -> El {
     div("flex items-center w-auto").child(
         div(NAV)
-            .child(div("mr-[5px] min-w-[20px] min-h-[20px] bg-[url('/icon_home_page.svg')]"))
+            .child(div("mr-[5px] min-w-[20px] min-h-[20px] bg-[url('/icon_home_page.png')]"))
             .text(t("home"))
             .when(!is_personal, |el| el.child(div("absolute bottom-[-5px] left-0 w-full h-[2px] bg-main-color")))
             .click(|app, _| app.win().set("home-personal", 0)),
@@ -61,14 +61,14 @@ fn middle_button(is_personal: bool) -> El {
 
 fn right_buttons(is_personal: bool) -> El {
     let section = if is_personal {
-        div(NAV).child(div("mr-[5px] min-w-[12px] min-h-[12px] bg-[url('/back.svg')]")).text(t("back"))
+        div(NAV).child(div("mr-[5px] min-w-[12px] min-h-[12px] bg-[url('/back.png')]")).text(t("back"))
     } else {
-        div(NAV).child(div("mr-[5px] min-w-[12px] min-h-[12px] bg-[url('/icon_person.svg')]")).text(t("personal-exclusive"))
+        div(NAV).child(div("mr-[5px] min-w-[12px] min-h-[12px] bg-[url('/icon_person.png')]")).text(t("personal-exclusive"))
     };
     div("flex items-center w-auto")
         .child(
             div(NAV)
-                .child(div("mr-[5px] min-w-[12px] min-h-[12px] bg-[url('/icon_create.svg')]"))
+                .child(div("mr-[5px] min-w-[12px] min-h-[12px] bg-[url('/icon_create.png')]"))
                 .text(t("create-server"))
                 .click(|app, _| app.open(Popup::CreateServer)),
         )
@@ -102,11 +102,11 @@ fn search_bar(app: &App, window: &Window) -> El {
         )
         .when(!text.is_empty(), |el| {
             el.child(
-                div("absolute right-[5px] w-[13px] h-[13px] cursor-pointer bg-background bg-[url('/channel/searchCancel.svg')] bg-position-[0_0] hover:bg-position-[-13px_0] active:bg-position-[-26px_0]")
+                div("absolute right-[5px] w-[13px] h-[13px] cursor-pointer bg-background bg-[url('/channel/searchCancel.png')] bg-position-[0_0] hover:bg-position-[-13px_0] active:bg-position-[-26px_0]")
                     .click(|app, _| app.inputs.set("home/search", "")),
             )
             // The App draws the magnifier over the cross, too.
-            .child(div("absolute right-[5px] w-[16px] h-[16px] bg-background bg-[url('/icon_search.svg')] bg-no-repeat pointer-events-none"))
+            .child(div("absolute right-[5px] w-[16px] h-[16px] bg-background bg-[url('/icon_search.png')] bg-no-repeat pointer-events-none"))
         })
         .when(!found.is_empty(), |el| {
             el.child(
@@ -128,7 +128,7 @@ fn search_result(server: &Server) -> El {
         .child(
             div("flex flex-1 flex-col justify-around h-full ml-[10px] truncate").child(div("text-text-color-quaternary truncate").text(server.name.clone())).child(
                 div("flex items-center text-text-color-quaternary")
-                    .child(div("min-w-[12px] min-h-[12px] mr-[5px] bg-[url('/channel/ID.svg')] bg-no-repeat"))
+                    .child(div("min-w-[12px] min-h-[12px] mr-[5px] bg-[url('/channel/ID.png')] bg-no-repeat"))
                     .child(div("truncate").text(server.display_id.clone())),
             ),
         )
@@ -193,7 +193,7 @@ fn server_list<'a>(app: &App, window: &Window, title: &'static str, servers: imp
             div("flex flex-col items-center w-full p-[10px] bg-background-secondary")
                 .child(div("flex flex-wrap gap-[10px] justify-start").w(width).children(servers[..shown].iter().map(|server| card(server))))
                 .when(servers.len() > 6, |el| {
-                    let arrow = "min-w-[16px] min-h-[16px] bg-[url('/btn_fold_person.svg')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-16px_0] group-active:bg-position-[-32px_0]";
+                    let arrow = "min-w-[16px] min-h-[16px] bg-[url('/btn_fold_person.png')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-16px_0] group-active:bg-position-[-32px_0]";
                     el.child(
                         div("group relative flex gap-[5px] items-center justify-center w-fit p-[5px] mt-[8px] mb-[16px] cursor-pointer bg-background border border-border rounded-[5px] hover:bg-hover")
                             .child(div(arrow).class_if(is_expanded, "transform-[rotate(180deg)]"))
@@ -214,7 +214,7 @@ fn card(server: &Server) -> El {
                 .child(div("truncate text-text-link").text(server.name.clone()))
                 .child(
                     div("flex items-center text-text-color-quaternary")
-                        .when(server.is_owned, |el| el.child(div("w-[13px] h-[15px] mr-[2px] bg-[url('/icon_creator.svg')] bg-contain bg-no-repeat")))
+                        .when(server.is_owned, |el| el.child(div("w-[13px] h-[15px] mr-[2px] bg-[url('/icon_creator.png')] bg-contain bg-no-repeat")))
                         .text(format!("ID: {}", server.display_id)),
                 )
                 .child(div("flex items-center h-[13px] text-text-color-quaternary").text(server.slogan.clone()))
@@ -236,7 +236,7 @@ fn card_menu(app: &App, id: crate::data::Id) -> Vec<super::menu::Item> {
         .add_if(
             !server.is_recommended,
             item(if server.is_favorite { "unfavorite" } else { "favorite" }, move |app, _| toggle_favorite(app, id))
-                .icon(if server.is_favorite { "channel/icon_uncollect.svg" } else { "channel/icon_collect.svg" }),
+                .icon(if server.is_favorite { "channel/icon_uncollect.png" } else { "channel/icon_collect.png" }),
         )
         .add_if(is_member, item("terminate-self-membership", move |app, _| app.open(Popup::terminate_self(id))))
         .build()

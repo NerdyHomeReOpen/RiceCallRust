@@ -12,7 +12,7 @@ const BUTTON: &str = "flex items-center justify-center w-[200px] h-[42px] mt-[10
                       hover:bg-button-auth-hover active:bg-button-auth";
 const BUTTON_DISABLED: &str = "flex items-center justify-center w-[200px] h-[42px] mt-[10px] text-text-inverse cursor-not-allowed bg-button-auth rounded-[4px] opacity-60";
 const LINK: &str = "flex items-end cursor-pointer hover:text-main-color";
-const LOGO: &str = "block min-w-[226px] min-h-[54px] bg-[url('/login_logo.svg')] bg-no-repeat bg-center bg-contain";
+const LOGO: &str = "block min-w-[226px] min-h-[54px] bg-[url('/login_logo.png')] bg-no-repeat bg-center bg-contain";
 
 pub fn view(app: &App, window: &Window) -> El {
     div("flex flex-col w-full h-full bg-background overflow-hidden").child(header()).child(match app.screen {
@@ -26,8 +26,8 @@ fn header() -> El {
     super::title_bar("min-h-[40px]")
         .child(
             div("flex flex-row gap-[5px] items-center justify-between px-[10px]")
-                .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.svg')] bg-no-repeat bg-center"))
-                .child(div("min-w-[60px] min-h-[24px] bg-[url('/login_logo_title.svg')] bg-no-repeat bg-center bg-contain")),
+                .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center"))
+                .child(div("min-w-[60px] min-h-[24px] bg-[url('/login_logo_title.png')] bg-no-repeat bg-center bg-contain")),
         )
         .child(
             div("flex gap-[5px] items-center justify-end min-w-fit mr-[10px]")
@@ -86,7 +86,7 @@ fn login(app: &App, window: &Window, is_loading: bool) -> El {
                     div("flex gap-[10px] items-center")
                         .child(
                             div(LINK)
-                                .child(div("min-w-[14px] min-h-[14px] mr-[5px] bg-cover bg-[url('/icon_createaccount.svg')] bg-no-repeat"))
+                                .child(div("min-w-[14px] min-h-[14px] mr-[5px] bg-cover bg-[url('/icon_createaccount.png')] bg-no-repeat"))
                                 .text(t("register-account"))
                                 .click(|app, _| app.screen = Screen::Register),
                         )
@@ -95,7 +95,7 @@ fn login(app: &App, window: &Window, is_loading: bool) -> El {
                 )
                 .child(
                     div(LINK)
-                        .child(div("min-w-[14px] min-h-[14px] mr-[5px] bg-cover bg-[url('/icon_getpass.svg')] bg-no-repeat"))
+                        .child(div("min-w-[14px] min-h-[14px] mr-[5px] bg-cover bg-[url('/icon_getpass.png')] bg-no-repeat"))
                         .text(t("forgot-password")),
                 ),
         )
@@ -107,7 +107,7 @@ fn account_field(app: &App, window: &Window) -> El {
         div("relative flex shrink-0 items-center justify-between w-full h-[25px] px-[3px] hover:bg-hover")
             .text(account.name.clone())
             .child(
-                div("min-w-[18px] min-h-[18px] cursor-pointer bg-[url('/loading_close.svg')] bg-[position:0_0] bg-cover hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
+                div("min-w-[18px] min-h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-[position:0_0] bg-cover hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
                     .click(move |app, _| app.delete_account(&deleted)),
             )
             .click(move |app, _| {
@@ -119,8 +119,8 @@ fn account_field(app: &App, window: &Window) -> El {
         .child(input("login/account", "relative flex-1 h-[29px] p-[8px]").placeholder(t("please-input-account")).change(|app, text| app.type_account(text)))
         .child(
             div("group relative flex items-center justify-center w-[25px] h-[29px] group-hover:gradient-select active:gradient-select-active")
-                .child(div("w-[2px] h-[20px] mr-[3px] bg-[url('/channel/icon_v_split.svg')] bg-no-repeat"))
-                .child(div("w-[20px] h-[12px] bg-[url('/login_combobox_triangle.svg')] bg-no-repeat bg-[position:-7px_0] group-hover:bg-[position:-33px_0] group-active:bg-[position:-59px_0]"))
+                .child(div("w-[2px] h-[20px] mr-[3px] bg-[url('/channel/icon_v_split.png')] bg-no-repeat"))
+                .child(div("w-[20px] h-[12px] bg-[url('/login_combobox_triangle.png')] bg-no-repeat bg-[position:-7px_0] group-hover:bg-[position:-33px_0] group-active:bg-[position:-59px_0]"))
                 .click(|app, _| app.win().toggle("accounts")),
         )
         .when(window.is("accounts"), |el| el.child(list))

@@ -9,11 +9,10 @@ use serde_json::Value;
 include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
 /// Code and name of each language, in the order of the menu.
-pub const LOCALES: [(&str, &str); 9] = [
+pub const LOCALES: [(&str, &str); 8] = [
     ("zh-TW", "繁體中文"),
     ("zh-CN", "简体中文"),
     ("en-US", "English"),
-    ("ja-JP", "日本語"),
     ("ru-RU", "Русский"),
     ("pt-BR", "Português"),
     ("es-ES", "Español"),
@@ -144,7 +143,7 @@ mod tests {
 
     #[test]
     fn tags_of_the_system_pick_a_language() {
-        let tags = ["en-GB", "zh-Hant-HK", "zh_CN.UTF-8", "zh-Hans-TW", "pt", "de-DE"];
+        let tags = ["en-GB", "zh-Hant-HK", "zh_CN.UTF-8", "zh-Hans-TW", "pt", "ja-JP"];
         assert_eq!(tags.map(match_locale), [Some("en-US"), Some("zh-TW"), Some("zh-CN"), Some("zh-CN"), Some("pt-BR"), None]);
     }
 }

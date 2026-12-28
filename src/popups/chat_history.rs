@@ -98,7 +98,7 @@ pub fn view(app: &App, window: &Window) -> El {
                                     .child(
                                         div("flex items-center justify-between w-[80px] h-[22px] p-[2px] mr-[7px] cursor-not-allowed opacity-50 border border-border-secondary hover:bg-hover")
                                             .title(t("soon"))
-                                            .child(div("w-[16px] h-[16px] bg-[url('/Delete_ico.svg')] bg-auto"))
+                                            .child(div("w-[16px] h-[16px] bg-[url('/Delete_ico.png')] bg-auto"))
                                             .child(div("").text(t("chat-history-delete"))),
                                     ),
                             )
@@ -135,7 +135,7 @@ fn filters(window: &Window, is_channel: bool, range: usize) -> El {
                 div("group relative input-box col")
                     .child(input(window.key("typed"), FIELD).class("w-[169px] pr-[26px]").enter(move |app, _| search(app)))
                     .child(
-                        div("absolute right-[5px] top-1/2 -translate-y-1/2 w-[17px] h-[17px] cursor-pointer bg-[url('/channel/channel_search.svg')] bg-cover bg-position-[0_0] group-hover:bg-position-[-17px_0]")
+                        div("absolute right-[5px] top-1/2 -translate-y-1/2 w-[17px] h-[17px] cursor-pointer bg-[url('/channel/channel_search.png')] bg-cover bg-position-[0_0] group-hover:bg-position-[-17px_0]")
                             .click(move |app, _| search(app)),
                     ),
             ),
@@ -155,7 +155,7 @@ fn contacts(app: &App, selected: Option<Id>) -> El {
 fn contact_group(app: &App, key: String, name: String, friends: Vec<&Friend>, selected: Option<Id>) -> El {
     let is_expanded = !app.collapsed.contains(&key);
     let head = div("flex gap-[2px] items-center h-[25px] p-[5px] cursor-pointer rounded-[3px] hover:bg-hover")
-        .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.svg')] bg-no-repeat bg-auto").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
+        .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat bg-auto").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
         .child(div("truncate").text(name))
         .child(div("").text(format!("({})", friends.len())))
         .click(move |app, _| app.toggle_collapsed(&key));
@@ -166,7 +166,7 @@ fn contact_group(app: &App, key: String, name: String, friends: Vec<&Friend>, se
             .child(
                 div("relative flex shrink-0")
                     .child(image(friend.user.avatar.clone(), "w-[30px] h-[30px]"))
-                    .child(div("absolute top-0 left-0 z-1 w-[30px] h-[30px] bg-[url('/win_border.svg')] bg-no-repeat bg-center bg-cover")),
+                    .child(div("absolute top-0 left-0 z-1 w-[30px] h-[30px] bg-[url('/win_border.png')] bg-no-repeat bg-center bg-cover")),
             )
             .child(div("truncate").text(if friend.note.is_empty() { friend.user.name.clone() } else { friend.note.clone() }))
             .click(move |app, _| {
@@ -214,7 +214,7 @@ fn group(messages: Vec<&Message>) -> El {
 fn turn_page(page: usize, pages: usize) -> El {
     // Column of the enabled and the disabled arrow in the picture.
     let arrow = |column: f32, is_enabled: bool, to: usize| {
-        let picture = div("w-[11px] h-[11px] m-[7px] bg-[url('/btn_turn_page.svg')] bg-no-repeat bg-auto").bg_pos(-11.0 * (column + if is_enabled { 0.0 } else { 4.0 }), 0.0);
+        let picture = div("w-[11px] h-[11px] m-[7px] bg-[url('/btn_turn_page.png')] bg-no-repeat bg-auto").bg_pos(-11.0 * (column + if is_enabled { 0.0 } else { 4.0 }), 0.0);
         picture.when(is_enabled, |el| el.class("cursor-pointer").click(move |app, _| app.win().set("page", to as i64)))
     };
     div("flex shrink-0 gap-[5px] items-center justify-center h-[40px] py-[5px] px-[10px] bg-background-secondary border-t border-border")

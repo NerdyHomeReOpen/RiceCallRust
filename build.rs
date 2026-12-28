@@ -9,7 +9,7 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
         let path = entry.path();
         if path.is_dir() {
             walk(&path, root, out);
-        } else if path.extension().is_some_and(|e| e == "png" || e == "gif") {
+        } else if path.extension().is_some_and(|e| ["png", "PNG", "gif", "jpg", "webp"].iter().any(|kind| e == *kind)) {
             let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             out.push((name, path.to_string_lossy().into_owned()));
         }

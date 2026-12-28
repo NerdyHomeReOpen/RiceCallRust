@@ -32,17 +32,17 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
         .child(
             div("flex gap-[5px] ml-[18px]")
                 .child(if !is_friend {
-                    tool("bg-[url('/im/AddContact.svg')]").click(move |app, _| app.open(Popup::ApplyFriend(id)))
+                    tool("bg-[url('/im/AddContact.png')]").click(move |app, _| app.open(Popup::ApplyFriend(id)))
                 } else {
-                    tool(if is_blocked { "bg-[url('/im/UnblockUser.svg')]" } else { "bg-[url('/im/BlockUser.svg')]" }).click(move |app, _| app.open(Popup::block_user(app, id)))
+                    tool(if is_blocked { "bg-[url('/im/UnblockUser.PNG')]" } else { "bg-[url('/im/BlockUser.png')]" }).click(move |app, _| app.open(Popup::block_user(app, id)))
                 })
-                .child(tool("bg-[url('/im/report.svg')]").click(|_, event| views::open_url(&event.ctx, "https://ricecall.com/report?type=user"))),
+                .child(tool("bg-[url('/im/report.png')]").click(|_, event| views::open_url(&event.ctx, "https://ricecall.com/report?type=user"))),
         );
 
     let portrait = |avatar: &str, id: Id| {
         div("relative w-[100px] h-[100px] m-[10px] cursor-pointer")
             .child(image(avatar.to_owned(), "w-[100px] h-[100px]"))
-            .child(div("absolute -top-[10px] -left-[10px] z-1 w-[120px] h-[120px] bg-[url('/im/logoframe.svg')] bg-no-repeat bg-center bg-cover"))
+            .child(div("absolute -top-[10px] -left-[10px] z-1 w-[120px] h-[120px] bg-[url('/im/logoframe.png')] bg-no-repeat bg-center bg-cover"))
             .click(move |app, _| app.open(Popup::UserInfo(id)))
     };
     let people = div("flex flex-col shrink-0 items-center justify-between w-fit h-full p-[10px] border-r border-border")
@@ -53,7 +53,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
                 .child(
                     div("flex flex-nowrap w-[120px]")
                         .child(level_icon(user, false))
-                        .when(!user.badges.is_empty(), |el| el.child(div("w-[2px] h-[15px] mx-[10px] shrink-0 bg-[url('/mf_spliter.svg')] bg-cover")))
+                        .when(!user.badges.is_empty(), |el| el.child(div("w-[2px] h-[15px] mx-[10px] shrink-0 bg-[url('/mf_spliter.png')] bg-cover")))
                         .child(badge_grid(user, 13)),
                 ),
         )
@@ -61,7 +61,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
 
     let bar = || {
         div("relative flex items-center w-full h-[22px]")
-            .child(div("absolute -bottom-px left-0 w-full h-[22px] bg-[url('/im/serverin_bkg.svg')] bg-no-repeat bg-center bg-contain"))
+            .child(div("absolute -bottom-px left-0 w-full h-[22px] bg-[url('/im/serverin_bkg.png')] bg-no-repeat bg-center bg-contain"))
     };
     let notices = div("relative shrink-0")
         .when(is_online_friend, |el| {
@@ -69,7 +69,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
                 let id = server.id;
                 bar()
                     .class("group cursor-pointer")
-                    .child(div("min-w-[14px] min-h-[14px] ml-[10px] bg-no-repeat bg-position-[0_0] bg-contain bg-[url('/im/server_in.svg')]"))
+                    .child(div("min-w-[14px] min-h-[14px] ml-[10px] bg-no-repeat bg-position-[0_0] bg-contain bg-[url('/im/server_in.png')]"))
                     .child(div("w-full ml-[5px] group-hover:underline").text(server.name.clone()))
                     .click(move |app, _| app.join_server(id))
             }))
@@ -89,15 +89,15 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
     let toolbar = div("flex justify-between shrink-0 w-full min-h-[30px] bg-[url('/tool_bkg.svg')] bg-no-repeat bg-position-[0_0] bg-cover border-y border-border")
         .child(
             div("flex items-center ml-[5px]")
-                .child(button("bg-[url('/FaceButton.svg')]").click(|app, event| {
+                .child(button("bg-[url('/FaceButton.png')]").click(|app, event| {
                     let picker = emoji::Picker::new(Tools::Font, app.win().key("message"));
                     app.win().menu = Some(views::menu::Menu::emoji(event, true, picker));
                 }))
-                .child(button("bg-[url('/ScreenShot.svg')]").click(|app, _| {
+                .child(button("bg-[url('/ScreenShot.png')]").click(|app, _| {
                     let key = app.win().key("message");
                     super::image_cropper::choose_for_text(app, &key);
                 }))
-                .child(button("bg-[url('/im/Nudge.svg')]").class_if(!is_friend || is_resting, "disabled").click(move |app, _| {
+                .child(button("bg-[url('/im/Nudge.png')]").class_if(!is_friend || is_resting, "disabled").click(move |app, _| {
                     let again = app.now + SHAKE_COOLDOWN;
                     app.win().set("shake-again", again.ceil() as i64);
                     app.store.shake(id);
@@ -109,7 +109,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
         .child(
             div("flex items-center ml-[5px]").child(
                 div("flex items-center h-full mr-[15px] cursor-pointer")
-                    .child(div("min-w-[18px] min-h-[18px] mr-[3px] bg-[url('/im/history.svg')] bg-no-repeat bg-position-[0_0] bg-contain"))
+                    .child(div("min-w-[18px] min-h-[18px] mr-[3px] bg-[url('/im/history.png')] bg-no-repeat bg-position-[0_0] bg-contain"))
                     .text(t("message-history"))
                     .click(move |app, _| app.open(Popup::ChatHistory(id))),
             ),

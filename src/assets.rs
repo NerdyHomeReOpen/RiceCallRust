@@ -1,5 +1,4 @@
-//! Embedded images. Names are the paths under `public/` of the App, e.g. `channel/ID.svg`;
-//! `tools/convert_assets.py` turned the SVG sprites into PNG files.
+//! Embedded images. Names are the paths under `public/` of the App, e.g. `channel/ID.png`; `tools/convert_assets.py` copies them.
 //!
 //! A texture is uploaded the first time it is drawn, so unused images cost no memory beyond the binary.
 
@@ -12,8 +11,10 @@ use std::{
     time::Duration,
 };
 
-use eframe::egui::{Color32, ColorImage, Context, Pos2, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
+use eframe::egui::{Color32, ColorImage, Context, Pos2, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
 use image::{AnimationDecoder, RgbaImage};
+
+use crate::theme;
 
 include!(concat!(env!("OUT_DIR"), "/files.rs"));
 
@@ -32,7 +33,7 @@ struct Loaded {
 pub const OWN_PREFIX: &str = "own/";
 
 thread_local! {
-    static CACHE: RefCell<HashMap<(String, bool), Option<Arc<Loaded>>>> = RefCell::default();
+    static CACHE: RefCell<HashMap<(String, bool, bool), Option<Arc<Loaded>>>> = RefCell::default();
     /// Pictures the user chose.
     static OWN: RefCell<HashMap<String, RgbaImage>> = RefCell::default();
     /// Pictures of the service by their address.
@@ -91,8 +92,6 @@ pub fn web_size(address: &str) -> Option<Vec2> {
 
 fn bytes(name: &str) -> Option<&'static [u8]> {
     let file = name.trim_start_matches('/');
-    let png = file.strip_suffix(".svg").map(|stem| format!("{stem}.png"));
-    let file = png.as_deref().unwrap_or(file);
     FILES.binary_search_by(|(key, _)| (*key).cmp(file)).ok().map(|index| FILES[index].1)
 }
 
@@ -143,6 +142,38 @@ pub fn add(pixels: RgbaImage) -> String {
     name
 }
 
+/// Photos and drawings scale smoothly. The icons and frames are drawn pixel by pixel, so a scaled screen repeats their pixels.
+fn is_smooth(name: &str) -> bool {
+    const FOLDERS: [&str; 5] = [OWN_PREFIX, "icon/", "default/", "skin/", "smiles/"];
+    const FILES: [&str; 7] = ["im/wallpaper.png", "im/SecretaryLogo.png", "login_logo_title.png", "icon_home_page.png", "pic_ok.png", "loading.gif", "loading_small.gif"];
+    is_web(name) || FOLDERS.iter().any(|folder| name.starts_with(folder)) || FILES.contains(&name)
+}
+
+/// The pictures that take the colour of the theme, `--tinted-*` of `globals.css`.
+const TINTED: [&str; 10] = [
+    "channel/groupcard.png",
+    "channel/icon_chnchat.png",
+    "ctrl/cells/channel-item-hover.png",
+    "ctrl/cells/channel-item-selected.png",
+    "ctrl/cells/setting-tab-selected.png",
+    "im/add_friend.png",
+    "im/add_group.png",
+    "im/friend_list_page.png",
+    "im/recently_list_page.png",
+    "setting_left_bg.png",
+];
+
+fn tinted(name: &str, mut pixels: RgbaImage, main: Option<Color32>) -> RgbaImage {
+    if let Some(main) = main.filter(|_| TINTED.contains(&name)) {
+        for pixel in pixels.pixels_mut() {
+            let [r, g, b, a] = pixel.0;
+            let [r, g, b, _] = theme::tint_with(Color32::from_rgb(r, g, b), main).to_array();
+            pixel.0 = [r, g, b, a];
+        }
+    }
+    pixels
+}
+
 fn upload(ctx: &Context, name: &str, mut pixels: RgbaImage, gray: bool, smooth: bool) -> TextureHandle {
     if gray {
         for pixel in pixels.pixels_mut() {
@@ -152,11 +183,12 @@ fn upload(ctx: &Context, name: &str, mut pixels: RgbaImage, gray: bool, smooth: 
         }
     }
     let size = [pixels.width() as usize, pixels.height() as usize];
-    let options = if smooth { TextureOptions::LINEAR } else { TextureOptions::NEAREST };
+    // Without the smaller copies, a large photo that is shown small would flicker with single pixels.
+    let options = if smooth { TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR } } else { TextureOptions::NEAREST };
     ctx.load_texture(name, ColorImage::from_rgba_unmultiplied(size, pixels.as_raw()), options)
 }
 
-fn load(ctx: &Context, name: &str, gray: bool) -> Option<Loaded> {
+fn load(ctx: &Context, name: &str, gray: bool, smooth: bool) -> Option<Loaded> {
     let frames: Vec<_> = if name.ends_with(".gif") {
         let data = bytes(name)?;
         let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(data)).ok()?;
@@ -165,11 +197,11 @@ fn load(ctx: &Context, name: &str, gray: bool) -> Option<Loaded> {
             .filter_map(Result::ok)
             .map(|frame| {
                 let seconds = Duration::from(frame.delay()).as_secs_f32().max(0.02);
-                (upload(ctx, name, frame.into_buffer(), gray, true), seconds)
+                (upload(ctx, name, frame.into_buffer(), gray, smooth), seconds)
             })
             .collect()
     } else {
-        vec![(upload(ctx, name, pixels(name)?, gray, name.starts_with("icon/") || name.starts_with(OWN_PREFIX) || is_web(name)), 0.0)]
+        vec![(upload(ctx, name, tinted(name, pixels(name)?, theme::tinted_with()), gray, smooth), 0.0)]
     };
     let [width, height] = frames.first()?.0.resolution();
     Some(Loaded { frames, size: vec2(width as f32, height as f32) })
@@ -188,16 +220,30 @@ fn until_next(now: f64, shown: f64, left: f64) -> f64 {
     ((now + left) / STEP - 0.001).ceil() * STEP - now + LATER
 }
 
-/// Loads `name` and picks the frame for the current time. Unknown names give `None` and are reported once.
+/// Forgets the pictures that have the colour of the last theme.
+pub fn forget_tinted() {
+    CACHE.with_borrow_mut(|cache| cache.retain(|(name, ..), _| !TINTED.contains(&name.as_str())));
+}
+
+/// Loads a picture of a control and picks the frame for the current time. Unknown names give `None` and are reported once.
 pub fn texture(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
+    find(ctx, name, gray, is_smooth(name))
+}
+
+/// The same for a picture that is no part of a control, like `<img>` in the App.
+pub fn photo(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
+    find(ctx, name, gray, true)
+}
+
+fn find(ctx: &Context, name: &str, gray: bool, smooth: bool) -> Option<Texture> {
     if name.is_empty() || is_web(name) && web_size(name).is_none() {
         return None;
     }
     let loaded = CACHE.with_borrow_mut(|cache| {
         cache
-            .entry((name.to_owned(), gray))
+            .entry((name.to_owned(), gray, smooth))
             .or_insert_with(|| {
-                let loaded = load(ctx, name, gray);
+                let loaded = load(ctx, name, gray, smooth);
                 if loaded.is_none() {
                     eprintln!("missing image: {name}");
                 }
@@ -264,6 +310,25 @@ mod tests {
     fn animations_rest_while_another_program_is_used() {
         assert!(sleep(true) < Duration::from_secs(1));
         assert_eq!(sleep(false), Duration::MAX);
+    }
+
+    #[test]
+    fn photos_are_scaled_smoothly_and_controls_are_not() {
+        for name in ["https://example.com/a.webp", "own/1", "default/server.webp", "im/wallpaper.png", "login_logo_title.png", "loading.gif", "smiles/1.gif", "skin/img_love.jpg", "icon/x.png"] {
+            assert!(is_smooth(name), "{name}");
+        }
+        for name in ["ctrl/cells/button-normal.png", "Button_Close.png", "channel/icon_vip1.gif"] {
+            assert!(!is_smooth(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn some_pictures_follow_the_theme() {
+        let blue = || RgbaImage::from_pixel(1, 1, image::Rgba([0xb6, 0xce, 0xdc, 100]));
+        let red = Color32::from_rgb(0xae, 0x6b, 0x73);
+        assert_eq!(tinted("ctrl/cells/channel-item-hover.png", blue(), Some(red)).get_pixel(0, 0).0, [0xd9, 0xb9, 0xbd, 100]);
+        assert_eq!(tinted("ctrl/cells/channel-item-hover.png", blue(), None), blue());
+        assert_eq!(tinted("ctrl/cells/button-normal.png", blue(), Some(red)), blue());
     }
 
     #[test]

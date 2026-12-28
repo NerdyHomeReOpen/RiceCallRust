@@ -49,7 +49,7 @@ fn choose_kind(remaining: usize) -> El {
 
 fn avatar(app: &App, window: &Window) -> String {
     match app.inputs.get(&window.key("avatar")) {
-        "" => "default/serverAvatar.svg".into(),
+        "" => "default/serverAvatar.webp".into(),
         name => name.into(),
     }
 }
@@ -79,7 +79,7 @@ fn submit(app: &mut App) {
         app.inputs.get(&key).trim().to_owned()
     });
     let window = app.win().key("avatar");
-    let avatar = Some(app.inputs.get(&window)).filter(|name| !name.is_empty()).unwrap_or("default/serverAvatar.svg").to_owned();
+    let avatar = Some(app.inputs.get(&window)).filter(|name| !name.is_empty()).unwrap_or("default/serverAvatar.webp").to_owned();
     app.store.create_server(name, slogan, kind, avatar);
     app.close();
 }

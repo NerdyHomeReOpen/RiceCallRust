@@ -4,7 +4,10 @@
 //! ([`style`]), `taffy` computes flexbox, grid and absolute positions, and [`run`] draws the tree with egui
 //! and reports what was clicked. Nothing here is a browser: there is no HTML, CSS file or script.
 
+mod components;
 mod el;
+mod frame;
+mod place;
 mod run;
 pub mod style;
 mod text;

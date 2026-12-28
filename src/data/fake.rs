@@ -16,7 +16,7 @@ fn user(id: Id, name: &str, gender: Gender, level: u32, vip: u32, status: Status
         id,
         display_id: (20_140_000 + id * 731).to_string(),
         name: name.into(),
-        avatar: "default/userAvatar.svg".into(),
+        avatar: "default/userAvatar.webp".into(),
         signature: signature.into(),
         about: "這個人很懶，什麼都沒有留下。\n喜歡唱歌、打遊戲和聊天。".into(),
         country: "taiwan".into(),
@@ -54,8 +54,8 @@ fn people() -> Vec<User> {
         user(16, "豆花", Female, 5, 0, Online, "加粉圓"),
     ];
     let anchor = || badge("certified-anchor", "icon_song.svg");
-    let voice = || badge("certified-good-voice", "golden_pea.svg");
-    let collection = || badge("holy-night-collection", "silver_pea.svg");
+    let voice = || badge("certified-good-voice", "golden_pea.png");
+    let collection = || badge("holy-night-collection", "silver_pea.png");
     people[0].badges = vec![anchor(), collection()];
     people[1].badges = vec![anchor(), voice(), collection()];
     people[6].badges = vec![voice()];
@@ -67,7 +67,7 @@ fn server(id: Id, name: &str, display_id: &str, slogan: &str, online: u32) -> Se
     Server {
         id,
         name: name.into(),
-        avatar: "default/serverAvatar.svg".into(),
+        avatar: "default/serverAvatar.webp".into(),
         announcement: String::new(),
         apply_notice: "請說明你是從哪裡認識我們的，謝謝！".into(),
         description: "大家一起聊天、唱歌、打遊戲的地方。\n請保持友善，不要洗版。".into(),

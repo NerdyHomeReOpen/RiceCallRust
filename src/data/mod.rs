@@ -55,7 +55,7 @@ pub enum Status {
 impl Status {
     pub const CHOICES: [Self; 4] = [Self::Online, Self::Dnd, Self::Idle, Self::Gn];
 
-    /// Column of the status picture in `user_state.svg`.
+    /// Column of the status picture in `user_state.png`.
     pub fn column(self) -> f32 {
         match self {
             Self::Dnd => 1.0,

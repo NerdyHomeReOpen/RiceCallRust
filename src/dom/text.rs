@@ -10,7 +10,7 @@ use eframe::egui::{
 
 use super::{
     el::{Act, Run},
-    style::{Align, Computed, LineHeight, Target, TextStyle, When, sheet},
+    style::{Align, Computed, LineHeight, Scopes, Target, TextStyle, When, sheet},
 };
 use crate::{
     assets,
@@ -26,8 +26,9 @@ thread_local! {
     /// Pixels per point of the window that is being laid out.
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
     /// Size of texts that no class gives another size.
-    static BASE_SIZE: Cell<f32> = const { Cell::new(13.0) };
-    static METRICS: Cell<Metrics> = const { Cell::new(fonts::ARIAL) };
+    static BASE_SIZE: Cell<f32> = const { Cell::new(12.0) };
+    /// Of the fonts for Latin and for Chinese texts.
+    static METRICS: Cell<[Metrics; 2]> = const { Cell::new([fonts::ARIAL, fonts::PINGFANG]) };
 }
 
 pub fn scale() -> f32 {
@@ -42,7 +43,7 @@ pub fn base_size() -> f32 {
     BASE_SIZE.get()
 }
 
-pub fn set_metrics(metrics: Metrics) {
+pub fn set_metrics(metrics: [Metrics; 2]) {
     METRICS.set(metrics);
 }
 
@@ -52,19 +53,16 @@ pub fn set_scale(pixels_per_point: f32) {
 
 /// Height over and under the baseline of a line with `line-height: normal`, in pixels: Chrome rounds each part.
 fn metrics(pixels: f32, has_wide: bool) -> (f32, f32) {
-    let gap = (METRICS.get().2 * pixels).round();
-    let (ascent, descent) = latin(pixels);
-    let (ascent, descent) = (ascent + (gap / 2.0).floor(), descent + (gap / 2.0).ceil());
-    if has_wide {
-        // PingFang TC has larger metrics, which grow every line that contains Chinese.
-        (ascent.max((1.06 * pixels).round()), descent.max((0.34 * pixels).round()))
-    } else {
-        (ascent, descent)
-    }
+    let [latin, wide] = METRICS.get().map(|[ascent, descent, gap]| {
+        let gap = (gap * pixels).round();
+        ((ascent * pixels).round() + (gap / 2.0).floor(), (descent * pixels).round() + (gap / 2.0).ceil())
+    });
+    // The other font grows every line that contains Chinese.
+    if has_wide { (latin.0.max(wide.0), latin.1.max(wide.1)) } else { latin }
 }
 
 fn latin(pixels: f32) -> (f32, f32) {
-    let (ascent, descent, _) = METRICS.get();
+    let [ascent, descent, _] = METRICS.get()[0];
     ((ascent * pixels).round(), (descent * pixels).round())
 }
 
@@ -72,6 +70,7 @@ pub fn line_height(text: &str, style: &TextStyle) -> f32 {
     match style.line_height {
         LineHeight::Px(px) => px,
         LineHeight::Factor(factor) => style.size * factor,
+        LineHeight::More(px) => style.size + px,
         LineHeight::Normal => {
             let scale = SCALE.get();
             let (ascent, descent) = metrics(style.size * scale, text.chars().any(is_wide));
@@ -276,7 +275,7 @@ pub struct Flow {
 
 fn run_style(classes: &str, base: &TextStyle) -> (TextStyle, Color32) {
     let mut computed = Computed { text: base.clone(), ..Default::default() };
-    for rule in &sheet(classes).rules {
+    for rule in &sheet(classes, Scopes::default()).rules {
         if rule.target == Target::Own && rule.when == When::Always {
             (rule.apply)(&mut computed);
         }
@@ -387,7 +386,7 @@ impl Flow {
                     shape(ctx, text, &style, &Limits::NONE).paint(painter, area, &style, opacity);
                 }
                 (None, Run::Image { name, column, size, .. }) => {
-                    if let Some(texture) = assets::texture(ctx, name, false) {
+                    if let Some(texture) = assets::photo(ctx, name, false) {
                         let uv = match column {
                             Some(x) => Rect::from_min_size(pos2(x / texture.size.x, 0.0), *size / texture.size),
                             None => Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),

@@ -306,7 +306,7 @@ impl Popup {
         views::title_bar("min-h-[30px]")
             .child(
                 div("flex flex-row flex-1 min-w-0 gap-[5px] items-center px-[10px]")
-                    .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.svg')] bg-no-repeat bg-center"))
+                    .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center"))
                     .child(div("truncate text-[13px]").text(self.title(app))),
             )
             .child(
@@ -360,11 +360,11 @@ fn button_if(is_enabled: bool, label: &str, act: impl FnOnce(&mut App, &Event) +
 
 fn dialog_icon(kind: DialogKind) -> El {
     div("dialog-icon").bg_image(match kind {
-        DialogKind::Alert => "pic_alert.svg",
-        DialogKind::Success => "pic_ok.svg",
-        DialogKind::Error => "pic_error.svg",
-        DialogKind::Warning => "pic_warning.svg",
-        DialogKind::Info => "pic_information.svg",
+        DialogKind::Alert => "pic_alert.png",
+        DialogKind::Success => "pic_ok.png",
+        DialogKind::Error => "pic_error.png",
+        DialogKind::Warning => "pic_warning.png",
+        DialogKind::Info => "pic_information.png",
     })
 }
 

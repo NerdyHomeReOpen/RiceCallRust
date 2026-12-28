@@ -355,7 +355,7 @@ fn person(avatar: String, name: El, line: String) -> El {
         .child(
             div("relative self-center w-[40px] h-[40px] mr-[5px]")
                 .child(image(avatar, "w-[40px] h-[40px]"))
-                .child(div("absolute -top-px -left-px z-1 w-[42px] h-[42px] bg-[url('/channel/server_logo_border.svg')] bg-no-repeat bg-cover")),
+                .child(div("absolute -top-px -left-px z-1 w-[42px] h-[42px] bg-[url('/channel/server_logo_border.png')] bg-no-repeat bg-cover")),
         )
         .child(div("flex flex-1 flex-col justify-around h-full").child(name).child(div("sub-text").text(line)))
 }
@@ -471,7 +471,7 @@ fn invite_friend(app: &App, window: &Window, server: Id) -> El {
         let is_expanded = !app.collapsed.contains(&fold);
         let head = div("flex gap-[2px] items-center h-[25px] p-[5px]").child(checkbox(is_all, choose(ids, !is_all))).child(
             div("flex flex-row gap-[5px] items-center")
-                .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.svg')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
+                .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
                 .child(div("").text(name))
                 .child(div("").text(format!("({})", inside.len())))
                 .click(move |app, _| app.toggle_collapsed(&fold)),
@@ -497,7 +497,7 @@ fn invite_friend(app: &App, window: &Window, server: Id) -> El {
                 .child(
                     div("min-w-[80%]").child(
                         div("group flex items-center pl-[10px] mr-[10px] border border-border rounded-[5px]")
-                            .child(div("min-w-[20px] min-h-[20px] bg-[url('/channel/channel_search.svg')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-20px_0]"))
+                            .child(div("min-w-[20px] min-h-[20px] bg-[url('/channel/channel_search.png')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-20px_0]"))
                             .child(input(window.key("text"), "flex-1 w-[125px] p-[5px]").placeholder(t("search-friend-placeholder"))),
                     ),
                 )
@@ -575,14 +575,14 @@ fn server_app() -> El {
             .child(div("mt-[4px] text-[12px] text-center whitespace-nowrap").text(t(title)))
     };
     let body = div("flex gap-[8px] items-center justify-evenly w-full h-[80px] bg-[url('/channel/dialog_body_bg.svg')] bg-no-repeat bg-center bg-cover")
-        .child(entry("channel/widget_vote.svg", "vote").class("disabled"))
-        .child(entry("channel/widget_chnEvent.svg", "channel-event").click(|app, _| {
+        .child(entry("channel/widget_vote.png", "vote").class("disabled"))
+        .child(entry("channel/widget_chnEvent.png", "channel-event").click(|app, _| {
             app.close();
             app.open(Popup::ChannelEvent);
         }))
-        .child(entry("channel/widget_flower.svg", "send-flower"))
-        .child(entry("channel/widget_lottery.svg", "scratch-card").class("disabled"))
-        .child(entry("channel/widget_Show.svg", "show-room").class("disabled"));
+        .child(entry("channel/widget_flower.png", "send-flower"))
+        .child(entry("channel/widget_lottery.png", "scratch-card").class("disabled"))
+        .child(entry("channel/widget_Show.png", "show-room").class("disabled"));
     wrapper(body, vec![div("min-h-[27px]")])
 }
 
@@ -597,7 +597,7 @@ fn server_announcement(app: &App) -> El {
                 )
                 .child(
                     div("flex items-center justify-center p-[10px]").child(
-                        div("block w-[14px] h-[14px] cursor-pointer bg-[url('/im/btn-close.svg')] bg-no-repeat bg-position-[0_0] bg-cover hover:bg-position-[-14px_0] active:bg-position-[-28px_0]").click(close),
+                        div("block w-[14px] h-[14px] cursor-pointer bg-[url('/im/btn-close.png')] bg-no-repeat bg-position-[0_0] bg-cover hover:bg-position-[-14px_0] active:bg-position-[-28px_0]").click(close),
                     ),
                 ),
         )

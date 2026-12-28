@@ -46,7 +46,7 @@ fn server_card(app: &App) -> El {
         .child(
             div("relative w-[50px] h-[50px] cursor-pointer")
                 .child(image(server.avatar.clone(), "w-[50px] h-[50px]"))
-                .child(div("absolute top-[-1px] left-[-1px] z-1 w-[52px] h-[52px] bg-[url('/channel/server_logo_border.svg')] bg-no-repeat bg-cover"))
+                .child(div("absolute top-[-1px] left-[-1px] z-1 w-[52px] h-[52px] bg-[url('/channel/server_logo_border.png')] bg-no-repeat bg-cover"))
                 .click(move |app, _| app.open(Popup::ServerSetting(id))),
         )
         .child(
@@ -54,7 +54,7 @@ fn server_card(app: &App) -> El {
                 .child(
                     div("flex gap-[5px] items-center justify-start")
                         .when(server.is_verified, |el| {
-                            el.child(div("min-w-[12px] min-h-[12px] bg-[url('/icon_verify.svg')] bg-no-repeat").title(t("official-verified-server")))
+                            el.child(div("min-w-[12px] min-h-[12px] bg-[url('/icon_verify.png')] bg-no-repeat").title(t("official-verified-server")))
                         })
                         .child(div("line-clamp-2 text-text-color-quaternary").text(server.name.clone())),
                 )
@@ -63,26 +63,26 @@ fn server_card(app: &App) -> El {
                         .child(
                             div(number)
                                 .class("min-w-[75px]")
-                                .child(div("min-w-[12px] min-h-[12px] mr-[2px] bg-no-repeat bg-[url('/channel/ID.svg')]"))
+                                .child(div("min-w-[12px] min-h-[12px] mr-[2px] bg-no-repeat bg-[url('/channel/ID.png')]"))
                                 .text(server.display_id.clone()),
                         )
                         .child(
                             div(number)
                                 .class("min-w-[55px]")
-                                .child(div("min-w-[12px] min-h-[12px] mr-[2px] bg-no-repeat bg-[url('/channel/member.svg')]"))
+                                .child(div("min-w-[12px] min-h-[12px] mr-[2px] bg-no-repeat bg-[url('/channel/member.png')]"))
                                 .text(app.store.online_count().to_string()),
                         )
                         .child(
                             div("flex flex-1 gap-[5px] items-center justify-end")
                                 .child(
-                                    div("min-w-[20px] min-h-[16px] cursor-pointer bg-[url('/channel/icon_invite_friend.svg')] bg-no-repeat bg-[position:0_0] hover:bg-[position:-20px_0] active:bg-[position:-40px_0]")
+                                    div("min-w-[20px] min-h-[16px] cursor-pointer bg-[url('/channel/icon_invite_friend.png')] bg-no-repeat bg-[position:0_0] hover:bg-[position:-20px_0] active:bg-[position:-40px_0]")
                                         .click(move |app, _| app.open(Popup::InviteFriend(id))),
                                 )
-                                .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.svg')] bg-no-repeat"))
+                                .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.png')] bg-no-repeat"))
                                 .child(
-                                    div("relative min-w-[24px] min-h-[16px] cursor-pointer bg-[url('/channel/icon_group_option.svg')] bg-no-repeat bg-[position:0_0] hover:bg-[position:-24px_0] active:bg-[position:-48px_0]")
+                                    div("relative min-w-[24px] min-h-[16px] cursor-pointer bg-[url('/channel/icon_group_option.png')] bg-no-repeat bg-[position:0_0] hover:bg-[position:-24px_0] active:bg-[position:-48px_0]")
                                         .child(
-                                            div("absolute top-0 left-0 w-[24px] h-[24px] bg-[url('/icon_notice_overlay.svg')] bg-no-repeat bg-cover")
+                                            div("absolute top-0 left-0 w-[24px] h-[24px] bg-[url('/icon_notice_overlay.png')] bg-no-repeat bg-cover")
                                                 .class(if has_applications { "bg-[position:-24px_0]" } else { "bg-[position:0_0]" }),
                                         )
                                         .click(|app, event| {
@@ -100,16 +100,16 @@ fn server_menu(app: &App) -> Vec<menu::Item> {
     let id = server.id;
     let user = app.store.user.id;
     Items::default()
-        .add_if(server.permission < MEMBER, item("apply-member", move |app, _| app.open(Popup::ApplyMember(id))).icon("channel/icon_memberapply.svg"))
-        .add_if(server.permission >= SERVER_ADMIN, item("member-management", move |app, _| app.open(Popup::ServerSetting(id))).icon("channel/icon_membermgr.svg"))
+        .add_if(server.permission < MEMBER, item("apply-member", move |app, _| app.open(Popup::ApplyMember(id))).icon("channel/icon_memberapply.png"))
+        .add_if(server.permission >= SERVER_ADMIN, item("member-management", move |app, _| app.open(Popup::ServerSetting(id))).icon("channel/icon_membermgr.png"))
         .add(separator())
-        .add_if(server.permission >= MEMBER, item("edit-nickname", move |app, _| app.open(Popup::EditNickname(user))).icon("channel/icon_editGroupcard.svg"))
-        .add(item("locate-me", |app, _| app.locate_me()).icon("channel/icon_locateme.svg"))
+        .add_if(server.permission >= MEMBER, item("edit-nickname", move |app, _| app.open(Popup::EditNickname(user))).icon("channel/icon_editGroupcard.png"))
+        .add(item("locate-me", |app, _| app.locate_me()).icon("channel/icon_locateme.png"))
         .add(separator())
-        .add(item("report", |_, event| open_url(&event.ctx, "https://ricecall.com/report?type=server")).icon("channel/icon_report.svg"))
+        .add(item("report", |_, event| open_url(&event.ctx, "https://ricecall.com/report?type=server")).icon("channel/icon_report.png"))
         .add(
             item(if server.is_favorite { "unfavorite" } else { "favorite" }, move |app, _| home::toggle_favorite(app, id))
-                .icon(if server.is_favorite { "channel/icon_uncollect.svg" } else { "channel/icon_collect.svg" }),
+                .icon(if server.is_favorite { "channel/icon_uncollect.png" } else { "channel/icon_collect.png" }),
         )
         .build()
 }
@@ -119,7 +119,7 @@ fn status_line(app: &App) -> El {
     let column = 4 - (latency / 50).min(4);
     div("flex items-center shrink-0 w-full h-[35px]")
         .child(
-            div("relative min-w-[20px] min-h-[20px] ml-[8px] bg-[url('/channel/NetworkStatus.svg')] bg-no-repeat")
+            div("relative min-w-[20px] min-h-[20px] ml-[8px] bg-[url('/channel/NetworkStatus.png')] bg-no-repeat")
                 .bg_pos(-20.0 * column as f32, 0.0)
                 .title(format!("{}\n{}", tf("latency", &[&latency.to_string()]), tf("audio-latency", &[&app.voice.round_trip().to_string()]))),
         )
@@ -141,7 +141,7 @@ fn queue(app: &App, window: &Window) -> Vec<El> {
     vec![
         div(LABEL).text(t("mic-order")),
         div("flex shrink-0 flex-col min-w-0 overflow-y-auto").h(height).child(div("flex flex-col").children(rows)),
-        div("shrink-0 min-h-[8px] cursor-ns-resize bg-[url('/channel/chn_tree_split.svg')] bg-no-repeat bg-[position:50%_0]").drag(|app, event| {
+        div("shrink-0 min-h-[8px] cursor-ns-resize bg-[url('/channel/chn_tree_split.png')] bg-no-repeat bg-[position:50%_0]").drag(|app, event| {
             // The list starts under the title bar, the card, the status line and its label.
             let top = event.rect.top() - app.win().get("queue-height").max(120) as f32;
             app.win().set("queue-height", (event.pos.y - top).clamp(120.0, 400.0) as i64);
@@ -189,7 +189,7 @@ fn tree(app: &App, window: &Window) -> Vec<El> {
             .child(div("w-[18px] h-[18px] mr-[4px] bg-no-repeat").class(icon).class(if is_selected { "bg-[position:0_-18px]" } else { "bg-[position:0_0]" }))
             .text(t(label))
             .when(is_selected, |el| {
-                el.child(div("absolute top-[-15px] left-0 right-0 flex justify-center").child(div("w-[70px] h-[20px] bg-[url('/channel/switch_arrow.svg')] bg-no-repeat")))
+                el.child(div("absolute top-[-15px] left-0 right-0 flex justify-center").child(div("w-[70px] h-[20px] bg-[url('/channel/switch_arrow.png')] bg-no-repeat")))
             })
             .click(move |app, _| app.win().set("tree-current", value))
     };
@@ -199,10 +199,10 @@ fn tree(app: &App, window: &Window) -> Vec<El> {
             let items = tree_menu(app);
             app.win().menu = Some(Menu::at_pointer(event, items));
         }),
-        div("shrink-0 min-h-[1px] bg-[url('/channel/spliter_SpecialMenu.svg')] bg-no-repeat bg-[position:50%_0]"),
+        div("shrink-0 min-h-[1px] bg-[url('/channel/spliter_SpecialMenu.png')] bg-no-repeat bg-[position:50%_0]"),
         div("relative flex shrink-0 items-center justify-center")
-            .child(tab(is_current, "bg-[url('/channel/rdb_cur_channel.svg')]", "current-channel", 1))
-            .child(tab(!is_current, "bg-[url('/channel/rdb_all_channel.svg')]", "all-channel", 0)),
+            .child(tab(is_current, "bg-[url('/channel/rdb_cur_channel.png')]", "current-channel", 1))
+            .child(tab(!is_current, "bg-[url('/channel/rdb_all_channel.png')]", "all-channel", 0)),
     ]
 }
 
@@ -232,13 +232,13 @@ fn channel_tab(app: &App, channel: &Channel, is_inside: bool) -> El {
         .class(if is_inside { "pl-[25px]" } else { "pl-[10px]" })
         .class(if app.selected == key { "bg-selected" } else { "hover:bg-hover" })
         .child(
-            div("min-w-[14px] min-h-[14px] cursor-pointer bg-[url('/channel/channelIcon.svg')] bg-no-repeat")
+            div("min-w-[14px] min-h-[14px] cursor-pointer bg-[url('/channel/channelIcon.png')] bg-no-repeat")
                 .bg_pos(-14.0 * column as f32, -14.0 * row as f32)
                 .click(move |app, _| app.toggle_collapsed(&fold_key)),
         )
         .child(div("truncate").class(if channel.is_reception { "text-text-warning" } else { "text-text-color-secondary" }).text(channel_name(channel)))
         .when(!is_readonly, |el| el.child(div("text-text-muted").text(format!("({}{limit})", members.len()))))
-        .when(!is_expanded && has_user, |el| el.child(div("absolute right-[2px] w-[15px] h-[15px] bg-[url('/mylocation.svg')] bg-no-repeat bg-cover")))
+        .when(!is_expanded && has_user, |el| el.child(div("absolute right-[2px] w-[15px] h-[15px] bg-[url('/mylocation.png')] bg-no-repeat bg-cover")))
         .click(move |app, _| app.select(&select_key))
         .double_click(move |app, _| join_channel(app, id))
         .drag(move |app, _| {
@@ -283,7 +283,7 @@ fn voice_icon(app: &App, member: &Member) -> El {
     } else {
         3
     };
-    div("min-w-[12px] min-h-[12px] bg-[url('/channel/audioState.svg')] bg-no-repeat").bg_pos(-12.0 * column as f32, 0.0)
+    div("min-w-[12px] min-h-[12px] bg-[url('/channel/audioState.png')] bg-no-repeat").bg_pos(-12.0 * column as f32, 0.0)
 }
 
 fn name_color(member: &Member) -> &'static str {
@@ -303,14 +303,14 @@ fn member_tab(app: &App, member: &Member) -> El {
     div("relative flex gap-[2px] items-center h-[25px] py-[2px] pr-[20px] mr-[5px] pl-[25px]")
         .key(("member", id))
         .class(if app.selected == key { "bg-selected" } else { "hover:bg-hover" })
-        .child(div("min-w-[12px] min-h-[12px] bg-[url('/channel/audioState.svg')] bg-no-repeat").bg_pos(if member.is_text_muted { 0.0 } else { -36.0 }, 0.0))
+        .child(div("min-w-[12px] min-h-[12px] bg-[url('/channel/audioState.png')] bg-no-repeat").bg_pos(if member.is_text_muted { 0.0 } else { -36.0 }, 0.0))
         .child(voice_icon(app, member))
         .child(permission_icon(member.user.gender, member.permission))
         .when(member.user.vip > 0, |el| el.child(vip_icon(member.user.vip)))
         .child(div("truncate").class(name_color(member)).text(member.display_name()))
         .child(level_icon(&member.user, false))
         .child(badge_list(&member.user, 5))
-        .when(is_self, |el| el.child(div("absolute right-[2px] w-[15px] h-[15px] bg-[url('/mylocation.svg')] bg-no-repeat bg-cover")))
+        .when(is_self, |el| el.child(div("absolute right-[2px] w-[15px] h-[15px] bg-[url('/mylocation.png')] bg-no-repeat bg-cover")))
         .click(move |app, _| app.select(&key))
         .double_click(move |app, _| app.message_to(id))
         .hover(show_card(CardKind::Member(id)))
@@ -561,21 +561,21 @@ fn widget_bar(window: &Window, has_announcement: bool) -> El {
             .child(div("w-[12px] h-[12px] bg-no-repeat").class(icon).class(if is_on { "bg-[position:-24px_0]" } else { "bg-[position:0_0] group-hover:bg-[position:-12px_0]" }))
             .child(div("text-[12px] whitespace-nowrap").class(if is_on { "font-bold text-text-color" } else { "text-text-color-secondary" }).text(t(label)))
     };
-    let line = || div("w-[2px] h-[16px] bg-[url('/channel/widgetbar_spliter.svg')] bg-no-repeat bg-center");
+    let line = || div("w-[2px] h-[16px] bg-[url('/channel/widgetbar_spliter.png')] bg-no-repeat bg-center");
     if !window.is("widgets") {
         return div("group absolute top-0 right-[15px] z-1 flex cursor-pointer bg-background rounded-b-[5px] shadow-box-shadow")
-            .child(div("w-[20px] h-[16px] bg-[url('/channel/widgetBar_Stretch.svg')] bg-no-repeat bg-[position:0_0] group-hover:bg-[position:-20px_0]"))
+            .child(div("w-[20px] h-[16px] bg-[url('/channel/widgetBar_Stretch.png')] bg-no-repeat bg-[position:0_0] group-hover:bg-[position:-20px_0]"))
             .click(|app, _| app.win().set("widgets", 1));
     }
     div("absolute top-0 right-[10px] z-1 flex gap-[5px] items-center bg-background rounded-b-[5px] shadow-box-shadow")
-        .child(button("bg-[url('/channel/widgetbar_bullet.svg')]", "announcement", has_announcement).click(|app, _| {
+        .child(button("bg-[url('/channel/widgetbar_bullet.png')]", "announcement", has_announcement).click(|app, _| {
             app.win().toggle("announcement-hidden");
             app.win().set("widgets", 0);
         }))
         .child(line())
-        .child(button("bg-[url('/channel/widgetbar_rcshow.svg')]", "send-flower", false))
+        .child(button("bg-[url('/channel/widgetbar_rcshow.png')]", "send-flower", false))
         .child(line())
-        .child(button("bg-[url('/channel/widgetbar_more.svg')]", "more", false).click(|app, _| {
+        .child(button("bg-[url('/channel/widgetbar_more.png')]", "more", false).click(|app, _| {
             app.win().set("widgets", 0);
             app.open(Popup::ServerApp);
         }))
@@ -592,7 +592,7 @@ fn message_box(app: &App) -> El {
                 div("absolute bottom-[80px] left-[10px] right-[10px] flex justify-center min-h-[25px] p-[3px] bg-notification-toaster-background border border-notification-toaster-border rounded-[2px]")
                     .child(div("flex flex-1").children(app.store.action_message.as_ref().map(messages::notice)))
                     .child(
-                        div("w-[18px] min-w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.svg')] bg-[position:0_0] bg-cover hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
+                        div("w-[18px] min-w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-[position:0_0] bg-cover hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
                             .click(|app, _| app.store.action_message = None),
                     ),
             )
@@ -621,12 +621,12 @@ fn toolbar(app: &App, window: &Window) -> El {
     let is_moderator = app.store.current_server().permission >= CHANNEL_MOD;
     let is_mixing = app.mixing_in.is_some();
     let is_recording = app.recording_since.is_some();
-    div("flex shrink-0 items-center justify-between w-full h-[55px] px-[10px] py-[4px] bg-[url('/channel/chn_toolbar_bg.svg')]")
+    div("flex shrink-0 items-center justify-between w-full h-[55px] px-[10px] py-[4px] bg-[url('/channel/chn_toolbar_bg.png')]")
         .child(div("flex gap-[10px] items-center justify-between").when(is_moderator, |el| {
             el.child(
                 div("group relative flex gap-[5px] items-center p-[5px] text-text-color-quaternary text-center cursor-pointer rounded-[4px]")
                     .text(t(channel.voice_mode.key()))
-                    .child(div("w-[8px] h-[8px] bg-[url('/channel/triangle.svg')] bg-no-repeat bg-[position:0_0] rotate-180 group-hover:bg-[position:-9px_0] group-active:bg-[position:-18px_0]"))
+                    .child(div("w-[8px] h-[8px] bg-[url('/channel/triangle.png')] bg-no-repeat bg-[position:0_0] rotate-180 group-hover:bg-[position:-9px_0] group-active:bg-[position:-18px_0]"))
                     .click(|app, event| {
                         let items = voice_mode_menu(app);
                         app.win().menu = Some(Menu::over_pointer(event, items));
@@ -638,28 +638,28 @@ fn toolbar(app: &App, window: &Window) -> El {
             div("flex gap-[10px] items-center justify-between")
                 .child(
                     div("flex items-center text-text-color-quaternary cursor-pointer")
-                        .child(div("w-[18px] h-[18px] bg-[url('/channel/music_bkg.svg')] bg-no-repeat").class(if is_mixing { "bg-[position:-18px_0]" } else { "bg-[position:0_0]" }))
+                        .child(div("w-[18px] h-[18px] bg-[url('/channel/music_bkg.png')] bg-no-repeat").class(if is_mixing { "bg-[position:-18px_0]" } else { "bg-[position:0_0]" }))
                         .text(t("mixing"))
                         .title(t(if is_mixing { "mixing-on" } else { "mixing-off" }))
                         .click(|app, _| app.toggle_mixing()),
                 )
-                .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.svg')] bg-no-repeat"))
+                .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.png')] bg-no-repeat"))
                 .child(
                     div("relative flex gap-[5px] items-center")
-                        .child(volume(app, window, "micVolume", "mic-volume-open", "bg-[url('/channel/Mic.svg')]", -16))
+                        .child(volume(app, window, "micVolume", "mic-volume-open", "bg-[url('/channel/Mic.png')]", -16))
                         .child(
-                            div("w-[8px] h-[8px] cursor-pointer bg-[url('/channel/triangle.svg')] bg-no-repeat bg-[position:0_0] rotate-180 hover:bg-[position:-9px_0] active:bg-[position:-18px_0]")
+                            div("w-[8px] h-[8px] cursor-pointer bg-[url('/channel/triangle.png')] bg-no-repeat bg-[position:0_0] rotate-180 hover:bg-[position:-9px_0] active:bg-[position:-18px_0]")
                                 .click(|app, _| app.win().set("mic-mode", 1)),
                         )
                         .when(window.is("mic-mode"), |el| el.child(mic_mode_menu(app))),
                 )
-                .child(volume(app, window, "speakerVolume", "speaker-volume-open", "bg-[url('/channel/speaker.svg')]", -18))
+                .child(volume(app, window, "speakerVolume", "speaker-volume-open", "bg-[url('/channel/speaker.png')]", -18))
                 .child(
                     div("flex flex-row items-center")
                         .child(
                             div("relative w-[18px] h-[18px] cursor-pointer")
-                                .when(is_recording, |el| el.child(div("absolute top-[-5px] left-[-5px] w-[28px] h-[28px] bg-[url('/channel/recorder_bg.svg')] bg-no-repeat")))
-                                .child(div("absolute top-0 left-0 w-[18px] h-[18px] bg-[url('/channel/recorder.svg')] bg-no-repeat").class(if is_recording { "bg-[position:-18px_0]" } else { "bg-[position:0_0]" }))
+                                .when(is_recording, |el| el.child(div("absolute top-[-5px] left-[-5px] w-[28px] h-[28px] bg-[url('/channel/recorder_bg.png')] bg-no-repeat")))
+                                .child(div("absolute top-0 left-0 w-[18px] h-[18px] bg-[url('/channel/recorder.png')] bg-no-repeat").class(if is_recording { "bg-[position:-18px_0]" } else { "bg-[position:0_0]" }))
                                 .click(|app, _| app.toggle_recording()),
                         )
                         .when(is_recording, |el| el.child(div("ml-[5px] text-text-color-quaternary").text(time::duration((app.now - app.recording_since.unwrap_or(app.now)) as i64)))),
@@ -694,21 +694,21 @@ fn mic_button(app: &App) -> El {
     let is_moderator = app.store.current_server().permission >= CHANNEL_MOD;
     let has_menu = is_queue_mode && (is_moderator || place.is_some());
     let (background, arrow, color, label) = if is_taken {
-        ("bg-[url('/channel/mic_state_speaking.svg')]", "bg-[position:-22px_0]", "text-status-mic-taken text-[14px]", "mic-taken")
+        ("bg-[url('/channel/mic_state_speaking.png')]", "bg-[position:-22px_0]", "text-status-mic-taken text-[14px]", "mic-taken")
     } else if is_queuing {
-        ("bg-[url('/channel/mic_state_queuing.svg')]", "bg-[position:-11px_0]", "text-status-mic-queuing text-[14px]", "mic-queued")
+        ("bg-[url('/channel/mic_state_queuing.png')]", "bg-[position:-11px_0]", "text-status-mic-queuing text-[14px]", "mic-queued")
     } else {
-        ("bg-[url('/channel/mic_state_menu.svg')]", "bg-[position:0_0]", "text-status-mic-idle text-[17px]", "take-mic")
+        ("bg-[url('/channel/mic_state_menu.png')]", "bg-[position:0_0]", "text-status-mic-idle text-[17px]", "take-mic")
     };
     let is_forbidden = app.store.member(app.store.user.id).is_some_and(|member| member.is_voice_muted);
     let is_held_back = app.store.is_held_back();
     let icon = if is_forbidden || is_held_back {
-        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_mic_state.svg')] bg-[position:-72px_0]")
+        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_mic_state.png')] bg-[position:-72px_0]")
     } else if is_taken {
         // The picture rises with the voice.
-        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_speaking_vol.svg')]").bg_pos(-24.0 * app.voice.step() as f32, 0.0)
+        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_speaking_vol.png')]").bg_pos(-24.0 * app.voice.step() as f32, 0.0)
     } else {
-        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_mic_state.svg')]").class(if is_queuing { "bg-[position:-24px_0]" } else { "bg-[position:0_0]" })
+        div("min-w-[24px] min-h-[30px] bg-no-repeat bg-cover bg-[url('/channel/icon_mic_state.png')]").class(if is_queuing { "bg-[position:-24px_0]" } else { "bg-[position:0_0]" })
     };
     let hint = match place {
         None => String::new(),
@@ -724,7 +724,7 @@ fn mic_button(app: &App) -> El {
         .class(background)
         .child(icon)
         .child(div("flex flex-col items-center").child(div(color).text(t(label))).child(div("text-[12px] text-text-muted").text(hint)))
-        .child(div("min-w-[11px] min-h-[7px] bg-no-repeat").class(arrow).class_if(has_menu, "bg-[url('/channel/icon_mic_triangle.svg')]"))
+        .child(div("min-w-[11px] min-h-[7px] bg-no-repeat").class(arrow).class_if(has_menu, "bg-[url('/channel/icon_mic_triangle.png')]"))
         .click(move |app, event| {
             if !has_menu {
                 app.store.toggle_mic();
@@ -816,7 +816,7 @@ pub fn paint_threshold(painter: &eframe::egui::Painter, rect: Rect, threshold: f
     painter.rect_stroke(bar, CornerRadius::same(4), Stroke::new(1.0, theme::color("border")), StrokeKind::Inside);
     let x = bar.left() + (bar.width() - 8.0) * threshold;
     let place = Rect::from_min_size(pos2(x, rect.center().y - 10.0), vec2(8.0, 20.0));
-    if let Some(texture) = crate::assets::texture(painter.ctx(), "channel/Thresholdslider.svg", false) {
+    if let Some(texture) = crate::assets::texture(painter.ctx(), "channel/Thresholdslider.png", false) {
         let mut mesh = Mesh::with_texture(texture.id);
         mesh.add_rect_with_uv(place, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         painter.add(mesh);

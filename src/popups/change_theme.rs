@@ -76,12 +76,12 @@ pub fn view(app: &App, window: &Window) -> El {
             use_theme(Theme { main: rgb(top), secondary: Color32::WHITE, header: Header::Gradient(rgb(top), rgb(bottom)) });
         })
     });
-    let palette = div(TILE).bg_image("palette.svg").click(|app, _| app.win().toggle("palette"));
+    let palette = div(TILE).bg_image("palette.png").click(|app, _| app.win().toggle("palette"));
     let own = (0..OWN_THEMES).map(|index| match app.themes.get(index) {
         Some(theme) => own_theme(index, theme),
         None => div(TILE),
     });
-    let upload = div(TILE).class("min-w-[60px] hover:bg-position-[-58px_0] active:bg-position-[-116px_0]").bg_image("user_defined.svg").click(|app, _| {
+    let upload = div(TILE).class("min-w-[60px] hover:bg-position-[-58px_0] active:bg-position-[-116px_0]").bg_image("user_defined.png").click(|app, _| {
         image_cropper::choose(app, |app, name| {
             let color = dominant_color(&name);
             add_theme(app, Theme::of_color(color, Header::Image(name)));
@@ -118,9 +118,9 @@ fn color_picker(window: &Window) -> El {
     let color = rgb(window.get("color") as u32);
     let button = |classes: &'static str| div("w-[56px] h-[25px] cursor-pointer border border-border bg-no-repeat bg-center bg-auto hover:bg-hover").class(classes);
     div("absolute top-[100px] left-[100px] z-10 p-[5px] bg-background shadow-box-shadow")
-        .child(div("w-[270px] h-[105px] cursor-crosshair bg-[url('/skin_palette.svg')] bg-no-repeat bg-position-[0_0] bg-cover").drag(|app, event| {
+        .child(div("w-[270px] h-[105px] cursor-crosshair bg-[url('/skin_palette.png')] bg-no-repeat bg-position-[0_0] bg-cover").drag(|app, event| {
             let place = ((event.pos - event.rect.min) / event.rect.size()).to_pos2();
-            if let Some(color) = assets::pixel("skin_palette.svg", place.clamp(eframe::egui::Pos2::ZERO, eframe::egui::pos2(1.0, 1.0))) {
+            if let Some(color) = assets::pixel("skin_palette.png", place.clamp(eframe::egui::Pos2::ZERO, eframe::egui::pos2(1.0, 1.0))) {
                 let [r, g, b, _] = color.to_array().map(i64::from);
                 app.win().set("color", r << 16 | g << 8 | b);
             }
@@ -130,11 +130,11 @@ fn color_picker(window: &Window) -> El {
                 .child(div("w-[60px] h-[25px]").bg(color))
                 .child(
                     div("flex items-center justify-between")
-                        .child(button("mr-[3px] bg-[url('/palette_ok.svg')]").click(move |app, _| {
+                        .child(button("mr-[3px] bg-[url('/palette_ok.png')]").click(move |app, _| {
                             add_theme(app, Theme::of_color(color, Header::Gradient(color, color)));
                             app.win().set("palette", 0);
                         }))
-                        .child(button("bg-[url('/palette_cancel.svg')]").click(|app, _| app.win().set("palette", 0))),
+                        .child(button("bg-[url('/palette_cancel.png')]").click(|app, _| app.win().set("palette", 0))),
                 ),
         )
 }

@@ -93,11 +93,11 @@ impl Picker {
             .child(div("relative self-center w-[250px] h-[145px] m-[10px] overflow-hidden").child(page))
             .child(
                 div("flex gap-[8px] items-center h-[32px] pl-[15px] bg-background-secondary border-t border-t-border")
-                    .child(tab(0, "bg-[url('/im/deftab.svg')]"))
-                    .child(tab(1, "bg-[url('/im/vipEm_Sign.svg')]"))
-                    .child(tab(2, "bg-[url('/im/viptab.svg')]")),
+                    .child(tab(0, "bg-[url('/im/deftab.png')]"))
+                    .child(tab(1, "bg-[url('/im/vipEm_Sign.png')]"))
+                    .child(tab(2, "bg-[url('/im/viptab.png')]")),
             )
-            .when(self.is_palette_open, |el| el.child(self.palette(app, "fixed z-10001").anchor(Anchor::Beside { is_right: true })))
+            .when(self.is_palette_open, |el| el.child(self.palette(app, "fixed z-10001").anchor(Anchor::Submenu)))
     }
 
 
@@ -106,7 +106,7 @@ impl Picker {
         let sizes = (8..=24).map(|size| format!("{size}px")).collect();
         let key = self.key.clone();
         div("flex gap-[5px] items-center h-[34px] pt-[10px] pl-[10px]")
-            .child(div("w-[12px] h-[12px] mr-[8px] ml-[10px] bg-[url('/channel/FontButton.svg')] bg-no-repeat bg-center bg-contain"))
+            .child(div("w-[12px] h-[12px] mr-[8px] ml-[10px] bg-[url('/channel/FontButton.png')] bg-no-repeat bg-center bg-contain"))
             .child(select("w-[65px]", sizes, look.size.unwrap_or(13.0) as usize - 8, move |app, index| app.inputs.change_look(&key, |look| look.size = Some(index as f32 + 8.0))))
             .child(
                 div("group relative w-[90px] ml-[8px] cursor-pointer")
@@ -114,7 +114,7 @@ impl Picker {
                         div("flex items-center w-full h-[28px] pr-[25px] bg-background border border-border shadow-input-inset group-hover:border-border-secondary")
                             .child(div("w-[50px] h-[17px] ml-[6px] border border-border").bg(look.color.unwrap_or(Color32::BLACK))),
                     )
-                    .child(div("absolute top-[8px] right-[1px] w-[20px] h-[12px] bg-no-repeat bg-[url('/login_combobox_triangle.svg')] bg-position-[-7px_0]"))
+                    .child(div("absolute top-[8px] right-[1px] w-[20px] h-[12px] bg-no-repeat bg-[url('/login_combobox_triangle.png')] bg-position-[-7px_0]"))
                     .click(|app, _| {
                         if let Some(picker) = app.win().menu.as_mut().and_then(|menu| menu.emoji_mut()) {
                             picker.is_palette_open = !picker.is_palette_open;
@@ -135,10 +135,10 @@ impl Picker {
         });
         div("p-[5px] bg-background border border-border shadow-box-shadow")
             .class(place)
-            .child(div("relative w-[270px] h-[105px] cursor-crosshair bg-[url('/skin_palette.svg')] bg-no-repeat bg-cover").drag(move |app, event| {
+            .child(div("relative w-[270px] h-[105px] cursor-crosshair bg-[url('/skin_palette.png')] bg-no-repeat bg-cover").drag(move |app, event| {
                 let place = ((event.pos - event.rect.min) / event.rect.size()).clamp(vec2(0.0, 0.0), vec2(0.999, 0.999));
                 if !event.ctx.input(|i| i.pointer.primary_down())
-                    && let Some(color) = assets::pixel("skin_palette.svg", pos2(place.x, place.y))
+                    && let Some(color) = assets::pixel("skin_palette.png", pos2(place.x, place.y))
                 {
                     choose_color(app, &key, color);
                 }
@@ -164,7 +164,7 @@ fn choose_color(app: &mut App, key: &str, color: Color32) {
 /// The button that opens the picker.
 pub fn button(is_above: bool, tools: Tools, key: impl Into<String>) -> El {
     let key = key.into();
-    div("w-[18px] min-w-[18px] h-[18px] cursor-pointer bg-[url('/channel/FaceButton.svg')] bg-no-repeat bg-[position:0_0] hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
+    div("w-[18px] min-w-[18px] h-[18px] cursor-pointer bg-[url('/channel/FaceButton.png')] bg-no-repeat bg-[position:0_0] hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
         .click(move |app, event| {
             let menu = super::menu::Menu::emoji(event, is_above, Picker::new(tools, key));
             app.win().menu = Some(menu);

@@ -17,7 +17,7 @@ pub fn view(app: &App, window: &Window) -> El {
         .child(
             div("popup-body").child(
                 div("popup-content gap-[10px] justify-start")
-                    .child(div("self-center min-w-[226px] min-h-[54px] bg-[url('/login_logo.svg')] bg-no-repeat bg-center bg-cover"))
+                    .child(div("self-center min-w-[226px] min-h-[54px] bg-[url('/login_logo.png')] bg-no-repeat bg-center bg-cover"))
                     .child(
                         div("flex flex-col items-start justify-center w-full shrink-0")
                             .child(div("w-full pb-[5px] font-bold text-center").text(format!("RiceCall v{}", env!("CARGO_PKG_VERSION"))))

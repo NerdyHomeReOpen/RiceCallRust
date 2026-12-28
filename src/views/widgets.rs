@@ -21,11 +21,11 @@ pub fn permission_icon(gender: Gender, level: u8) -> El {
     div(picture).bg_pos(-14.0 * f32::from(level.max(1) - 1), 0.0)
 }
 
-/// `usergrade.svg` has 5 columns of 15 px cells; levels above 56 use the last one.
+/// `usergrade.png` has 5 columns of 15 px cells; levels above 56 use the last one.
 pub fn level_icon(user: &User, has_title: bool) -> El {
     let cell = user.level.clamp(1, 56) - 1;
     let title = format!("{}: {}, {}: {}, {}: {}", t("level"), user.level, t("xp"), user.xp, t("required-xp"), user.required_xp.saturating_sub(user.xp));
-    div("w-[15px] min-w-[15px] h-[15px] min-h-[15px] bg-[url('/usergrade.svg')] bg-no-repeat")
+    div("w-[15px] min-w-[15px] h-[15px] min-h-[15px] bg-[url('/usergrade.png')] bg-no-repeat")
         .bg_pos(-15.0 * (cell % 5) as f32, -15.0 * (cell / 5) as f32)
         .when(has_title, |el| el.title(title))
 }
@@ -55,9 +55,9 @@ pub fn title_button(classes: &'static str, act: impl FnOnce(&mut App, &Event) + 
 /// `input[type=checkbox]` of the App.
 pub fn checkbox(is_checked: bool, act: impl FnOnce(&mut App, &Event) + 'static) -> El {
     let classes = if is_checked {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/checkbox_icon.svg')] bg-[position:0_-18px] hover:bg-[position:-18px_-18px]"
+        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/checkbox_icon.png')] bg-[position:0_-18px] hover:bg-[position:-18px_-18px]"
     } else {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/checkbox_icon.svg')] bg-[position:0_0] hover:bg-[position:-18px_0]"
+        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/checkbox_icon.png')] bg-[position:0_0] hover:bg-[position:-18px_0]"
     };
     div(classes).click(act)
 }
@@ -65,9 +65,9 @@ pub fn checkbox(is_checked: bool, act: impl FnOnce(&mut App, &Event) + 'static) 
 /// `input[type=radio]` of the App.
 pub fn radio(is_checked: bool, act: impl FnOnce(&mut App, &Event) + 'static) -> El {
     let classes = if is_checked {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/radiobox_icon.svg')] bg-[position:0_-18px] hover:bg-[position:-18px_-18px]"
+        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/radiobox_icon.png')] bg-[position:0_-18px] hover:bg-[position:-18px_-18px]"
     } else {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/radiobox_icon.svg')] bg-[position:0_0] hover:bg-[position:-18px_0]"
+        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/radiobox_icon.png')] bg-[position:0_0] hover:bg-[position:-18px_0]"
     };
     div(classes).click(act)
 }

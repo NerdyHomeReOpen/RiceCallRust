@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Copy the images the Rust sources use from the RiceCall App into assets/img.
 
-Every SVG of the App is pixel art made of <rect> elements only, so it converts to a PNG of
-the same size without loss (and much smaller). GIF files are copied unchanged.
+PNG, JPG, WebP and GIF files are copied unchanged. An SVG of the App is pixel art made of <rect> elements only, so it converts to
+a PNG of the same size without loss (and much smaller). Pictures that no source uses any more are removed, except those that
+other tools made (`icon`, `tray`).
 
 Usage: python3 tools/convert_assets.py reference/public
 """
@@ -14,7 +15,9 @@ import sys
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-NAME = re.compile(r"[\"'(/]([A-Za-z0-9_ ./-]+?\.(?:svg|gif))")
+KINDS = "svg|gif|png|PNG|jpg|webp"
+NAME = re.compile(rf"[\"'(/\[]([A-Za-z0-9_+ ./-]+?\.(?:{KINDS}))\b")
+OWN = ("icon", "tray")
 RECT = re.compile(r"<rect\b([^>]*?)/?>")
 ATTR = re.compile(r'([a-z-]+)="([^"]*)"')
 
@@ -66,8 +69,10 @@ def main():
         # `images: smiles/*.gif` in a comment names pictures whose names the code builds.
         for pattern in re.findall(r"images: (\S+)", text):
             used.update(str(found.relative_to(public)) for found in public.glob(pattern))
-    missing, total = [], 0
+    missing, total, kept = [], 0, set()
     for name in sorted(used):
+        if name.split("/")[0] in OWN:
+            continue
         source = public / name
         if not source.exists():
             missing.append(name)
@@ -80,6 +85,11 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
         total += target.stat().st_size
+        kept.add(target)
+    for file in (ROOT / "assets/img").rglob("*.*"):
+        if file not in kept and file.relative_to(ROOT / "assets/img").parts[0] not in OWN:
+            file.unlink()
+            print("removed:", file.relative_to(ROOT / "assets/img"))
     print(f"{len(used) - len(missing)} images, {total / 1024:.0f} KB")
     for name in missing:
         print("missing:", name)

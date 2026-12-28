@@ -48,9 +48,9 @@ fn header(app: &App) -> El {
             div("flex flex-col justify-between h-[40px] overflow-hidden")
                 .child(
                     div("flex gap-[2px] items-center")
-                        .child(div("min-w-[16px] min-h-[16px] bg-[url('/im/LV.svg')] bg-no-repeat"))
+                        .child(div("min-w-[16px] min-h-[16px] bg-[url('/im/LV.png')] bg-no-repeat"))
                         .child(level_icon(user, true))
-                        .child(div("min-w-[16px] min-h-[16px] ml-[20px] bg-[url('/silver_pea.svg')] bg-no-repeat bg-cover"))
+                        .child(div("min-w-[16px] min-h-[16px] ml-[20px] bg-[url('/silver_pea.png')] bg-no-repeat bg-cover"))
                         .child(div("text-text-color-quaternary text-left").text("0"))
                         .when(user.vip > 0, |el| el.child(vip_icon(user.vip))),
                 )
@@ -72,7 +72,7 @@ fn header(app: &App) -> El {
 fn sidebar(app: &App, window: &Window) -> El {
     let is_recent = window.is("friends-recent");
     let tab = |is_selected: bool, icon: &'static str, value: i64| {
-        div("flex flex-1 items-center justify-center w-[136px] h-[36px] text-center cursor-pointer bg-[url('/friend_tab_item_bg.svg')]")
+        div("flex flex-1 items-center justify-center w-[136px] h-[36px] text-center cursor-pointer bg-[url('/friend_tab_item_bg.png')]")
             .class(if is_selected { "bg-position-[0_-36px]" } else { "bg-position-[0_0]" })
             .child(div("min-w-[16px] min-h-[16px] bg-no-repeat").class(icon).class(if is_selected { "bg-position-[-64px_0]" } else { "bg-position-[0_0]" }))
             .click(move |app, _| app.win().set("friends-recent", value))
@@ -88,15 +88,15 @@ fn sidebar(app: &App, window: &Window) -> El {
         .w(sidebar_width(window, "friends-sidebar"))
         .child(
             div("flex items-center justify-evenly shrink-0 w-full h-[36px] cursor-pointer")
-                .child(tab(!is_recent, "bg-[url('/im/friend_list_page.svg')]", 0))
-                .child(tab(is_recent, "bg-[url('/im/recently_list_page.svg')]", 1)),
+                .child(tab(!is_recent, "bg-[url('/im/friend_list_page.png')]", 0))
+                .child(tab(is_recent, "bg-[url('/im/recently_list_page.png')]", 1)),
         )
         .child(
             div("group flex items-center shrink-0 pl-[10px] bg-background border-y border-y-border")
-                .child(div("min-w-[20px] min-h-[20px] bg-[url('/channel/channel_search.svg')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-20px_0]"))
+                .child(div("min-w-[20px] min-h-[20px] bg-[url('/channel/channel_search.png')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-20px_0]"))
                 .child(input("friends/search", "flex-1 w-[125px] p-[5px]").placeholder(t("search-friend-placeholder")))
-                .child(div("min-w-[29px] min-h-[30px] cursor-pointer bg-[url('/channel/search_pre.svg')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-29px_0] active:bg-position-[-58px_0]"))
-                .child(div("min-w-[29px] min-h-[30px] cursor-pointer bg-[url('/channel/search_next.svg')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-29px_0] active:bg-position-[-58px_0]")),
+                .child(div("min-w-[29px] min-h-[30px] cursor-pointer bg-[url('/channel/search_pre.png')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-29px_0] active:bg-position-[-58px_0]"))
+                .child(div("min-w-[29px] min-h-[30px] cursor-pointer bg-[url('/channel/search_next.png')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-29px_0] active:bg-position-[-58px_0]")),
         )
         .child(if is_recent {
             div(list).key("recent")
@@ -107,13 +107,13 @@ fn sidebar(app: &App, window: &Window) -> El {
             div("flex gap-[10px] items-center justify-center shrink-0 p-[6px] bg-sidebar border-t border-t-border")
                 .child(
                     div(button)
-                        .child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-no-repeat bg-[url('/im/add_group.svg')]"))
+                        .child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-no-repeat bg-[url('/im/add_group.png')]"))
                         .text(t("create-friend-group"))
                         .click(|app, _| app.open(Popup::CreateFriendGroup)),
                 )
                 .child(
                     div(button)
-                        .child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-no-repeat bg-[url('/im/add_friend.svg')]"))
+                        .child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-no-repeat bg-[url('/im/add_friend.png')]"))
                         .text(t("add-friend"))
                         .click(|app, _| app.open(Popup::SearchUser)),
                 ),
@@ -175,7 +175,7 @@ fn group_tab(app: &App, group: Group, friends: &[&Friend]) -> El {
         .child(
             div("flex gap-[2px] items-center h-[25px] p-[5px] rounded-[3px] hover:bg-hover")
                 .class_if(app.selected == key, "bg-selected")
-                .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.svg')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
+                .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
                 .child(div("truncate text-text-color-secondary").text(group.name()))
                 .child(div("text-text-muted").text(count))
                 .click(move |app, _| {
@@ -210,7 +210,7 @@ fn friend_tab(app: &App, friend: &Friend) -> El {
                 .class_if(!is_shown_online, "grayscale")
                 .child(framed_avatar(&user.avatar))
                 .when(is_shown_online && user.status != Status::Online, |el| {
-                    el.child(div("absolute right-0 bottom-0 z-2 w-[13px] h-[13px] bg-[url('/user_state.svg')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
+                    el.child(div("absolute right-0 bottom-0 z-2 w-[13px] h-[13px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
                 }),
         )
         .child(
@@ -227,7 +227,7 @@ fn friend_tab(app: &App, friend: &Friend) -> El {
                     Some(server) => {
                         let server_id = server.id;
                         div("flex gap-[2px] items-center cursor-pointer")
-                            .child(div("w-[16px] h-[18px] bg-[url('/mylocation.svg')] bg-no-repeat bg-center"))
+                            .child(div("w-[16px] h-[18px] bg-[url('/mylocation.png')] bg-no-repeat bg-center"))
                             .child(div("min-h-[18px] truncate leading-[18px] text-text-friend-server").text(server.name.clone()))
                             .click(move |app, _| app.join_server(server_id))
                     }

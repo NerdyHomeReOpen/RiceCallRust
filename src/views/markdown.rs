@@ -244,7 +244,7 @@ impl Painter {
             (Some(name), Some(level), Some(gender)) => (name, level, gender),
             _ => (tag, 2, "male"),
         };
-        let picture = if gender == "female" { "channel/UserIconsFemale.svg" } else { "channel/UserIconsMale.svg" };
+        let picture = if gender == "female" { "channel/UserIconsFemale.png" } else { "channel/UserIconsMale.png" };
         self.runs.push(Run::cell(picture, 14.0 * f32::from(level.clamp(1, 8) - 1), vec2(14.0, 16.0)));
         let look = Look { color: None, ..style.look };
         let Run::Text { text, classes, .. } = (Style { look, ..style.clone() }).run(name.to_owned()) else { return };

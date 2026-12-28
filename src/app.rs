@@ -366,7 +366,7 @@ impl App {
     /// Takes over what the user confirmed in the system settings.
     pub fn apply_settings(&mut self, ctx: &Context, settings: Settings) {
         self.settings = settings;
-        fonts::choose(ctx, self.settings.text("font"));
+        fonts::choose(ctx, self.settings.text("font"), i18n::locale());
         dom::set_base_size(self.settings.get("fontSize") as f32);
         let level = if self.settings.is("isAlwaysOnTop") { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::WindowLevel(level));
@@ -374,6 +374,8 @@ impl App {
 
     pub fn set_locale(&mut self, ctx: &Context, code: &str) {
         i18n::set_locale(code);
+        // Some languages have a font of their own.
+        fonts::choose(ctx, self.settings.text("font"), i18n::locale());
         ctx.request_repaint();
     }
 
@@ -747,7 +749,7 @@ mod tests {
         app.save();
         assert!(!folder.exists(), "nothing changed, so nothing is written");
 
-        app.set_locale(&ctx, "ja-JP");
+        app.set_locale(&ctx, "pt-BR");
         let mut settings = app.settings.clone();
         settings.set("fontSize", 15);
         settings.set("closeToTray", 1);
@@ -764,7 +766,7 @@ mod tests {
         crate::assets::forget_own();
         let mut app = App::new(&ctx);
         app.restore(&ctx);
-        assert_eq!(i18n::locale(), "ja-JP");
+        assert_eq!(i18n::locale(), "pt-BR");
         assert_eq!((app.settings.get("fontSize"), app.settings.get("closeToTray")), (15, 1));
         assert!(theme::current() == own && app.themes == [own]);
         assert!(app.popups().next().is_none());

@@ -97,7 +97,7 @@ fn head(user: &User, is_self: bool, tab: i64) -> El {
     };
     let tab_button = |index: i64, icon: &'static str, label: &str| {
         let is_selected = tab == index || tab == EDIT && index == ABOUT;
-        div("flex gap-[5px] items-center justify-center w-1/2 h-[38px] pb-[6px] cursor-pointer bg-[url('/im/userpage_tab.svg')] bg-repeat bg-auto")
+        div("flex gap-[5px] items-center justify-center w-1/2 h-[38px] pb-[6px] cursor-pointer bg-[url('/im/userpage_tab.png')] bg-repeat bg-auto")
             .class(if is_selected { "bg-position-[0_-38px]" } else { "bg-position-[0_0]" })
             .class_if(tab == EDIT, "disabled")
             .child(div("bg-no-repeat bg-position-[0_0] bg-contain").class(icon))
@@ -105,18 +105,18 @@ fn head(user: &User, is_self: bool, tab: i64) -> El {
             .click(move |app, _| app.win().set("tab", index))
     };
     let id = user.display_id.clone();
-    div("relative flex flex-col shrink-0 gap-[5px] items-center justify-center w-full min-h-[225px] pt-[30px] pb-[60px] text-text-inverse bg-[url('/im/wallpaper.svg')] bg-cover")
+    div("relative flex flex-col shrink-0 gap-[5px] items-center justify-center w-full min-h-[225px] pt-[30px] pb-[60px] text-text-inverse bg-[url('/im/wallpaper.png')] bg-cover")
         .window_drag()
         .child(
             div("absolute top-[10px] right-0 flex items-center justify-evenly w-[50px]")
-                .child(title_button("bg-[url('/im/btn-min.svg')]", views::minimize))
-                .child(title_button("bg-[url('/im/btn-close.svg')]", close)),
+                .child(title_button("bg-[url('/im/btn-min.png')]", views::minimize))
+                .child(title_button("bg-[url('/im/btn-close.png')]", close)),
         )
         .child(
             div("relative w-[74px] h-[74px]")
                 .class_if(is_self, "cursor-pointer hover:rounded-[3px] hover:shadow-white")
                 .child(image(user.avatar.clone(), "w-[74px] h-[74px]"))
-                .child(div("absolute -top-[7px] -left-[7px] z-1 w-[88px] h-[88px] bg-[url('/im/avatar_border.svg')] bg-no-repeat bg-position-[0_0]"))
+                .child(div("absolute -top-[7px] -left-[7px] z-1 w-[88px] h-[88px] bg-[url('/im/avatar_border.png')] bg-no-repeat bg-position-[0_0]"))
                 .when(is_self, |el| el.click(|app, _| {
                     image_cropper::choose(app, |app, avatar| {
                         let user = crate::data::User { avatar, ..app.store.user.clone() };
@@ -136,8 +136,8 @@ fn head(user: &User, is_self: bool, tab: i64) -> El {
         .child(div("max-w-[75%] text-text-inverse text-center").text(user.signature.clone()))
         .child(
             div("absolute left-0 bottom-0 flex w-full")
-                .child(tab_button(ABOUT, "min-w-[13px] min-h-[14px] bg-[url('/im/icon-about.svg')]", "about-me"))
-                .child(tab_button(SERVERS, "min-w-[18px] min-h-[14px] bg-[url('/im/icon-group.svg')]", "servers")),
+                .child(tab_button(ABOUT, "min-w-[13px] min-h-[14px] bg-[url('/im/icon-about.png')]", "about-me"))
+                .child(tab_button(SERVERS, "min-w-[18px] min-h-[14px] bg-[url('/im/icon-group.png')]", "servers")),
         )
 }
 
@@ -147,9 +147,9 @@ fn about(app: &App, user: &User) -> Vec<El> {
     if !user.about.is_empty() {
         parts.push(
             div("flex flex-1 items-center justify-between py-[10px] px-[15px] mb-[10px] text-text-color-quaternary border-b border-border")
-                .child(quote("self-start mr-[10px] bg-[url('/card/bg_left_quote.svg')]"))
+                .child(quote("self-start mr-[10px] bg-[url('/card/bg_left_quote.png')]"))
                 .child(div("flex flex-wrap items-center justify-start break-all").text(user.about.replace('\n', " ")))
-                .child(quote("self-end ml-[10px] bg-[url('/card/bg_right_quote.svg')]")),
+                .child(quote("self-end ml-[10px] bg-[url('/card/bg_right_quote.png')]")),
         );
     }
     let is_self = user.id == app.store.user.id;
@@ -157,10 +157,10 @@ fn about(app: &App, user: &User) -> Vec<El> {
     parts.push(div("label").text(t("recent-servers")));
     parts.push(list(recent, "not-public-recent-servers", "no-recent-servers", |server| {
         let line = div("flex flex-row items-center")
-            .when(is_self && server.is_owned, |el| el.child(div("w-[13px] h-[15px] mr-[5px] bg-[url('/icon_creator.svg')] bg-position-[0_0] bg-contain")))
+            .when(is_self && server.is_owned, |el| el.child(div("w-[13px] h-[15px] mr-[5px] bg-[url('/icon_creator.png')] bg-position-[0_0] bg-contain")))
             .child(
                 div("flex items-center text-text-color-quaternary")
-                    .child(div("w-[12px] h-[12px] mr-[2px] bg-[url('/card/icon_id.svg')] bg-no-repeat bg-position-[0_0] bg-contain"))
+                    .child(div("w-[12px] h-[12px] mr-[2px] bg-[url('/card/icon_id.jpg')] bg-no-repeat bg-position-[0_0] bg-contain"))
                     .text(server.display_id.clone()),
             );
         card(server, line)
@@ -179,7 +179,7 @@ fn servers(app: &App, window: &Window, user: &User) -> Vec<El> {
     let member_line = |server: &Server| {
         div("flex flex-row items-center justify-between").child(permission_icon(gender, server.permission)).child(
             div("flex items-center min-w-[30px] text-text-color-quaternary")
-                .child(div("min-w-[12px] min-h-[12px] mr-[2px] bg-[url('/card/icon_contribu.svg')] bg-no-repeat bg-position-[0_0] bg-auto"))
+                .child(div("min-w-[12px] min-h-[12px] mr-[2px] bg-[url('/card/icon_contribu.png')] bg-no-repeat bg-position-[0_0] bg-auto"))
                 .text(server.contribution.to_string()),
         )
     };
@@ -197,7 +197,7 @@ fn servers(app: &App, window: &Window, user: &User) -> Vec<El> {
 /// Cards of voice groups, or a line that says why there are none.
 fn list(servers: Option<Vec<Server>>, hidden_key: &str, empty_key: &str, card: impl Fn(&Server) -> El) -> El {
     let tip = |lines: Vec<String>| {
-        div("flex flex-col items-center justify-center w-full h-[76px] text-[16px] leading-[1.2] text-text-server-tips text-center bg-[url('/card/bg_list_tips.svg')] bg-no-repeat bg-center bg-auto")
+        div("flex flex-col items-center justify-center w-full h-[76px] text-[16px] leading-[1.2] text-text-server-tips text-center bg-[url('/card/bg_list_tips.png')] bg-no-repeat bg-center bg-auto")
             .children(lines.into_iter().map(|line| div("").text(line)))
     };
     div("flex flex-row flex-wrap shrink-0 gap-[5px] items-center justify-start py-[5px] px-0").children(match servers {

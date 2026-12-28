@@ -85,7 +85,7 @@ fn application(application: &Application) -> El {
             app.open(Popup::confirm(tf("confirm-reject-friend-application", &[&name]), move |app| app.store.reject_friends(&[id])));
         }));
     let chat = div("w-[30px] h-[28px] cursor-pointer")
-        .child(div("w-full h-full bg-[url('/icon_notice_chat.svg')] bg-position-[0_0] bg-auto hover:bg-position-[-30px_0] active:bg-position-[-60px_0]"))
+        .child(div("w-full h-full bg-[url('/icon_notice_chat.png')] bg-position-[0_0] bg-auto hover:bg-position-[-30px_0] active:bg-position-[-60px_0]"))
         .click(move |app, _| app.message_to(id));
     let side = div("row self-end w-auto!").child(answers).child(chat);
     row(picture, &application.sender.name, application.at, "request-to-add-you-as-a-friend", &application.description, side)
@@ -94,7 +94,7 @@ fn application(application: &Application) -> El {
 fn invitation(app: &App, invitation: &Invitation) -> El {
     let id = invitation.server;
     let server = app.store.server_by_id(id);
-    let picture = div("w-[45px] h-[45px] mr-[15px] shrink-0 cursor-pointer bg-[url('/im/SecretaryLogo.svg')] bg-center bg-cover border border-border")
+    let picture = div("w-[45px] h-[45px] mr-[15px] shrink-0 cursor-pointer bg-[url('/im/SecretaryLogo.png')] bg-center bg-cover border border-border")
         .children(server.map(|server| image(server.avatar.clone(), "w-[43px] h-[43px]")));
     let answers = div("flex items-center justify-end min-w-max h-[28px] cursor-pointer")
         .child(answer("accept", move |app| app.store.answer_invitations(&[id], true)))

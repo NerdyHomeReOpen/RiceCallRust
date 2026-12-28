@@ -8,7 +8,7 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, Frame, Id, Key, KeyboardShortcut, Mesh, Modifiers, Painter, Pos2, Rect, Sense,
+    self, Color32, Context, CornerRadius, Id, Key, KeyboardShortcut, Mesh, Modifiers, Painter, Pos2, Rect, Sense,
     Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2,
     text::{CCursor, CCursorRange}, vec2,
 };
@@ -16,7 +16,9 @@ use taffy::{AvailableSpace, Display, NodeId, Overflow, Position, TaffyTree, comp
 
 use super::{
     el::{Act, Anchor, Change, El, Event, Handlers, InputSpec, Kind, div},
-    style::{BgSize, Computed, Len, Shadow, Sheet, Target, TextStyle, When, sheet},
+    frame::Frame,
+    place,
+    style::{BgSize, Computed, Len, Scopes, Shadow, Sheet, Target, TextStyle, When, sheet},
     text::{self, Limits},
 };
 use crate::{
@@ -26,7 +28,9 @@ use crate::{
     video::{Place, Video},
 };
 
-const SCROLLBAR: f32 = 8.0;
+const SCROLLBAR: f32 = 12.0;
+/// How wide the edges in the pictures of the controls are.
+const FRAME_EDGE: f32 = 5.0;
 const LINE_SCROLL_END: f32 = 1.0;
 /// Elements above this level (menus, dialogs inside a window) are drawn after everything else.
 const TOP_LEVEL: i32 = 1000;
@@ -177,9 +181,41 @@ pub struct Dom {
     at_bottom: HashMap<Id, bool>,
     bar_drag: Option<(Id, usize, f32)>,
     open_select: Option<Id>,
-    title_since: Option<(Id, f64)>,
+    tip: Tip,
     /// Where the last frame had room for videos.
     pub places: Vec<Place>,
+}
+
+/// The time the pointer rests on an element before its tooltip appears.
+const TIP_DELAY: f64 = 0.5;
+
+/// Which element has a tooltip, and when it is shown.
+#[derive(Default)]
+struct Tip {
+    anchor: Option<Id>,
+    pointer: Pos2,
+    due: Option<f64>,
+    /// Where the pointer was when the tooltip appeared.
+    shown: Option<Pos2>,
+}
+
+impl Tip {
+    /// `anchor` is the element with a tooltip under the pointer; `is_dismissed` when something was pressed.
+    fn follow(&mut self, now: f64, anchor: Option<Id>, pointer: Pos2, is_dismissed: bool) -> Option<Pos2> {
+        let (has_moved, is_same) = (pointer != self.pointer, anchor == self.anchor);
+        self.pointer = pointer;
+        if !is_same || has_moved && self.shown.is_none() {
+            (self.anchor, self.shown) = (anchor, None);
+            self.due = anchor.map(|_| now + TIP_DELAY);
+        }
+        if is_dismissed {
+            (self.shown, self.due) = (None, None);
+        }
+        if self.due.is_some_and(|due| now >= due) {
+            (self.shown, self.due) = (Some(pointer), None);
+        }
+        self.shown
+    }
 }
 
 struct Node {
@@ -194,6 +230,10 @@ struct Node {
     taffy: NodeId,
     rect: Rect,
     clip: Rect,
+    /// The box without its border, where the scrollbars are.
+    padding_box: Rect,
+    /// Which directions can scroll, whether there is something to scroll or not.
+    scrolls: [bool; 2],
     /// Clip rectangle of the children.
     inner_clip: Rect,
     scroll: Vec2,
@@ -230,6 +270,7 @@ struct Inherited {
     gray: bool,
     ignore_pointer: bool,
     group: State,
+    scopes: Scopes,
 }
 
 impl Dom {
@@ -246,29 +287,37 @@ impl Dom {
         }
         self.layout(&ctx, &mut tree, 0, screen);
 
-        if let Some(list) = self.select_list(&mut tree, screen) {
+        let mut list = None;
+        if let Some(options) = self.select_list(&mut tree, screen) {
             let first = tree.roots.len();
-            self.add_root(&mut tree, list, first);
+            self.add_root(&mut tree, options, first);
+            self.layout(&ctx, &mut tree, first, screen);
+            list = Some(tree.roots[first]);
+        }
+
+        if let Some(tip) = self.tip_view(&tree) {
+            let first = tree.roots.len();
+            self.add_root(&mut tree, tip, first);
             self.layout(&ctx, &mut tree, first, screen);
         }
 
         let order = paint_order(&tree);
         let mut acts = Vec::new();
-        let hit = self.events(&ctx, &mut tree, &order, screen, &mut acts);
+        let hit = self.events(&ctx, &mut tree, &order, screen, list, &mut acts);
 
         let mut focus = HashSet::new();
         for &step in &order {
             match step {
                 Step::Element(index) => self.paint(ui, &mut tree, index, inputs, &hit, &mut focus, &mut acts),
-                Step::Scrollbars(index) => self.paint_scrollbars(ui.painter(), &tree.nodes[index]),
+                Step::Scrollbars(index) => self.paint_scrollbars(ui.painter(), &tree.nodes[index], hit.contains(&index)),
             }
         }
         if focus != self.focus {
             self.focus = focus;
             ctx.request_repaint();
         }
-        let title = self.paint_title(&ctx, ui.painter(), &tree, &hit, screen);
-        self.places = places(&tree, &order, title);
+        self.follow_tip(&ctx, &tree, &hit);
+        self.places = places(&tree, &order);
 
         if let Some(cursor) = hit.iter().find_map(|&i| tree.nodes[i].style.cursor)
             && !hit.first().is_some_and(|&i| matches!(tree.nodes[i].kind, Kind::Input(_)))
@@ -280,7 +329,7 @@ impl Dom {
 
     fn add_root(&mut self, tree: &mut Tree, el: El, index: usize) {
         let inherited =
-            Inherited { text: TextStyle::default(), opacity: 1.0, gray: false, ignore_pointer: false, group: State::default() };
+            Inherited { text: TextStyle::default(), opacity: 1.0, gray: false, ignore_pointer: false, group: State::default(), scopes: Scopes::default() };
         // Everything but the first root floats over the window and lets clicks beside it through.
         let el = if index == 0 { el } else { div("relative w-full h-full").child(el) };
         let root = self.add(tree, el, None, Id::unique("root").with(index), &inherited);
@@ -295,7 +344,7 @@ impl Dom {
     }
 
     fn add(&mut self, tree: &mut Tree, el: El, parent: Option<usize>, id: Id, inherited: &Inherited) -> usize {
-        let rules = sheet(&el.classes);
+        let rules = sheet(&el.classes, inherited.scopes);
         let own = State { hover: self.hover.contains(&id), active: self.active.contains(&id) };
         let focused = self.focus.contains(&id);
         let group = if rules.is_group { own } else { inherited.group };
@@ -323,8 +372,8 @@ impl Dom {
             style.layout.overflow = taffy::Point { x: Overflow::Clip, y: Overflow::Clip };
         }
 
-        let bars = self.bars.get(&id).copied().unwrap_or_default();
-        apply_scrollbars(&mut style, bars);
+        let scrolls = [style.layout.overflow.x, style.layout.overflow.y].map(|overflow| overflow == Overflow::Scroll);
+        apply_scrollbars(&mut style, scrolls, self.bars.get(&id).copied().unwrap_or_default());
 
         let index = tree.nodes.len();
         let is_leaf = !matches!(el.kind, Kind::Box | Kind::Select { .. });
@@ -354,6 +403,7 @@ impl Dom {
             gray: inherited.gray || style.gray,
             ignore_pointer: inherited.ignore_pointer || style.ignore_pointer,
             group,
+            scopes: inherited.scopes | rules.scopes,
         };
         let is_hidden = style.layout.display == Display::None;
         let (ellipsis, max_lines) = (style.ellipsis, style.max_lines);
@@ -377,6 +427,8 @@ impl Dom {
             taffy,
             rect: Rect::NOTHING,
             clip: Rect::NOTHING,
+            padding_box: Rect::NOTHING,
+            scrolls,
             inner_clip: Rect::NOTHING,
             scroll: Vec2::ZERO,
             scroll_max: Vec2::ZERO,
@@ -439,15 +491,14 @@ impl Dom {
             // Scrollbars take space only where the content overflows, which is known after the first try.
             let mut changed = false;
             for node in &mut tree.nodes[start..] {
-                let auto = [node.style.layout.overflow.x, node.style.layout.overflow.y].map(|o| o == Overflow::Scroll);
-                if !auto[0] && !auto[1] {
+                if node.scrolls == [false; 2] {
                     continue;
                 }
                 let layout = tree.taffy.layout(node.taffy).unwrap();
-                let bars = [auto[0] && layout.scroll_width() > 0.5, auto[1] && layout.scroll_height() > 0.5];
+                let bars = [node.scrolls[0] && layout.scroll_width() > 0.5, node.scrolls[1] && layout.scroll_height() > 0.5];
                 if self.bars.get(&node.id).copied().unwrap_or_default() != bars {
                     self.bars.insert(node.id, bars);
-                    apply_scrollbars(&mut node.style, bars);
+                    apply_scrollbars(&mut node.style, node.scrolls, bars);
                     tree.taffy.set_style(node.taffy, node.style.layout.clone()).unwrap();
                     changed = true;
                 }
@@ -474,16 +525,15 @@ impl Dom {
             let shift = vec2(x.px + x.percent * size.x, y.px + y.percent * size.y);
             let mut min = origin + vec2(layout.location.x, layout.location.y) + shift;
             if let Some(anchor) = tree.nodes[index].anchor {
-                let (corner, is_right, is_down) = match anchor {
-                    Anchor::At { pos, is_right, is_down } => (pos, is_right, is_down),
-                    Anchor::Beside { is_right } => {
-                        let parent = tree.nodes[index].parent.map_or(screen, |i| tree.nodes[i].rect);
-                        (if is_right { parent.right_top() } else { parent.left_top() }, is_right, true)
+                min = match anchor {
+                    Anchor::At { pos, is_right, is_down } => place::menu(pos, is_right, is_down, size, screen),
+                    Anchor::Submenu => {
+                        let entry = tree.nodes[index].parent.map(|entry| &tree.nodes[entry]);
+                        let menu = entry.and_then(|entry| entry.parent).map_or(screen, |menu| tree.nodes[menu].rect);
+                        place::submenu(menu, entry.map_or(0.0, |entry| entry.rect.top()), size, screen)
                     }
+                    Anchor::Pointer(pointer) => place::tooltip(pointer, size, screen),
                 };
-                let margin = vec2(10.0, 10.0);
-                min = corner - vec2(if is_right { 0.0 } else { size.x }, if is_down { 0.0 } else { size.y });
-                min = min.min(screen.max - size - margin).max(screen.min + margin);
             }
             if tree.nodes[index].style.sticky {
                 let mut up = tree.nodes[index].parent;
@@ -506,12 +556,9 @@ impl Dom {
             }
             let border = layout.border;
             let bars = layout.scrollbar_size;
-            let inner = Rect::from_min_max(
-                min + vec2(border.left, border.top),
-                min + size - vec2(border.right + bars.width, border.bottom + bars.height),
-            );
-            node.inner_clip = clip.intersect(inner);
-            if overflow.x != Overflow::Scroll && overflow.y != Overflow::Scroll {
+            node.padding_box = Rect::from_min_max(min + vec2(border.left, border.top), min + size - vec2(border.right, border.bottom));
+            node.inner_clip = clip.intersect(Rect::from_min_max(node.padding_box.min, node.padding_box.max - vec2(bars.width, bars.height)));
+            if node.scrolls == [false; 2] {
                 continue;
             }
             node.scroll_max = vec2(
@@ -548,18 +595,18 @@ impl Dom {
         let rect = node.rect;
         let Kind::Select { options, selected, on_select } = &mut node.kind else { return None };
         let callback = Rc::new(RefCell::new(on_select.take()));
-        let height = (options.len() as f32 * 24.0 + 10.0).min(300.0);
-        let below = rect.bottom() + 2.0;
-        let top = if below + height > screen.bottom() { (rect.top() - height - 2.0).max(screen.top() + 2.0) } else { below };
-        let list = div("absolute z-10000 flex flex-col p-[4px] overflow-y-auto bg-background border border-border rounded-[5px] shadow-box-shadow")
+        let height = (options.len() as f32 * 20.0 + 2.0).min(302.0);
+        let below = rect.bottom() - 1.0;
+        let top = if below + height > screen.bottom() { (rect.top() - height + 1.0).max(screen.top()) } else { below };
+        let list = div("absolute z-10000 flex flex-col overflow-y-auto text-text-color-secondary bg-background border border-list-border")
             .left(rect.left() - screen.left())
             .top(top - screen.top())
             .min_w(rect.width())
             .h(height)
             .children(options.drain(..).enumerate().map(|(index, option)| {
                 let callback = callback.clone();
-                div("flex shrink-0 items-center h-[24px] pl-[4px] pr-[14px] whitespace-nowrap cursor-pointer rounded-[3px] hover:bg-hover")
-                    .class_if(index == *selected, "bg-selected")
+                div("flex shrink-0 items-center h-[20px] pl-[4px] pr-[14px] whitespace-nowrap hover:bg-list-hover")
+                    .class_if(index == *selected, "bg-list-selected hover:bg-list-selected")
                     .text(option)
                     .click(move |app, _| {
                         if let Some(callback) = callback.borrow_mut().take() {
@@ -571,7 +618,7 @@ impl Dom {
     }
 
     /// Finds what is under the pointer and collects handlers. Returns the hit elements, innermost first.
-    fn events(&mut self, ctx: &Context, tree: &mut Tree, order: &[Step], screen: Rect, acts: &mut Vec<(Act, Event)>) -> Vec<usize> {
+    fn events(&mut self, ctx: &Context, tree: &mut Tree, order: &[Step], screen: Rect, list: Option<usize>, acts: &mut Vec<(Act, Event)>) -> Vec<usize> {
         let (pos, pressed, released, down, double, secondary, wheel) = ctx.input(|i| {
             let p = &i.pointer;
             (
@@ -623,8 +670,7 @@ impl Dom {
             }
         }
         if let Some((id, axis, grab)) = self.bar_drag {
-            if let Some(node) = nodes.iter().find(|node| node.id == id).filter(|_| down) {
-                let (track, thumb) = scrollbar(node, axis);
+            if let Some((node, (track, thumb))) = nodes.iter().find(|node| node.id == id).filter(|_| down).and_then(|node| Some((node, scrollbar(node, axis)?))) {
                 let free = track.size()[axis] - thumb.size()[axis];
                 let offset = ((pos[axis] - grab - track.min[axis]) / free.max(1.0)).clamp(0.0, 1.0) * node.scroll_max[axis];
                 self.scroll.entry(id).or_default()[axis] = offset;
@@ -638,10 +684,8 @@ impl Dom {
         if pressed {
             let bar = hit.iter().find_map(|&i| {
                 (0..2).find_map(|axis| {
-                    let node = &nodes[i];
-                    let (_, thumb) = scrollbar(node, axis);
-                    (node.scroll_max[axis] > 0.5 && !node.style.hide_scrollbar && thumb.contains(pos))
-                        .then(|| (node.id, axis, pos[axis] - thumb.min[axis]))
+                    let (_, thumb) = scrollbar(&nodes[i], axis)?;
+                    thumb.contains(pos).then(|| (nodes[i].id, axis, pos[axis] - thumb.min[axis]))
                 })
             });
             self.pressed = if bar.is_some() { Vec::new() } else { ids.clone() };
@@ -678,7 +722,7 @@ impl Dom {
                     acts.push((node.on.outside.take().unwrap(), event));
                 }
             }
-            let in_list = hit.last().is_some_and(|&root| tree.roots.iter().position(|&r| r == root).is_some_and(|r| r + 1 == tree.roots.len()));
+            let in_list = list.is_some() && hit.last().copied() == list;
             if let Some(open) = self.open_select
                 && !ids.contains(&open)
                 && !in_list
@@ -801,7 +845,7 @@ impl Dom {
                 }
             }
             Kind::Image(name) => {
-                if let Some(texture) = assets::texture(&ctx, name, node.gray) {
+                if let Some(texture) = assets::photo(&ctx, name, node.gray) {
                     let shape = RectShape::filled(snap(content, scale), radius(node.style.radius, content), Color32::WHITE.gamma_multiply(node.opacity))
                         .with_texture(texture.id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
                     painter.add(shape);
@@ -847,53 +891,55 @@ impl Dom {
         }
     }
 
-    fn paint_scrollbars(&self, painter: &Painter, node: &Node) {
-        for axis in 0..2 {
-            if node.scroll_max[axis] <= 0.5 || node.style.hide_scrollbar {
-                continue;
+    fn paint_scrollbars(&self, painter: &Painter, node: &Node, is_hit: bool) {
+        let painter = painter.with_clip_rect(node.clip);
+        let pointer = painter.ctx().input(|i| i.pointer.hover_pos()).filter(|_| is_hit);
+        for (axis, way) in ["horizontal", "vertical"].into_iter().enumerate() {
+            let Some((track, thumb)) = scrollbar(node, axis) else { continue };
+            let is_dragged = self.bar_drag.is_some_and(|(id, other, _)| id == node.id && other == axis);
+            let is_over = |rect: Rect| pointer.is_some_and(|pointer| rect.contains(pointer));
+            let paint = |part: &str, state: &str, rect: Rect| {
+                // images: ctrl/cells/scrollbar-*.png
+                let frame = Frame { picture: format!("ctrl/cells/scrollbar-{part}-{way}-{state}.png").into(), slice: [FRAME_EDGE; 4], width: [FRAME_EDGE; 4], outset: [0.0; 4], is_filled: true };
+                paint_frame(&painter, &frame, rect, node.gray, node.opacity);
+            };
+            if is_dragged || is_over(track) {
+                paint("track", "hover", track);
             }
-            let (_, thumb) = scrollbar(node, axis);
-            let pointer = painter.ctx().input(|i| i.pointer.hover_pos());
-            let is_hot = self.bar_drag.is_some_and(|(id, a, _)| id == node.id && a == axis) || pointer.is_some_and(|p| thumb.contains(p));
-            let fill = theme::color(if is_hot { "scrollbar-thumb-hover" } else { "scrollbar-thumb" });
-            painter.with_clip_rect(node.clip).rect(
-                snap(thumb, painter.pixels_per_point()),
-                4.0,
-                fill,
-                Stroke::new(1.0, theme::color("scrollbar-thumb-border")),
-                StrokeKind::Inside,
-            );
+            paint("thumb", if is_dragged { "active" } else if is_over(thumb) { "hover" } else { "normal" }, thumb);
         }
     }
 
-    fn paint_title(&mut self, ctx: &Context, painter: &Painter, tree: &Tree, hit: &[usize], screen: Rect) -> Option<Rect> {
-        let now = ctx.input(|i| i.time);
-        let Some((node, title)) = hit.iter().find_map(|&i| tree.nodes[i].title.as_ref().filter(|t| !t.is_empty()).map(|t| (&tree.nodes[i], t)))
-        else {
-            self.title_since = None;
-            return None;
-        };
-        let since = match self.title_since {
-            Some((id, since)) if id == node.id => since,
-            _ => {
-                self.title_since = Some((node.id, now));
-                now
-            }
-        };
-        let wait = 0.6 - (now - since);
-        if wait > 0.0 {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-            return None;
+    /// Finds out which tooltip is shown, for the next frame.
+    fn follow_tip(&mut self, ctx: &Context, tree: &Tree, hit: &[usize]) {
+        let (now, pointer, is_dismissed) = ctx.input(|i| {
+            let is_used = |event: &egui::Event| matches!(event, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } | egui::Event::MouseWheel { .. });
+            (i.time, i.pointer.latest_pos().unwrap_or_default(), !i.focused || i.pointer.any_down() || i.events.iter().any(is_used))
+        });
+        let has_title = |node: &Node| node.title.as_ref().is_some_and(|title| !title.is_empty());
+        // A disabled element does not take the pointer, so what is hit is what lies around it.
+        let disabled = hit.first().and_then(|&top| {
+            let is_under = |&index: &usize| {
+                let node = &tree.nodes[index];
+                node.ignore_pointer && has_title(node) && node.rect.contains(pointer) && node.clip.contains(pointer) && is_inside(tree, node, top)
+            };
+            (top + 1..tree.nodes.len()).rfind(is_under)
+        });
+        let anchor = disabled.or_else(|| hit.iter().copied().find(|&index| has_title(&tree.nodes[index])));
+        let was_shown = self.tip.shown;
+        let shown = self.tip.follow(now, anchor.map(|index| tree.nodes[index].id), pointer, is_dismissed);
+        if shown != was_shown {
+            ctx.request_repaint();
         }
-        let style = TextStyle { size: 11.0, color: theme::rgb(0x333333), ..Default::default() };
-        let shaped = text::shape(ctx, title, &style, &Limits { width: 320.0, ..Limits::NONE });
-        let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default() + vec2(8.0, 18.0);
-        let size = shaped.size + vec2(12.0, 6.0);
-        let min = pos.min(screen.max - size - vec2(4.0, 4.0)).max(screen.min);
-        let rect = Rect::from_min_size(min, size);
-        painter.rect(rect, 3.0, theme::rgb(0xf6f6f6), Stroke::new(1.0, theme::rgb(0xc8c8c8)), StrokeKind::Inside);
-        shaped.paint(painter, rect.shrink2(vec2(6.0, 3.0)), &style, 1.0);
-        Some(rect)
+        if let Some(due) = self.tip.due {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
+        }
+    }
+
+    fn tip_view(&self, tree: &Tree) -> Option<El> {
+        let pointer = self.tip.shown?;
+        let title = tree.nodes.iter().find(|node| Some(node.id) == self.tip.anchor)?.title.clone()?;
+        Some(div("fixed z-20000 pointer-events-none tooltip").text(title).anchor(Anchor::Pointer(pointer)))
     }
 }
 
@@ -989,7 +1035,7 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
         let edit = if spec.multiline { TextEdit::multiline(buffer) } else { TextEdit::singleline(buffer) };
         let edit = edit
             .id(id)
-            .frame(Frame::NONE)
+            .frame(egui::Frame::NONE)
             .margin(0.0)
             .font(text::font_id(style))
             .text_color(style.color)
@@ -1014,7 +1060,7 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
         };
         let is_composing = ui.ctx().memory(|memory| memory.has_focus(id)) && ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Ime(_))));
         if is_empty && !response.changed() && !is_composing {
-            let style = TextStyle { color: theme::rgb(0x757575), ..*style };
+            let style = TextStyle { color: spec.hint_color.map_or(theme::rgb(0x757575), theme::color), ..*style };
             let hint = text::shape(ui.ctx(), &spec.placeholder, &style, &Limits { width: if spec.multiline { content.width() } else { f32::INFINITY }, ..Limits::NONE });
             let top = if spec.multiline { content.top() } else { content.center().y - hint.size.y / 2.0 };
             hint.paint(ui.painter(), Rect::from_min_size(pos2(content.left(), top), hint.size), &style, node.opacity);
@@ -1078,6 +1124,8 @@ fn add_pseudo(tree: &mut Tree, parent: usize, id: Id, style: Computed, inherited
         taffy,
         rect: Rect::NOTHING,
         clip: Rect::NOTHING,
+        padding_box: Rect::NOTHING,
+        scrolls: [false; 2],
         inner_clip: Rect::NOTHING,
         scroll: Vec2::ZERO,
         scroll_max: Vec2::ZERO,
@@ -1139,9 +1187,15 @@ fn apply_inline(style: &mut Computed, el: &El) {
 }
 
 /// Reserves room for the scrollbars that are visible.
-fn apply_scrollbars(style: &mut Computed, bars: [bool; 2]) {
-    let is_visible = style.always_scrollbar || bars[0] || bars[1];
-    style.layout.scrollbar_width = if is_visible && !style.hide_scrollbar { SCROLLBAR } else { 0.0 };
+fn apply_scrollbars(style: &mut Computed, scrolls: [bool; 2], bars: [bool; 2]) {
+    let overflow = |is_visible: bool| if is_visible { Overflow::Scroll } else { Overflow::Hidden };
+    if scrolls[0] {
+        style.layout.overflow.x = overflow(bars[0]);
+    }
+    if scrolls[1] {
+        style.layout.overflow.y = overflow(bars[1] || style.always_scrollbar);
+    }
+    style.layout.scrollbar_width = if style.hide_scrollbar { 0.0 } else { SCROLLBAR };
 }
 
 fn measure(ctx: &Context, node: &Node, known: taffy::Size<Option<f32>>, available: taffy::Size<AvailableSpace>) -> taffy::Size<f32> {
@@ -1158,7 +1212,7 @@ fn measure(ctx: &Context, node: &Node, known: taffy::Size<Option<f32>>, availabl
         }
         Kind::Rich(runs) => text::flow(ctx, runs, &node.style.text, if is_min { node.style.text.size } else { width.unwrap_or(f32::INFINITY) }).size,
         Kind::Image(name) => {
-            let natural = assets::texture(ctx, name, false).map_or(Vec2::ZERO, |texture| texture.size);
+            let natural = assets::photo(ctx, name, false).map_or(Vec2::ZERO, |texture| texture.size);
             match (known.width, known.height) {
                 (Some(w), None) => vec2(w, w * natural.y / natural.x.max(1.0)),
                 (None, Some(h)) => vec2(h * natural.x / natural.y.max(1.0), h),
@@ -1217,7 +1271,7 @@ fn paint_order(tree: &Tree) -> Vec<Step> {
 }
 
 /// Where there is room for videos, and what covers it: a video is drawn by another program and lies over everything here.
-fn places(tree: &Tree, order: &[Step], title: Option<Rect>) -> Vec<Place> {
+fn places(tree: &Tree, order: &[Step]) -> Vec<Place> {
     let mut places = Vec::new();
     for (at, step) in order.iter().enumerate() {
         let Step::Element(index) = *step else { continue };
@@ -1229,7 +1283,7 @@ fn places(tree: &Tree, order: &[Step], title: Option<Rect>) -> Vec<Place> {
             Step::Scrollbars(_) => None,
         });
         let drawn = later.filter(|node| is_seen(node) && !is_inside(tree, node, index)).map(|node| (node.rect.intersect(node.clip), radius(node.style.radius, node.rect).nw.into()));
-        for (cover, radius) in drawn.chain(title.map(|title| (title, 3.0))) {
+        for (cover, radius) in drawn {
             // The parts of a menu lie on the menu itself.
             if cover.intersect(visible).is_positive() && !covers.iter().any(|(other, _)| other.contains_rect(cover)) {
                 covers.push((cover, radius));
@@ -1242,26 +1296,31 @@ fn places(tree: &Tree, order: &[Step], title: Option<Rect>) -> Vec<Place> {
 
 fn is_seen(node: &Node) -> bool {
     let style = &node.style;
-    !style.invisible && style.layout.display != Display::None && node.opacity > 0.0 && (!matches!(node.kind, Kind::Box) || style.bg.a() > 0 || style.gradient.is_some() || style.image.is_some())
+    !style.invisible && style.layout.display != Display::None && node.opacity > 0.0 && (!matches!(node.kind, Kind::Box) || style.bg.a() > 0 || style.gradient.is_some() || style.image.is_some() || style.frame.is_some())
 }
 
 fn is_inside(tree: &Tree, node: &Node, index: usize) -> bool {
     std::iter::successors(node.parent, |&parent| tree.nodes[parent].parent).any(|parent| parent == index)
 }
 
-/// Track and thumb of a scrollbar; `axis` 0 is horizontal.
-fn scrollbar(node: &Node, axis: usize) -> (Rect, Rect) {
-    let mut track = node.rect;
+/// Track and thumb of a scrollbar, if there is one; `axis` 0 is horizontal.
+fn scrollbar(node: &Node, axis: usize) -> Option<(Rect, Rect)> {
+    let has_bar = |axis: usize| node.scroll_max[axis] > 0.5 && !node.style.hide_scrollbar;
+    if !has_bar(axis) {
+        return None;
+    }
+    let mut track = node.padding_box;
     let other = 1 - axis;
     track.min[other] = track.max[other] - SCROLLBAR;
+    if has_bar(other) {
+        track.max[axis] -= SCROLLBAR;
+    }
     let length = track.size()[axis];
-    let share = length / (length + node.scroll_max[axis]).max(1.0);
-    let size = (length * share).max(20.0).min(length);
-    let progress = if node.scroll_max[axis] > 0.0 { node.scroll[axis] / node.scroll_max[axis] } else { 0.0 };
+    let size = (length * length / (length + node.scroll_max[axis]).max(1.0)).max(2.0 * FRAME_EDGE).min(length);
     let mut thumb = track;
-    thumb.min[axis] = track.min[axis] + (length - size) * progress;
+    thumb.min[axis] = track.min[axis] + (length - size) * node.scroll[axis] / node.scroll_max[axis];
     thumb.max[axis] = thumb.min[axis] + size;
-    (track, thumb)
+    Some((track, thumb))
 }
 
 fn snap(rect: Rect, scale: f32) -> Rect {
@@ -1295,6 +1354,12 @@ fn paint_box(painter: &Painter, node: &Node, rect: Rect, border: taffy::Rect<f32
         && let Some(texture) = assets::texture(painter.ctx(), name, node.gray)
     {
         paint_image(painter, rect, style, texture, fade(Color32::WHITE));
+    }
+    if let Some(frame) = &style.frame {
+        paint_frame(painter, frame, rect, node.gray, opacity);
+    }
+    if let Some(color) = style.outline {
+        painter.rect_stroke(rect, corners, Stroke::new(1.0, fade(color)), StrokeKind::Inside);
     }
 
     let widths = [border.top, border.right, border.bottom, border.left];
@@ -1333,6 +1398,15 @@ fn paint_box(painter: &Painter, node: &Node, rect: Rect, border: taffy::Rect<f32
             painter.rect_filled(Rect::from_min_size(inner.min + vec2(at, 0.0), vec2(1.0, inner.height())), 0.0, color);
         }
     }
+}
+
+fn paint_frame(painter: &Painter, frame: &Frame, rect: Rect, gray: bool, opacity: f32) {
+    let Some(texture) = assets::texture(painter.ctx(), &frame.picture, gray) else { return };
+    let mut mesh = Mesh::with_texture(texture.id);
+    for (place, from) in frame.parts(rect, texture.size, painter.pixels_per_point()) {
+        mesh.add_rect_with_uv(place, from, Color32::WHITE.gamma_multiply(opacity));
+    }
+    painter.add(mesh);
 }
 
 /// A vertical gradient; the corners are cut by drawing it as a rounded rectangle per stripe.
@@ -1452,6 +1526,81 @@ mod tests {
         inputs.selections.insert("a".into(), 3..3);
         inputs.set_side("a", Side::Right);
         assert_eq!(rich::to_html(&inputs.rich("a")), "<p style=\"text-align: right\">ab<br>c</p><p>d</p>");
+    }
+
+    /// Draws the same elements once for every moment, with the pointer at these places.
+    fn play(root: impl Fn() -> El, moments: &[(f64, Pos2)]) -> Dom {
+        let (ctx, mut dom) = (Context::default(), Dom::default());
+        for (time, pointer) in moments {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
+            let input = egui::RawInput { time: Some(*time), screen_rect: Some(screen), events: vec![egui::Event::PointerMoved(*pointer)], ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                dom.show(ui, vec![root()], &mut Inputs::default());
+            });
+            output.textures_delta.clear();
+        }
+        dom
+    }
+
+    #[test]
+    fn a_tooltip_comes_when_the_pointer_rests_and_stays_on_its_element() {
+        let (here, there) = (Id::unique("here"), Id::unique("there"));
+        let at = |x: f32| pos2(x, 5.0);
+        let mut tip = Tip::default();
+        assert_eq!(tip.follow(0.0, Some(here), at(1.0), false), None);
+        // Moving starts the wait again.
+        assert_eq!(tip.follow(0.4, Some(here), at(2.0), false), None);
+        assert_eq!(tip.follow(0.8, Some(here), at(2.0), false), None);
+        assert_eq!(tip.follow(0.9, Some(here), at(2.0), false), Some(at(2.0)));
+        // It stays where it came while the pointer is on the same element.
+        assert_eq!(tip.follow(1.0, Some(here), at(9.0), false), Some(at(2.0)));
+        assert_eq!(tip.follow(1.1, Some(there), at(10.0), false), None);
+        assert_eq!(tip.follow(1.7, Some(there), at(10.0), false), Some(at(10.0)));
+        // A press or a key takes it away until the pointer moves again.
+        assert_eq!(tip.follow(1.8, Some(there), at(10.0), true), None);
+        assert_eq!(tip.follow(3.0, Some(there), at(10.0), false), None);
+        assert_eq!(tip.follow(3.1, Some(there), at(11.0), false), None);
+        assert_eq!(tip.follow(3.6, Some(there), at(11.0), false), Some(at(11.0)));
+    }
+
+    #[test]
+    fn a_disabled_button_has_a_tooltip_too() {
+        for classes in ["w-[80px] h-[20px]", "disabled w-[80px] h-[20px]"] {
+            let root = move || div("w-[300px] h-[200px]").child(div("flex w-[200px]").child(div(classes).title("why not")));
+            let inside = [(0.0, pos2(10.0, 10.0)), (0.1, pos2(10.0, 10.0)), (0.7, pos2(10.0, 10.0))];
+            assert_eq!(play(root, &inside).tip.shown, Some(pos2(10.0, 10.0)), "{classes}");
+            let beside = inside.map(|(time, pos)| (time, pos + vec2(100.0, 0.0)));
+            assert_eq!(play(root, &beside).tip.shown, None, "{classes}");
+        }
+    }
+
+    /// Track and thumb of the vertical and the horizontal scrollbar of a list with this content, the list being 100 by 80 at (0, 0).
+    fn bars(content: &'static str, classes: &'static str) -> [Option<(Rect, Rect)>; 2] {
+        let ctx = Context::default();
+        let (mut dom, mut found) = (Dom::default(), [None; 2]);
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let mut tree = Tree { nodes: Vec::new(), taffy: TaffyTree::new(), roots: Vec::new() };
+                tree.taffy.disable_rounding();
+                let list = div("w-[100px] h-[80px]").class(classes).child(div(content));
+                dom.add_root(&mut tree, div("").child(list), 0);
+                dom.layout(ui.ctx(), &mut tree, 0, Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0)));
+                found = [1, 0].map(|axis| scrollbar(&tree.nodes[1], axis));
+            });
+            output.textures_delta.clear();
+        }
+        found
+    }
+
+    #[test]
+    fn scrollbars_lie_inside_the_border_and_leave_the_corner_to_each_other() {
+        let area = |x: f32, y: f32, width: f32, height: f32| Rect::from_min_size(pos2(x, y), vec2(width, height));
+        assert_eq!(bars("w-[50px] h-[50px]", "overflow-auto"), [None, None]);
+        let [vertical, horizontal] = bars("w-[50px] h-[160px]", "overflow-auto");
+        assert_eq!((vertical, horizontal), (Some((area(88.0, 0.0, 12.0, 80.0), area(88.0, 0.0, 12.0, 40.0))), None));
+        let [vertical, horizontal] = bars("w-[200px] h-[160px]", "overflow-auto border border-border");
+        assert_eq!(vertical.unwrap().0, area(87.0, 1.0, 12.0, 66.0));
+        assert_eq!(horizontal.unwrap().0, area(1.0, 67.0, 86.0, 12.0));
     }
 
     #[test]

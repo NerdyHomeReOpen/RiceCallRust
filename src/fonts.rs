@@ -51,7 +51,7 @@ fn wishes(family: &FontFamily) -> (bool, Vec<&'static str>) {
     (name.ends_with("bold"), fonts)
 }
 
-/// The font of the settings, empty for the usual ones.
+/// The font that all texts have, empty for the usual ones.
 static CHOSEN: Mutex<String> = Mutex::new(String::new());
 
 struct SystemFonts(Mutex<(Collection, SourceCache)>);
@@ -65,7 +65,12 @@ fn can_render(font: &QueryFont, c: char) -> bool {
 }
 
 impl SystemFonts {
-    fn find(&self, c: char, family: &FontFamily, names: &[&str]) -> Option<FontInsert> {
+    fn new() -> Self {
+        Self(Mutex::new((Collection::new(CollectionOptions { shared: false, system_fonts: true }), SourceCache::new(SourceCacheOptions::default()))))
+    }
+
+    /// The first font that has this character: the chosen one, then those of the look, `names` and what the system has.
+    fn query(&self, c: char, family: &FontFamily, names: &[&str], chosen: &str) -> Option<(QueryFont, String)> {
         let mut fonts = self.0.lock().unwrap();
         let (collection, cache) = &mut *fonts;
         let (is_bold, first) = wishes(family);
@@ -74,8 +79,7 @@ impl SystemFonts {
         let mut found = None;
         let mut query = collection.query(cache);
         let generic = [GenericFamily::SansSerif, GenericFamily::SystemUi, GenericFamily::Emoji, GenericFamily::Serif];
-        let chosen = CHOSEN.lock().unwrap().clone();
-        let chosen = Some(chosen.as_str()).filter(|name| !name.is_empty() && first.is_empty());
+        let chosen = Some(chosen).filter(|name| !name.is_empty() && first.is_empty());
         query.set_families(chosen.iter().chain(&first).chain(names).map(|n| QueryFamily::Named(n)).chain(generic.map(QueryFamily::Generic)));
         query.set_attributes(Attributes::new(FontWidth::NORMAL, FontStyle::Normal, weight));
         query.set_fallbacks(FallbackKey::new(Script::from_bytes(*b"Hani"), Language::parse("zh-TW").ok().as_ref()));
@@ -90,11 +94,28 @@ impl SystemFonts {
 
         let font = found?;
         let name = format!("{}:{}:{}", collection.family_name(font.family.0).unwrap_or("?"), font.family.1, font.index);
+        Some((font, name))
+    }
+
+    fn find(&self, c: char, family: &FontFamily, names: &[&str]) -> Option<FontInsert> {
+        let chosen = CHOSEN.lock().unwrap().clone();
+        let (font, name) = self.query(c, family, names, &chosen)?;
         let (blob, _) = font.blob.into_raw_parts();
         Some(FontInsert {
             name,
             data: FontData::from_blob(blob, font.index),
             families: vec![InsertFontFamily { family: family.clone(), priority: FontPriority::Lowest }],
+        })
+    }
+
+    /// The heights of the fonts for Latin and for Chinese texts.
+    fn heights(&self, chosen: &str) -> [Metrics; 2] {
+        [('a', LATIN, ARIAL), ('語', CHINESE, PINGFANG)].map(|(c, names, usual)| {
+            let height = self.query(c, &FontFamily::Proportional, names, chosen).and_then(|(font, _)| {
+                let metrics = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?.metrics(skrifa::instance::Size::new(1.0), skrifa::instance::LocationRef::default());
+                Some([metrics.ascent, -metrics.descent, metrics.leading])
+            });
+            height.unwrap_or(usual)
         })
     }
 }
@@ -112,9 +133,9 @@ impl FontProvider for SystemFonts {
 }
 
 pub fn install(ctx: &Context) {
-    let collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
-    let cache = SourceCache::new(SourceCacheOptions::default());
-    ctx.set_font_providers(vec![Arc::new(SystemFonts(Mutex::new((collection, cache))))]);
+    let fonts = SystemFonts::new();
+    crate::dom::set_metrics(fonts.heights(&CHOSEN.lock().unwrap()));
+    ctx.set_font_providers(vec![Arc::new(fonts)]);
     ctx.set_glyph_rasterizers(vec![GlyphRasterizer::new("ricecall::emoji", |request| draw_emoji(request.cluster).or_else(|| draw_picture(request.cluster))).with_priority(FontPriority::Highest)]);
 }
 
@@ -161,35 +182,28 @@ fn draw_picture(cluster: &str) -> Option<RasterizedGlyph> {
     Some(RasterizedGlyph { bitmap, advance_px: width as f32 })
 }
 
-/// Uses `family` for all texts; an empty name goes back to the usual fonts.
-pub fn choose(ctx: &Context, family: &str) {
-    let is_new = std::mem::replace(&mut *CHOSEN.lock().unwrap(), family.to_owned()) != family;
-    if is_new {
-        crate::dom::set_metrics(measure(family).unwrap_or(ARIAL));
+/// Uses `family` for all texts; an empty name stands for the usual fonts of the language.
+pub fn choose(ctx: &Context, family: &str, locale: &str) {
+    let family = if family.is_empty() { default_font(locale, cfg!(windows)) } else { family };
+    if std::mem::replace(&mut *CHOSEN.lock().unwrap(), family.to_owned()) != family {
         install(ctx);
     }
 }
 
-/// Ascent, descent and line gap of a font for a size of 1.
-pub type Metrics = (f32, f32, f32);
-
-pub const ARIAL: Metrics = (0.905, 0.212, 0.033);
-
-fn measure(family: &str) -> Option<Metrics> {
-    let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
-    let mut cache = SourceCache::new(SourceCacheOptions::default());
-    let mut found = None;
-    let mut query = collection.query(&mut cache);
-    query.set_families([QueryFamily::Named(family)]);
-    query.matches_with(|font| {
-        found = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok().map(|face| {
-            let metrics = face.metrics(skrifa::instance::Size::new(1.0), skrifa::instance::LocationRef::default());
-            (metrics.ascent, -metrics.descent, metrics.leading)
-        });
-        QueryStatus::Stop
-    });
-    found
+/// The font of a user who has not chosen one, empty for the usual ones.
+fn default_font(locale: &str, is_windows: bool) -> &'static str {
+    match locale {
+        "zh-TW" if is_windows => "PMingLiU",
+        "zh-CN" if is_windows => "SimSun",
+        _ => "",
+    }
 }
+
+/// Ascent, descent and line gap of a font for a size of 1.
+pub type Metrics = [f32; 3];
+
+pub const ARIAL: Metrics = [0.905, 0.212, 0.033];
+pub const PINGFANG: Metrics = [1.06, 0.34, 0.0];
 
 /// Names of the installed font families in alphabetical order.
 pub fn families() -> Vec<String> {
@@ -202,4 +216,24 @@ pub fn families() -> Vec<String> {
         names
     });
     NAMES.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chinese_has_a_font_of_its_own_on_windows() {
+        assert_eq!(["zh-TW", "zh-CN", "en-US"].map(|locale| default_font(locale, true)), ["PMingLiU", "SimSun", ""]);
+        assert_eq!(default_font("zh-TW", false), "");
+    }
+
+    /// Lines with Chinese are as high as the font they are drawn with needs.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_height_of_a_line_comes_from_its_fonts() {
+        let [latin, chinese] = SystemFonts::new().heights("");
+        assert_eq!(latin.map(|part| (part * 1000.0).round()), [905.0, 212.0, 33.0]);
+        assert_eq!(chinese.map(|part| (part * 100.0).round()), [106.0, 34.0, 0.0]);
+    }
 }

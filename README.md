@@ -35,7 +35,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `tools/make_app.sh` | 把 release 版包成 `target/RiceCall Rust.app`，讓 macOS 用這個名字詢問麥克風與系統聲音的權限；沒有簽章，只給這台 Mac 試 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖轉成 `assets/img` |
-| `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 9 種語言的文字 |
+| `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 8 種語言的文字 |
 
 設定存在系統的設定資料夾（macOS 是 `~/Library/Application Support/RiceCallRust/settings.json`）。想用另一份設定試，就設環境變數 `RICECALL_RUST_DATA=<資料夾>`。
 

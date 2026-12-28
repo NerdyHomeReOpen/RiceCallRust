@@ -99,7 +99,7 @@ pub fn choose_for_text(app: &mut App, key: &str) {
 
 /// An embedded picture, for the screenshot mode.
 pub fn sample() -> Source {
-    Source { picture: "skin/img_sunset_preview.svg".into(), on_submit: Rc::new(|_, _| ()) }
+    Source { picture: "skin/img_sunset_preview.jpg".into(), on_submit: Rc::new(|_, _| ()) }
 }
 
 pub fn prepare(window: &mut Window, source: &Source) {
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_result_is_a_square_of_the_same_size() {
-        let result = cut("skin/img_sunset_preview.svg", Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5, 0.5))).unwrap();
+        let result = cut("skin/img_sunset_preview.jpg", Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5, 0.5))).unwrap();
         assert_eq!((result.width(), result.height()), (RESULT, RESULT));
     }
 }

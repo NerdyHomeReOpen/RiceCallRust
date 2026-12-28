@@ -30,10 +30,10 @@ use menu::{Items, Menu, item, submenu};
 pub const MESSAGE_LOOK: Look =
     Look { size: Some(13.0), color: Some(Color32::BLACK), font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
 
-pub const MINIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Minsize.svg')]";
-pub const MAXIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Maxsize.svg')]";
-pub const RESTORE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Restore.svg')]";
-pub const CLOSE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Close.svg')]";
+pub const MINIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Minsize.png')]";
+pub const MAXIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Maxsize.png')]";
+pub const RESTORE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Restore.png')]";
+pub const CLOSE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Close.png')]";
 
 pub fn minimize(_: &mut App, event: &Event) {
     event.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -92,12 +92,12 @@ fn header(app: &App) -> El {
     title_bar("min-h-[40px]")
         .child(
             div("flex flex-row gap-[5px] items-center justify-between px-[10px]")
-                .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.svg')] bg-no-repeat bg-center"))
+                .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center"))
                 .child(div(name).text(user.name.clone()).click(|app, _| app.open(Popup::UserInfo(app.store.user.id))))
                 .child(
                     div("group relative flex p-[2px] cursor-pointer hover:bg-header-hover hover:rounded-[3px] active:bg-header-active")
-                        .child(div("min-w-[13px] min-h-[13px] bg-[url('/user_state.svg')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
-                        .child(div("min-w-[8px] min-h-[13px] ml-[5px] bg-[url('/state_triangle.svg')] bg-no-repeat bg-position-[0_4px] group-hover:bg-position-[-9px_4px] group-active:bg-position-[-18px_4px]"))
+                        .child(div("min-w-[13px] min-h-[13px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
+                        .child(div("min-w-[8px] min-h-[13px] ml-[5px] bg-[url('/state_triangle.png')] bg-no-repeat bg-position-[0_4px] group-hover:bg-position-[-9px_4px] group-active:bg-position-[-18px_4px]"))
                         .click(|app, event| app.win().menu = Some(Menu::status(event))),
                 ),
         )
@@ -107,19 +107,19 @@ fn header(app: &App) -> El {
         )
         .child(
             div("flex gap-[5px] items-center justify-end min-w-fit mr-[10px]")
-                .child(div("w-[28px] h-[28px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/gift.svg')] hover:bg-position-[-28px_0] active:bg-position-[-56px_0]"))
-                .child(div("w-[28px] h-[28px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/game.svg')] hover:bg-position-[-28px_0] active:bg-position-[-56px_0]"))
+                .child(div("w-[28px] h-[28px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/gift.png')] hover:bg-position-[-28px_0] active:bg-position-[-56px_0]"))
+                .child(div("w-[28px] h-[28px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/game.png')] hover:bg-position-[-28px_0] active:bg-position-[-56px_0]"))
                 .child(
-                    div("relative w-[24px] h-[24px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/icon_notice.svg')] hover:bg-position-[-24px_0] active:bg-position-[-48px_0]")
+                    div("relative w-[24px] h-[24px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/icon_notice.png')] hover:bg-position-[-24px_0] active:bg-position-[-48px_0]")
                         .child(
-                            div("absolute top-0 left-0 w-[24px] h-[24px] bg-[url('/icon_notice_overlay.svg')] bg-no-repeat bg-cover")
+                            div("absolute top-0 left-0 w-[24px] h-[24px] bg-[url('/icon_notice_overlay.png')] bg-no-repeat bg-cover")
                                 .class(if has_notification { "bg-position-[-24px_0]" } else { "bg-position-[0_0]" }),
                         )
                         .click(|app, event| app.win().menu = Some(Menu::notifications(event))),
                 )
-                .child(div("w-[2px] h-[19px] bg-[url('/mf_spliter.svg')] bg-no-repeat bg-cover"))
+                .child(div("w-[2px] h-[19px] bg-[url('/mf_spliter.png')] bg-no-repeat bg-cover"))
                 .child(
-                    div("w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/BtnMenu.svg')] hover:bg-position-[-20px_0] active:bg-position-[-40px_0]")
+                    div("w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/BtnMenu.png')] hover:bg-position-[-20px_0] active:bg-position-[-40px_0]")
                         .click(|app, event| app.win().menu = Some(Menu::below_left(event, main_menu()))),
                 )
                 .child(div(MINIMIZE).click(minimize))
@@ -139,13 +139,13 @@ fn main_menu() -> Vec<menu::Item> {
     ];
     let languages = i18n::LOCALES.iter().map(|(code, name)| menu::named(*name, move |app, event| app.set_locale(&event.ctx, code))).collect();
     Items::default()
-        .add(item("system-setting", |app, _| app.open(Popup::SystemSetting)).icon("set.svg"))
-        .add(item("change-theme", |app, _| app.open(Popup::ChangeTheme)).icon("skin.svg"))
-        .add(web("feedback", "/feedback").icon("message.svg"))
+        .add(item("system-setting", |app, _| app.open(Popup::SystemSetting)).icon("set.png"))
+        .add(item("change-theme", |app, _| app.open(Popup::ChangeTheme)).icon("skin.png"))
+        .add(web("feedback", "/feedback").icon("message.png"))
         .add(submenu("language-select", languages))
         .add(submenu("help-center", help))
         .add(item("network-diagnosis", |app, _| app.open(Popup::NetworkDiagnosis)))
-        .add(item("logout", |app, event| app.log_out(&event.ctx, None)).icon("exit.svg"))
+        .add(item("logout", |app, event| app.log_out(&event.ctx, None)).icon("exit.png"))
         .add(item("exit", |_, event| event.ctx.send_viewport_cmd_to(eframe::egui::ViewportId::ROOT, ViewportCommand::Close)))
         .build()
 }
@@ -156,7 +156,7 @@ pub fn open_url(ctx: &Context, url: &str) {
 
 fn tab(app: &App, screen: Screen, label: String) -> El {
     let is_selected = app.screen == screen;
-    let edge = "absolute top-0 z-2 w-[10px] h-[30px] bg-[url('/tab_item_mainframe.svg')] bg-no-repeat";
+    let edge = "absolute top-0 z-2 w-[10px] h-[30px] bg-[url('/tab_item_mainframe.png')] bg-no-repeat";
     let (left, right) = if is_selected { ("left-0 bg-position-[0_-32px]", "right-0 bg-position-[-11px_-32px]") } else { ("left-0 bg-position-[0_0]", "right-0 bg-position-[0_0]") };
     div("relative flex items-center justify-center w-max max-w-[200px] h-[30px] px-[13px] overflow-hidden text-[14px] whitespace-nowrap cursor-pointer")
         .key(label.clone())
@@ -191,7 +191,7 @@ fn joining(app: &App) -> El {
             .child(div("mt-[5px] text-center").text(crate::i18n::tf("connecting-server", &[&id])))
             .child(div("w-[256px] h-[12px] mt-[15px] bg-[url('/icon_loading.gif')] bg-contain"))
             .child(
-                div("absolute top-[5px] right-[6px] w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.svg')] bg-position-[0_0] bg-cover hover:bg-position-[-18px_0] active:bg-position-[-36px_0]")
+                div("absolute top-[5px] right-[6px] w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-position-[0_0] bg-cover hover:bg-position-[-18px_0] active:bg-position-[-36px_0]")
                     .click(|app, _| app.joining = None),
             ),
     )
@@ -251,5 +251,5 @@ pub fn picture_viewer(address: &str, size: eframe::egui::Vec2) -> El {
 pub fn framed_avatar(name: &str) -> El {
     div("relative w-[40px] h-[40px] shrink-0")
         .child(image(name, "w-[40px] h-[40px]"))
-        .child(div("absolute -top-px -left-px z-1 w-[42px] h-[42px] bg-[url('/win_border.svg')] bg-no-repeat bg-cover"))
+        .child(div("absolute -top-px -left-px z-1 w-[42px] h-[42px] bg-[url('/win_border.png')] bg-no-repeat bg-cover"))
 }

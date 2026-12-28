@@ -147,7 +147,7 @@ fn info(window: &Window, server: &Server, is_read_only: bool) -> El {
                 .child(field("create-at", locked("founded-at")))
                 .child(
                     div("input-box col")
-                        .child(div("flex items-center").child(label("wealth")).child(div("w-[16px] h-[16px] bg-[url('/golden_pea.svg')] bg-cover")))
+                        .child(div("flex items-center").child(label("wealth")).child(div("w-[16px] h-[16px] bg-[url('/golden_pea.png')] bg-cover")))
                         .child(locked("wealth")),
                 ),
         )
@@ -208,7 +208,7 @@ fn member_menu(app: &App, id: Id) -> Vec<Item> {
     Items::default()
         .add_if(!rights.is_self, item("direct-message", move |app, _| app.open(Popup::DirectMessage(id))))
         .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
-        .add_if(rights.can_edit_nickname, item("edit-nickname", move |app, _| app.open(Popup::EditNickname(id))).icon("channel/icon_editGroupcard.svg"))
+        .add_if(rights.can_edit_nickname, item("edit-nickname", move |app, _| app.open(Popup::EditNickname(id))).icon("channel/icon_editGroupcard.png"))
         .add_if(rights.can_kick_from_server, item("block", move |app, _| app.open(Popup::BlockMember(id))))
         .add(separator())
         .add_if(rights.can_manage, member_management(app, id))

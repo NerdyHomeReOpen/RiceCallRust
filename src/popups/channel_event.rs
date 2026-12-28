@@ -30,14 +30,14 @@ pub fn view(app: &App, window: &Window) -> El {
         div("relative z-1 flex items-center justify-center p-[8px] text-center cursor-pointer")
             .class(if is_open { "text-text-color-quaternary translate-y-[-1px]" } else { "text-text-color-quinary" })
             .text(t(key))
-            .when(is_open, |el| el.child(div("absolute top-[24px] min-w-[70px] min-h-[20px] bg-[url('/channel/switch_arrow.svg')] bg-no-repeat bg-position-[0_0] bg-auto")))
+            .when(is_open, |el| el.child(div("absolute top-[24px] min-w-[70px] min-h-[20px] bg-[url('/channel/switch_arrow.png')] bg-no-repeat bg-position-[0_0] bg-auto")))
             .click(move |app, _| app.win().set("all", value))
     };
     div("popup-wrapper")
         .child(
             div("flex flex-1 items-center justify-center w-full max-h-[45px] border-b border-border")
                 .child(tab("current-channel", !is_all, 0))
-                .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.svg')] bg-no-repeat bg-position-[0_0] bg-auto"))
+                .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.png')] bg-no-repeat bg-position-[0_0] bg-auto"))
                 .child(tab("all-channel", is_all, 1)),
         )
         .child(
@@ -47,7 +47,7 @@ pub fn view(app: &App, window: &Window) -> El {
                     .when(!is_all, |el| {
                         el.child(
                             div("sticky top-0 z-1 flex items-center justify-start shrink-0 py-[5px] px-[15px] text-text-color-quaternary bg-popup-background border-b border-text-color-octonary")
-                                .child(div("w-[16px] min-w-[16px] h-[16px] min-h-[16px] mr-[4px] bg-[url('/mylocation.svg')] bg-no-repeat bg-auto"))
+                                .child(div("w-[16px] min-w-[16px] h-[16px] min-h-[16px] mr-[4px] bg-[url('/mylocation.png')] bg-no-repeat bg-auto"))
                                 .text(views::channel_name(&app.store.current_channel())),
                         )
                     })
