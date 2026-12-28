@@ -530,6 +530,12 @@ impl Shooter {
                 let text = format!("親愛的使用者您好：\n\n\u{3000}\u{3000}感謝各位玩家的支持和喜愛。\n第二行\n\n{}", "再次感謝您多年來的支持與陪伴，".repeat(20));
                 self.app.store.servers.iter_mut().filter(|server| Some(server.id) == id).for_each(|server| server.announcement = text.clone());
             }
+            // One of everything a text can look like.
+            "looks" => {
+                let sizes: String = views::emoji::TEXT_SIZES.map(|size| format!("<span style=\"font-size: {size}px\">{size}</span> ")).collect();
+                let text = format!("一般 <s>刪除線</s> **粗體** *斜體* <u>底線</u> `code`\n\n{sizes}\n\n5. 從五開始\n6. 第六\n\n- 圓點\n  - 第二層\n\n<ol start=\"9\"><li>九</li><li>十</li></ol>");
+                self.app.store.channels.iter_mut().for_each(|channel| channel.announcement = text.clone());
+            }
             "note" => println!("{now:6.1} s  {}", parts[1..].join(":")),
             "locale" => self.app.set_locale(ctx, parts[1]),
             "set" => {

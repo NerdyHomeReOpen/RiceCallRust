@@ -1,8 +1,8 @@
 //! Reads the HTML that messages and announcements may contain. Tags that are not allowed disappear, their text stays.
 
 /// What a message or an announcement may contain (`utils/markdown-allowlist.ts` of the App).
-const ALLOWED: [&str; 29] = [
-    "span", "img", "p", "br", "h1", "h2", "h3", "ul", "ol", "li", "blockquote", "a", "u", "table", "thead", "tbody", "tr", "th", "td", "hr", "strong", "em", "code", "pre",
+const ALLOWED: [&str; 30] = [
+    "span", "img", "p", "br", "h1", "h2", "h3", "ul", "ol", "li", "blockquote", "a", "u", "s", "table", "thead", "tbody", "tr", "th", "td", "hr", "strong", "em", "code", "pre",
     "yt", "tw", "kick", "tag", "time",
 ];
 /// These disappear with everything in them.
@@ -314,6 +314,7 @@ mod tests {
     #[test]
     fn only_allowed_tags_stay() {
         assert_eq!(write(&parse("<div>a</div><script>alert(1)</script><b>c</b>")), "ac");
+        assert_eq!(write(&parse("<s>a</s><del>b</del>")), "<s>a</s>b");
         assert_eq!(write(&parse("<p onclick='x()' style='color: red'>a</p>")), "<p style=\"color: red\">a</p>");
         assert_eq!(write(&parse("<img src=x onerror=alert(1)><a href=\"a>b\">c</a>")), "<img src=\"x\"></img><a href=\"a&gt;b\">c</a>");
         assert_eq!(write(&parse("a<!-- b -->c")), "ac");

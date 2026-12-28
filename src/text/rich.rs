@@ -176,8 +176,31 @@ pub fn css_font(value: &str) -> Option<u8> {
     FONTS.iter().position(|(name, list)| name.eq_ignore_ascii_case(first) || list.split(',').next().is_some_and(|name| name.trim_matches('"').eq_ignore_ascii_case(first))).map(|index| index as u8)
 }
 
+/// The sizes a text can have, in pixels. Others become the nearest one.
+pub const SIZES: std::ops::RangeInclusive<f32> = 8.0..=24.0;
+
+/// Pasted text brings the units and names of the program it comes from.
 pub fn css_size(value: &str) -> Option<f32> {
-    value.strip_suffix("px")?.trim().parse().ok().filter(|size| (1.0..=200.0).contains(size))
+    let value = value.to_ascii_lowercase();
+    let pixels = match value.as_str() {
+        "xx-small" => 9.0,
+        "x-small" => 10.0,
+        "small" => 13.0,
+        "medium" => 16.0,
+        "large" => 18.0,
+        "x-large" | "xx-large" | "xxx-large" => 24.0,
+        _ => {
+            let (size, unit) = value.split_at(value.find(|c: char| c.is_ascii_alphabetic())?);
+            let is_number = size.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+            size.parse::<f32>().ok().filter(|_| is_number)? * match unit {
+                "px" => 1.0,
+                "pt" => 4.0 / 3.0,
+                "rem" => 12.0,
+                _ => return None,
+            }
+        }
+    };
+    Some(pixels.clamp(*SIZES.start(), *SIZES.end()))
 }
 
 /// Adds what a tag says to the look around it.
@@ -666,6 +689,7 @@ mod tests {
         assert_eq!(css_color("#f00"), Some(Color32::from_rgb(255, 0, 0)));
         assert_eq!(css_color("url(x)"), None);
         assert_eq!((css_font("Georgia, serif"), css_font("\"KaiTi\""), css_font("Nothing")), (Some(9), Some(17), None));
-        assert_eq!((css_size("20px"), css_size("9999px"), css_size("2em")), (Some(20.0), None, None));
+        assert_eq!(["20px", "9999px", "1px", "2em"].map(css_size), [Some(20.0), Some(24.0), Some(8.0), None]);
+        assert_eq!(["9PT", "1.5rem", ".5px", "-3px", "large", "xxx-large"].map(css_size), [Some(12.0), Some(18.0), Some(8.0), None, Some(18.0), Some(24.0)]);
     }
 }
