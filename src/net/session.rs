@@ -634,7 +634,7 @@ mod tests {
     use super::*;
     use crate::{
         accounts::tests::KEYS,
-        data::{EventKind, Member, Server, Status, User, Visibility, permission::*, time},
+        data::{Channel, EventKind, Member, Server, Status, User, Visibility, VoiceMode, permission::*, time},
         net::{
             http::{Service, tests::answer_with},
             middle::{Detour, Middleman},
@@ -736,6 +736,11 @@ mod tests {
 
         #[track_caller]
         fn enter(&mut self, number: &str) {
+            self.wait("the own voice groups", |app| !app.store.servers.is_empty());
+            if !self.app.store.servers.iter().any(|server| server.display_id == number) {
+                self.app.inputs.set("home/search", number);
+                self.app.search_servers_now(false);
+            }
             self.wait("the voice group", |app| app.store.servers.iter().any(|server| server.display_id == number));
             assert!(self.app.enter_number(number));
             self.wait("being in the voice group", |app| app.screen == Screen::Server && app.joining.is_none() && app.store.channel_by_id(app.store.channel).is_some() && !app.store.members.is_empty());
@@ -763,6 +768,29 @@ mod tests {
 
     /// The first one invites the other one to become a member of their voice group.
     #[track_caller]
+    /// Number of the voice group the tests take place in. The first account owns it.
+    fn group() -> String {
+        std::env::var("RICECALL_GROUP").unwrap_or("80000001".into())
+    }
+
+    /// Only one group of the test data has channels.
+    fn make_channels(owner: &mut Person) {
+        for name in ["聊天", "排麥", "遊戲"] {
+            let is_there = |app: &App| app.store.channels.iter().any(|channel| channel.name == name);
+            if !is_there(&owner.app) {
+                owner.app.store.create_channel(name.into(), None);
+                owner.wait("the new channel", is_there);
+            }
+        }
+        let is_queue = |app: &App| app.store.channels.iter().any(|channel| channel.name == "排麥" && channel.voice_mode == VoiceMode::Queue);
+        if !is_queue(&owner.app) {
+            let channel = owner.app.channel_named("排麥");
+            let channel = owner.app.store.channel_by_id(channel).unwrap().clone();
+            owner.app.store.edit_channel(Channel { voice_mode: VoiceMode::Queue, ..channel });
+            owner.wait("the queue", is_queue);
+        }
+    }
+
     fn make_member(a: &mut Person, b: &mut Person) {
         if b.app.store.current_server().permission >= MEMBER {
             return;
@@ -947,8 +975,9 @@ mod tests {
         let (a_name, b_name) = (a.app.store.user.name.clone(), b.app.store.user.name.clone());
 
         // The voice group: coming in, seeing each other, the events of it.
-        a.enter("80000001");
-        b.enter("80000001");
+        a.enter(&group());
+        make_channels(&mut a);
+        b.enter(&group());
         a.wait("the other one", |app| app.member_named(&b_name).is_some());
         b.wait("the other one", |app| app.member_named(&a_name).is_some());
         a.wait("the event that the other one came", |app| app.store.channel_events.iter().any(|event| event.kind == EventKind::Join));
@@ -1058,7 +1087,7 @@ mod tests {
         b.settle();
         b.app.close_popups();
         // Being thrown out ends the membership, so the way back in is an invitation.
-        b.enter("80000001");
+        b.enter(&group());
         a.wait("the other one again", |app| app.member_named(&b_name).is_some());
         make_member(&mut a, &mut b);
 
@@ -1142,8 +1171,9 @@ mod tests {
         let proxy = Middleman::start();
         let (mut a, mut b) = (Person::sign_in(one), Person::sign_in_at(two, &proxy.address()));
         let b_name = b.app.store.user.name.clone();
-        a.enter("80000001");
-        b.enter("80000001");
+        a.enter(&group());
+        make_channels(&mut a);
+        b.enter(&group());
         a.wait("the other one", |app| app.member_named(&b_name).is_some());
         let b_id = a.app.member_named(&b_name).unwrap().user.id;
         let (a_own, b_own, server) = (a.app.store.user.id, b.app.store.user.id, b.app.store.server.unwrap());
@@ -1246,8 +1276,9 @@ mod tests {
         let mut people: Vec<Person> = logins.split(',').map(Person::sign_in).collect();
         let [a, b, c] = people.as_mut_slice() else { panic!("three accounts") };
         for person in [&mut *a, &mut *b, &mut *c] {
-            person.enter("80000001");
+            person.enter(&group());
         }
+        make_channels(a);
         let (b_name, c_name) = (b.app.store.user.name.clone(), c.app.store.user.name.clone());
         a.wait("the others", |app| [&b_name, &c_name].iter().all(|name| app.member_named(name).is_some()));
         let [b_id, c_id] = [&b_name, &c_name].map(|name| a.app.member_named(name).unwrap().user.id);
@@ -1386,8 +1417,9 @@ mod tests {
         let (one, two) = logins.split_once(',').expect("two accounts");
         let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
         let (says, hears) = (a.talk(&[]), b.talk(&[]));
-        a.enter("80000001");
-        b.enter("80000001");
+        a.enter(&group());
+        make_channels(&mut a);
+        b.enter(&group());
         let place = a.app.store.current_channel().name;
         if b.app.store.current_channel().name != place {
             let id = b.app.store.channels.iter().find(|channel| channel.name == place).unwrap().id;
@@ -1475,7 +1507,7 @@ mod tests {
         let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
         let (sound, hears) = (a.talk(&[]), b.talk(&[]));
         for person in [&mut a, &mut b] {
-            person.enter("80000001");
+            person.enter(&group());
             let channel = person.app.channel_named("聊天");
             person.app.store.enter_channel(channel, None);
             person.wait("the channel", |app| app.store.channel == channel);
@@ -1511,7 +1543,7 @@ mod tests {
         let (mut a, mut b) = (Person::sign_in_at(one, &middle.address()), Person::sign_in_at(two, &middle.address()));
         let (says, hears) = (a.talk(&[]), b.talk(&[]));
         for person in [&mut a, &mut b] {
-            person.enter("80000001");
+            person.enter(&group());
             let channel = person.app.channel_named("聊天");
             person.app.store.enter_channel(channel, None);
             person.wait("the channel", |app| app.store.channel == channel);
@@ -1582,7 +1614,7 @@ mod tests {
         // A louder or better sound for everybody in the channel
         let _says = b.talk(&devices::melody(60.0));
         for person in [&mut a, &mut b] {
-            person.enter("80000001");
+            person.enter(&group());
             let channel = person.app.channel_named("聊天");
             person.app.store.enter_channel(channel, None);
             person.wait("the channel", |app| app.store.channel == channel);
@@ -1658,7 +1690,7 @@ mod tests {
         a.wait("the picture", |_| assets::web_size(&picture).is_some());
         let (says, _hears) = (a.talk(&[]), b.talk(&[]));
         for person in [&mut a, &mut b] {
-            person.enter("80000001");
+            person.enter(&group());
             let channel = person.app.channel_named("聊天");
             person.app.store.enter_channel(channel, None);
             person.wait("the channel", |app| app.store.channel == channel);
@@ -1719,7 +1751,7 @@ mod tests {
             a.app.settings.set(name, value);
         }
         for person in [&mut a, &mut b] {
-            person.enter("80000001");
+            person.enter(&group());
             let channel = person.app.channel_named("聊天");
             person.app.store.enter_channel(channel, None);
             person.wait("the channel", |app| app.store.channel == channel);
@@ -1749,7 +1781,7 @@ mod tests {
         let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
         let mut person = Person::sign_in(logins.split_once(',').expect("two accounts").1);
         person.talk(&devices::melody(25.0));
-        person.enter("80000001");
+        person.enter(&group());
         person.app.store.toggle_mic();
         let me = person.app.store.user.id;
         let (mut greeted, mut last) = (Vec::new(), Instant::now());
