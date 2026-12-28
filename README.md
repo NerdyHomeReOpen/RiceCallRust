@@ -11,7 +11,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 
 `--server` 後面可以接別的網址，但只接受這台電腦（`localhost`、`127.0.0.1`）。`https` 網址會走加密連線，憑證由系統檢查。
 
-在 Windows 上怎麼得到這個程式，看 [docs/windows.md](docs/windows.md)。
+在 Windows 上怎麼編譯，看 [docs/windows.md](docs/windows.md)。
 
 需要 Rust 1.92 以上和 C++ 編譯器（macOS 是 Xcode，Windows 是 Visual Studio）。Linux 還需要 `libxkbcommon` 與 OpenGL。
 
@@ -25,7 +25,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `cargo run -- --shots <資料夾> [場景…]` | 不開視窗，把畫面存成 PNG；場景後面可以接動作，例如 `server@menu:80:233,wait:0.2` |
 | `cargo run -- --film <資料夾> <場景>` | 和 `--shots` 相同，但開一個看得到的視窗，用來測試影片（靜音）；步驟寫在 `src/shots.rs` 開頭 |
 | `RICECALL_LOGIN=<帳號:密碼> cargo run -- --server --shots <資料夾> live@login,wait:1,main,save:home` | 登入後照步驟操作並存圖 |
-| `RICECALL_LOGINS=<帳號:密碼>,<帳號:密碼> cargo test two_people -- --ignored --nocapture` | 兩個帳號在測試用的 Main Service 上互動 |
+| `RICECALL_LOGINS=<帳號:密碼>,<帳號:密碼> cargo test two_people -- --ignored --nocapture` | 兩個帳號在測試用的 Main Service 上互動；第一個帳號要是語音群的群主。預設用群 80000001，`RICECALL_GROUP=<群 ID>` 可以換 |
 | `RICECALL_LOGINS=… cargo test a_voice_reaches -- --ignored --nocapture` | 一個帳號說話、另一個聽，比對聲音；不使用真的麥克風與喇叭 |
 | `RICECALL_LOGINS=… cargo test a_lost_voice -- --ignored --nocapture` | 語音斷線、全部斷線超過 30 秒，再恢復 |
 | `RICECALL_LOGINS=… cargo test over_https -- --ignored --nocapture` | 經過本機的 HTTPS 反向代理登入、聊天、語音、重連 |
@@ -33,8 +33,9 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `RICECALL_LOGINS=… cargo test seldom_said -- --ignored --nocapture` | 頻道位元率、換發憑證、附圖的公告 |
 | `RICECALL_LOGINS=<三個帳號> cargo test three_people -- --ignored --nocapture` | 排麥順序、兩人同時說話、拒絕申請 |
 | `tools/make_app.sh` | 把 release 版包成 `target/RiceCall Rust.app`，讓 macOS 用這個名字詢問麥克風與系統聲音的權限；沒有簽章，只給這台 Mac 試 |
+| `cargo run --example compare -- <App 截圖> <這一版> <輸出>` | 把 App 和這一版的截圖並排，並標出差別 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
-| `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖轉成 `assets/img` |
+| `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖放進 `assets/img`：SVG 轉成 PNG，PNG、JPG、WebP、GIF 直接複製，用不到的刪掉 |
 | `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 8 種語言的文字 |
 
 設定存在系統的設定資料夾（macOS 是 `~/Library/Application Support/RiceCallRust/settings.json`）。想用另一份設定試，就設環境變數 `RICECALL_RUST_DATA=<資料夾>`。
@@ -98,4 +99,4 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | rcgen（只用在測試） | 產生測試用的憑證 | MIT 或 Apache-2.0 |
 | miniz_oxide | 壓縮內嵌的語言檔 | MIT、Zlib 或 Apache-2.0 |
 
-圖片、音效與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號是 Font Awesome 5 Free（CC BY 4.0），用 `tools/convert_icons.py` 從 App 的 react-icons 轉出。
+圖片、音效與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號用 `tools/convert_icons.py` 從 App 轉出：公告編輯器的按鈕是 Bootstrap Icons（MIT），其他是 Font Awesome 5 Free（CC BY 4.0）。
