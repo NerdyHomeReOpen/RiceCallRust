@@ -78,7 +78,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
         .when(user.is_verified, |el| {
             el.child(
                 bar()
-                    .child(div("w-[17px] h-[16px] ml-[10px] bg-[url('/official.svg')] bg-no-repeat bg-center bg-cover"))
+                    .child(div("w-[17px] h-[16px] ml-[10px] bg-[url('/official.png')] bg-no-repeat bg-center bg-cover"))
                     .child(div("ml-[5px] text-text-color-quaternary").text(t("official-title")))
                     .child(div("ml-[10px] text-text-official").text(t("is-official"))),
             )

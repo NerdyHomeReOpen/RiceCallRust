@@ -71,6 +71,17 @@ impl Looks {
 }
 
 impl Inputs {
+    /// Puts the caret behind the text of this field.
+    pub fn focus(&mut self, key: &str) {
+        let end = self.get(key).chars().count();
+        self.caret = Some((key.to_owned(), end..end));
+    }
+
+    #[cfg(test)]
+    pub fn wanted_focus(&self) -> Option<&str> {
+        self.caret.as_ref().map(|(key, _)| key.as_str())
+    }
+
     pub fn get(&self, key: &str) -> &str {
         self.texts.get(key).map_or("", String::as_str)
     }
@@ -262,6 +273,7 @@ struct Tree {
 struct State {
     hover: bool,
     active: bool,
+    focus: bool,
 }
 
 struct Inherited {
@@ -345,8 +357,7 @@ impl Dom {
 
     fn add(&mut self, tree: &mut Tree, el: El, parent: Option<usize>, id: Id, inherited: &Inherited) -> usize {
         let rules = sheet(&el.classes, inherited.scopes);
-        let own = State { hover: self.hover.contains(&id), active: self.active.contains(&id) };
-        let focused = self.focus.contains(&id);
+        let own = State { hover: self.hover.contains(&id), active: self.active.contains(&id), focus: self.focus.contains(&id) };
         let group = if rules.is_group { own } else { inherited.group };
         let apply = |style: &mut Computed, target: Target, rules: &Sheet| {
             for rule in rules.rules.iter().filter(|rule| rule.target == target) {
@@ -356,7 +367,8 @@ impl Dom {
                     When::Active => own.active,
                     When::GroupHover => group.hover,
                     When::GroupActive => group.active,
-                    When::FocusWithin => focused,
+                    When::GroupFocus => group.focus,
+                    When::FocusWithin => own.focus,
                 };
                 if applies {
                     (rule.apply)(style);
@@ -879,6 +891,9 @@ impl Dom {
                 }
                 let node = &mut tree.nodes[index];
                 let event = Event { ctx: ctx.clone(), pos: node.rect.left_bottom(), rect: node.rect, is_hover: false };
+                if !result.has_focus && self.focus.contains(&node.id) && let Some(blur) = node.on.blur.take() {
+                    acts.push((blur, event.clone()));
+                }
                 if result.changed && let Some(change) = node.on.change.take() {
                     let text = inputs.get(&spec.key).to_owned();
                     let act: Change = change;
@@ -1193,7 +1208,7 @@ fn apply_scrollbars(style: &mut Computed, scrolls: [bool; 2], bars: [bool; 2]) {
         style.layout.overflow.x = overflow(bars[0]);
     }
     if scrolls[1] {
-        style.layout.overflow.y = overflow(bars[1] || style.always_scrollbar);
+        style.layout.overflow.y = overflow(bars[1] || style.has_scrollbar_room);
     }
     style.layout.scrollbar_width = if style.hide_scrollbar { 0.0 } else { SCROLLBAR };
 }
@@ -1364,7 +1379,7 @@ fn paint_box(painter: &Painter, node: &Node, rect: Rect, border: taffy::Rect<f32
 
     let widths = [border.top, border.right, border.bottom, border.left];
     let colors = style.border_color;
-    if widths.iter().all(|w| *w > 0.0 && *w == widths[0]) && colors.iter().all(|c| *c == colors[0]) && !style.dashed {
+    if widths.iter().all(|w| *w > 0.0 && *w == widths[0]) && colors.iter().all(|c| *c == colors[0]) && style.dashes.is_none() {
         if colors[0].a() > 0 {
             painter.rect_stroke(rect, corners, Stroke::new(widths[0], fade(colors[0])), StrokeKind::Inside);
         }
@@ -1379,9 +1394,9 @@ fn paint_box(painter: &Painter, node: &Node, rect: Rect, border: taffy::Rect<f32
             if widths[side] <= 0.0 || colors[side].a() == 0 {
                 continue;
             }
-            if style.dashed {
+            if let Some([part, gap]) = style.dashes {
                 let (from, to) = if side % 2 == 0 { (area.left_center(), area.right_center()) } else { (area.center_top(), area.center_bottom()) };
-                painter.extend(Shape::dashed_line(&[from, to], Stroke::new(widths[side], fade(colors[side])), 3.0, 2.0));
+                painter.extend(Shape::dashed_line(&[from, to], Stroke::new(widths[side], fade(colors[side])), part, gap));
             } else {
                 painter.rect_filled(area, 0.0, fade(colors[side]));
             }

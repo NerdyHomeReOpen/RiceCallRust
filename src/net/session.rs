@@ -155,7 +155,7 @@ impl App {
         link.post("/account/register", body, move |app, answer| match answer {
             Ok(_) => {
                 app.screen = Screen::Login;
-                app.open(Popup::dialog(DialogKind::Success, i18n::tf("message:register-success", &[&email])));
+                app.open(Popup::dialog(DialogKind::Alert, i18n::tf("message:register-success", &[&email])));
             }
             Err(failure) => app.show_failure(&failure),
         });

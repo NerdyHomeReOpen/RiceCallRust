@@ -53,7 +53,7 @@ fn people() -> Vec<User> {
         user(15, "路過的訪客", Male, 1, 0, Online, ""),
         user(16, "豆花", Female, 5, 0, Online, "加粉圓"),
     ];
-    let anchor = || badge("certified-anchor", "icon_song.svg");
+    let anchor = || badge("certified-anchor", "im/IMLogo.png");
     let voice = || badge("certified-good-voice", "golden_pea.png");
     let collection = || badge("holy-night-collection", "silver_pea.png");
     people[0].badges = vec![anchor(), collection()];
@@ -344,6 +344,15 @@ pub fn store() -> Store {
         direct_messages,
         queue: vec![12, 10, 13],
         latency: 38,
+        friends,
+        members,
+        ..store_of_devices()
+    }
+}
+
+/// The team and the devices, which do not belong to the people.
+pub fn store_of_devices() -> Store {
+    Store {
         staff: vec![
             Staff { title: "project-owner", contact: "Rice", ricecall: "10001", github: "NerdyHomeReOpen", discord: "0" },
             Staff { title: "official-staff", contact: "Momo", ricecall: "10002", github: "", discord: "0" },
@@ -352,8 +361,6 @@ pub fn store() -> Store {
         ],
         input_devices: ["內建麥克風", "USB 耳機麥克風"].map(device).to_vec(),
         output_devices: ["內建喇叭", "USB 耳機"].map(device).to_vec(),
-        friends,
-        members,
         ..Default::default()
     }
 }

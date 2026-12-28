@@ -15,6 +15,7 @@ mod keys;
 #[cfg(all(feature = "video", target_os = "macos"))]
 mod native;
 mod net;
+mod place;
 mod popups;
 mod shots;
 mod storage;

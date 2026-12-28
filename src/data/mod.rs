@@ -8,10 +8,12 @@ use crate::voice::devices::Device;
 mod changes;
 mod fake;
 pub mod live;
+mod sample;
 pub mod time;
 pub mod wire;
 
 pub use fake::store as fake_store;
+pub use sample::store as sample_store;
 
 /// Permission levels, as in `shared/enums.ts` of the App.
 pub mod permission {

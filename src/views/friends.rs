@@ -2,25 +2,24 @@
 
 use super::{
     emoji::{self, Tools},
-    framed_avatar,
-    menu::{Items, Menu, item, named, separator, submenu},
+    menu::{Items, Menu, item, named, planned, separator, submenu},
     widgets::{badge_list, level_icon, vip_icon},
 };
 use crate::{
     app::{App, Window},
     data::{Activity, Friend, Id, Relation, Status, User, time},
-    dom::{El, div, image, input, textarea},
+    dom::{El, div, image, input, textarea, txt},
     i18n::t,
     popups::Popup,
 };
 
-pub const SIDEBAR_WIDTH: f32 = 280.0;
+pub const SIDEBAR_WIDTH: f32 = 270.0;
 
 pub fn view(app: &App, window: &Window) -> El {
     div("flex flex-1 flex-col w-full min-w-0 min-h-0").child(header(app)).child(
-        div("flex flex-1 min-h-0")
+        div("flex flex-1 min-h-0 bg-friend-background")
             .child(sidebar(app, window))
-            .child(resize_handle("friends-sidebar"))
+            .child(resize_handle("friends-sidebar").class("min-w-px bg-bottom-bar-border"))
             .child(content(app)),
     )
 }
@@ -34,90 +33,119 @@ pub fn sidebar_width(window: &Window, name: &str) -> f32 {
 }
 
 pub fn resize_handle(name: &'static str) -> El {
-    div("resize-handle").drag(move |app, event| {
-        let width = event.pos.x.clamp(SIDEBAR_WIDTH, (app.main_size.x - 500.0).max(SIDEBAR_WIDTH));
-        app.win().set(name, width as i64);
-    })
+    div("resize-handle").drag(move |app, event| app.win().set(name, event.pos.x.clamp(200.0, 500.0).round() as i64))
+}
+
+fn save_signature(app: &mut App) {
+    let signature = app.inputs.get("signature").to_owned();
+    if signature != app.store.user.signature {
+        app.store.edit_user(User { signature, ..app.store.user.clone() });
+    }
 }
 
 fn header(app: &App) -> El {
     let user = &app.store.user;
-    div("flex gap-[5px] items-center shrink-0 h-[50px] px-[10px] py-[4px]")
-        .child(framed_avatar(&user.avatar))
+    div("top-bar shrink-0 h-[49px] min-h-[49px] pt-[4px] pl-[4px]")
+        .child(div("shrink-0 w-[40px] h-[40px] p-px bg-avatar-frame").child(image(user.avatar.clone(), "w-[38px] h-[38px]")))
         .child(
-            div("flex flex-col justify-between h-[40px] overflow-hidden")
+            div("flex shrink-0 flex-col w-[240px] pt-[2px] pl-[3px]")
                 .child(
-                    div("flex gap-[2px] items-center")
-                        .child(div("min-w-[16px] min-h-[16px] bg-[url('/im/LV.png')] bg-no-repeat"))
+                    div("flex gap-[7px] h-[22px]")
+                        .child(div("min-w-[16px] h-[16px] bg-[url('/im/LV.png')]"))
                         .child(level_icon(user, true))
-                        .child(div("min-w-[16px] min-h-[16px] ml-[20px] bg-[url('/silver_pea.png')] bg-no-repeat bg-cover"))
-                        .child(div("text-text-color-quaternary text-left").text("0"))
-                        .when(user.vip > 0, |el| el.child(vip_icon(user.vip))),
+                        .child(div("min-w-[16px] h-[16px] ml-[35px] bg-[url('/silver_pea.png')]"))
+                        .child(div("leading-[16px] text-text-bottom-bar").text("0"))
+                        .when(user.vip > 0, |el| el.child(vip_icon(user.vip).class("ml-[42px]"))),
                 )
-                .child(div("flex gap-[2px] items-center").child(badge_list(user, 5))),
+                .child(div("flex items-center h-[22px]").child(badge_list(user, 5))),
         )
         .child(
-            div("flex gap-[5px] items-center w-[60%] h-[40px] px-[5px] py-[2px] ml-[100px] border border-transparent focus-within:border-border focus-within:rounded-[3px]")
+            div("group/signature flex flex-1 gap-[5px] items-center min-w-0 h-[30px] px-[2px] mt-[5px] mr-[80px] ml-[105px] bg-card-background border border-card-background rounded-[3px] focus-within:border-border")
                 .child(
-                    textarea("signature", "flex-1 h-full").placeholder(t("signature-placeholder")).max_len(100).enter(|app, event| {
-                        let signature = app.inputs.get("signature").to_owned();
-                        app.store.edit_user(User { signature, ..app.store.user.clone() });
-                        event.ctx.memory_mut(|memory| memory.stop_text_input());
-                    }),
+                    textarea("signature", "z-1 flex-1 w-0 h-full leading-[14px]")
+                        .placeholder(t("signature-placeholder"))
+                        .max_len(100)
+                        .enter(|_, event| event.ctx.memory_mut(|memory| memory.stop_text_input()))
+                        .blur(|app, _| save_signature(app)),
                 )
-                .child(emoji::button(false, Tools::None, "signature")),
+                .child(
+                    div("hidden group-focus-within/signature:flex shrink-0 w-[65px] h-[24px]")
+                        .child(emoji::button(false, Tools::None, "signature").class("mt-[4px]"))
+                        .child(div("w-[2px] h-[20px] mt-[2px] mr-[5px] ml-[6px] bg-[url('/channel/icon_v_split.png')]"))
+                        // The click takes the focus, which saves the signature.
+                        .child(div("button min-w-0 w-[30px] h-[18px] px-0 mt-[4px]").child(div("w-[22px] h-[9px] bg-[url('/im/btn_publish.png')]")).click(|_, _| {})),
+                ),
         )
 }
 
 fn sidebar(app: &App, window: &Window) -> El {
     let is_recent = window.is("friends-recent");
     let tab = |is_selected: bool, icon: &'static str, value: i64| {
-        div("flex flex-1 items-center justify-center w-[136px] h-[36px] text-center cursor-pointer bg-[url('/friend_tab_item_bg.png')]")
-            .class(if is_selected { "bg-position-[0_-36px]" } else { "bg-position-[0_0]" })
-            .child(div("min-w-[16px] min-h-[16px] bg-no-repeat").class(icon).class(if is_selected { "bg-position-[-64px_0]" } else { "bg-position-[0_0]" }))
+        div("friend-tab")
+            .class_if(is_selected, "selected")
+            .child(div("w-[16px] h-[16px]").bg_image(icon).class(if is_selected { "bg-position-[-64px_0]" } else { "bg-position-[0_0]" }))
             .click(move |app, _| app.win().set("friends-recent", value))
     };
-    let button = "flex items-center justify-center px-[20px] py-[4px] text-text-color-quaternary text-left cursor-pointer bg-background border border-border rounded-[5px] hover:bg-hover";
+    let step = "min-w-[29px] h-[30px] cursor-pointer bg-position-[0_0] hover:bg-position-[-29px_0] active:bg-position-[-58px_0]";
+    let button = |icon: &'static str, label: &str| {
+        div("button shrink min-w-[100px] h-auto min-h-[25px] px-[4px] text-text-bottom-bar").child(div("min-w-[16px] min-h-[16px] mr-[5px]").bg_image(icon)).child(txt(t(label)))
+    };
     let query = app.inputs.get("friends/search").trim().to_lowercase();
     let friends: Vec<&Friend> = app.store.friends.iter().filter(|friend| friend.user.name.to_lowercase().contains(&query)).collect();
     let mut groups = vec![Group::Default];
     groups.extend(app.store.friend_groups.iter().map(|group| Group::Own(group.id, &group.name)));
     groups.extend([Group::Strangers, Group::Blocked]);
-    let list = "flex flex-1 flex-col min-w-0 min-h-0 p-[10px] overflow-y-auto";
-    div("flex flex-col shrink-0 min-w-[280px] min-h-0 bg-sidebar")
+    let list = "flex flex-1 flex-col min-w-0 min-h-0 pl-[18px] overflow-y-auto [scrollbar-gutter:stable]";
+    div("flex shrink-0 flex-col min-h-0")
         .w(sidebar_width(window, "friends-sidebar"))
         .child(
-            div("flex items-center justify-evenly shrink-0 w-full h-[36px] cursor-pointer")
-                .child(tab(!is_recent, "bg-[url('/im/friend_list_page.png')]", 0))
-                .child(tab(is_recent, "bg-[url('/im/recently_list_page.png')]", 1)),
+            div("flex shrink-0 gap-px w-full bg-friend-tabs")
+                .child(tab(!is_recent, "im/friend_list_page.png", 0))
+                .child(tab(is_recent, "im/recently_list_page.png", 1)),
         )
         .child(
-            div("group flex items-center shrink-0 pl-[10px] bg-background border-y border-y-border")
-                .child(div("min-w-[20px] min-h-[20px] bg-[url('/channel/channel_search.png')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-20px_0]"))
-                .child(input("friends/search", "flex-1 w-[125px] p-[5px]").placeholder(t("search-friend-placeholder")))
-                .child(div("min-w-[29px] min-h-[30px] cursor-pointer bg-[url('/channel/search_pre.png')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-29px_0] active:bg-position-[-58px_0]"))
-                .child(div("min-w-[29px] min-h-[30px] cursor-pointer bg-[url('/channel/search_next.png')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-29px_0] active:bg-position-[-58px_0]")),
+            div("shrink-0 mt-[2px] mb-[15px]").child(
+                div("search-box flex items-center w-full h-[31px] pl-[9px]")
+                    .child(div("min-w-[16px] h-[16px] mr-[8px] bg-[url('/icon_widgetsearch.png')]"))
+                    .child(
+                        input("friends/search", "flex-1 min-w-0 h-[24px] text-text-friend-search")
+                            .placeholder(t("search-friend-placeholder"))
+                            .hint_color("text-friend-search")
+                            .title(t("search-friend-placeholder")),
+                    )
+                    .child(div(step).class("bg-[url('/channel/search_pre.png')]"))
+                    .child(div(step).class("bg-[url('/channel/search_next.png')]")),
+            ),
         )
         .child(if is_recent {
-            div(list).key("recent")
+            let opened = |name: &String| name.to_lowercase().contains(&query);
+            // Only the first one has a function so far.
+            let tabs = [("friend-verification", "im/FriendverifyDefault.png"), ("system-message", "im/SysmsgDefault.png"), ("stranger-greetings", "im/GreetDefault.png")];
+            div(list).key("recent").children(tabs.into_iter().filter(|(key, _)| opened(&t(key))).map(|(key, icon)| recent_tab(app, key, icon)))
         } else {
             div(list).key("friends").child(div("flex-1").children(groups.into_iter().map(|group| group_tab(app, group, &friends))))
         })
         .child(
-            div("flex gap-[10px] items-center justify-center shrink-0 p-[6px] bg-sidebar border-t border-t-border")
-                .child(
-                    div(button)
-                        .child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-no-repeat bg-[url('/im/add_group.png')]"))
-                        .text(t("create-friend-group"))
-                        .click(|app, _| app.open(Popup::CreateFriendGroup)),
-                )
-                .child(
-                    div(button)
-                        .child(div("min-w-[16px] min-h-[16px] mr-[5px] bg-no-repeat bg-[url('/im/add_friend.png')]"))
-                        .text(t("add-friend"))
-                        .click(|app, _| app.open(Popup::SearchUser)),
-                ),
+            div("flex shrink-0 items-center justify-center min-h-[40px] bg-bottom-bar border-t border-t-bottom-bar-border").child(
+                div("flex gap-[5px] items-center justify-between min-w-[230px] max-w-full")
+                    .child(button("im/add_group.png", "create-friend-group").click(|app, _| app.open(Popup::CreateFriendGroup)))
+                    .child(button("im/add_friend.png", "apply-friend").click(|app, _| app.open(Popup::SearchUser))),
+            ),
         )
+}
+
+/// What came in lately. Those without a window yet are gray.
+fn recent_tab(app: &App, key: &'static str, icon: &'static str) -> El {
+    let is_ready = key == "friend-verification";
+    let place = format!("recent-{key}");
+    div("friend-item flex shrink-0 gap-[10px] items-center h-[54px] pl-[4px] mr-[2px]")
+        .key(key)
+        .class_if(app.selected == place, "selected")
+        .class_if(!is_ready, "disabled")
+        .child(image(icon, "shrink-0 w-[42px] h-[42px]"))
+        .child(div("h-[40px] truncate font-bold").class_if(is_ready, "text-text-friend-name").text(t(key)))
+        .click(move |app, _| app.select(&place))
+        .double_click(|app, _| app.open(Popup::FriendVerification))
 }
 
 /// The fixed groups and those the user made.
@@ -170,21 +198,21 @@ fn group_tab(app: &App, group: Group, friends: &[&Friend]) -> El {
         _ => format!("({online}/{})", inside.len()),
     };
     let own = if let Group::Own(id, _) = group { Some(id) } else { None };
-    div("flex flex-col")
+    div("")
         .key(key.clone())
         .child(
-            div("flex gap-[2px] items-center h-[25px] p-[5px] rounded-[3px] hover:bg-hover")
-                .class_if(app.selected == key, "bg-selected")
+            div("friend-item flex gap-[6px] items-center h-[26px] pl-[5px] mr-[2px]")
+                .class_if(app.selected == key, "selected")
                 .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
                 .child(div("truncate text-text-color-secondary").text(group.name()))
-                .child(div("text-text-muted").text(count))
+                .child(div("text-text-color-secondary").text(count))
                 .click(move |app, _| {
                     app.select(&key);
                     app.toggle_collapsed(&key);
                 })
                 .menu(move |app, event| {
                     let items = Items::default()
-                        .add_if(own.is_some(), item("edit-friend-group-name", move |app, _| app.open(Popup::EditFriendGroupName(own.unwrap_or(0)))))
+                        .add_if(own.is_some(), item("rename-friend-group", move |app, _| app.open(Popup::EditFriendGroupName(own.unwrap_or(0)))))
                         .add_if(own.is_some(), item("delete-friend-group", move |app, _| app.open(Popup::delete_friend_group(app, own.unwrap_or(0)))))
                         .build();
                     app.win().menu = (!items.is_empty()).then(|| Menu::at_pointer(event, items));
@@ -202,23 +230,23 @@ fn friend_tab(app: &App, friend: &Friend) -> El {
     let server = friend.server.filter(|_| friend.relation != Relation::Pending).and_then(|id| app.store.server_by_id(id));
     let name = if friend.note.is_empty() { user.name.clone() } else { format!("{} ({})", friend.note, user.name) };
     let line = "max-w-full min-h-[18px] truncate text-text-color-quaternary";
-    div("relative flex gap-[5px] items-center justify-start p-[5px] rounded-[3px]")
+    div("friend-item relative flex gap-[10px] items-center justify-start h-[54px] pl-[4px] mr-[2px]")
         .key(id)
-        .class(if app.selected == key { "bg-selected" } else { "hover:bg-hover" })
+        .class_if(app.selected == key, "selected")
         .child(
-            div("relative")
-                .class_if(!is_shown_online, "grayscale")
-                .child(framed_avatar(&user.avatar))
+            div("friend-avatar")
+                .class_if(!is_shown_online, "offline")
+                .child(image(user.avatar.clone(), "avatar w-[40px] h-[40px]"))
                 .when(is_shown_online && user.status != Status::Online, |el| {
-                    el.child(div("absolute right-0 bottom-0 z-2 w-[13px] h-[13px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
+                    el.child(div("absolute right-px bottom-px z-2 w-[13px] h-[13px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
                 }),
         )
         .child(
-            div("flex flex-1 flex-col justify-between h-[40px] overflow-hidden")
+            div("flex flex-col justify-between h-[40px] overflow-hidden")
                 .child(
                     div("flex gap-[2px] items-center")
                         .when(user.vip > 0, |el| el.child(vip_icon(user.vip)))
-                        .child(div("truncate font-bold").class_if(user.vip > 0, "text-text-vip-name").text(name))
+                        .child(div("truncate font-bold").class(if user.vip > 0 { "text-text-vip-name" } else { "text-text-friend-name" }).text(name))
                         .child(level_icon(user, false))
                         .child(badge_list(user, 5)),
                 )
@@ -257,15 +285,26 @@ fn friend_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
             })
         })
         .collect();
-    let permissions = vec![item("hide-online-to-friend", |_, _| {}).disabled(true), item("notify-friend-online", |_, _| {}).disabled(true)];
+    let permissions = vec![planned("hide-online-to-friend"), planned("notify-friend-online")];
+    let server = friend.server.filter(|_| is_friend && app.store.server != friend.server);
+    let current = app.store.server;
+    let is_grouped = !is_stranger && !friend.is_blocked;
     Items::default()
         .add(item("direct-message", move |app, _| app.open(Popup::DirectMessage(id))))
+        .add_if(is_friend, planned("start-temporary-chat"))
         .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
         .add_if(!is_friend, item("add-friend", move |app, _| app.open(Popup::ApplyFriend(id))))
         .add_if(is_friend, item("edit-note", move |app, _| app.open(Popup::EditFriendNote(id))))
         .add(separator())
+        .add_if(is_friend, item("join-friend-server", move |app, _| app.join_server(server.unwrap_or_default())).disabled(server.is_none()))
+        .add_if(
+            is_friend && !friend.is_blocked,
+            item("invite-friend-to-current-server", move |app, _| app.open(Popup::invite_friends(app, current.unwrap_or_default(), vec![id], |_| {}))).disabled(current.is_none()),
+        )
+        .add(separator())
         .add_if(is_friend, submenu("permission-setting", permissions).disabled(true))
-        .add_if(!is_stranger && !friend.is_blocked && !groups.is_empty(), submenu("edit-friend-friend-group", groups))
+        .add_if(is_grouped && !groups.is_empty(), submenu("edit-friend-friend-group", groups))
+        .add_if(is_grouped && friend.group.is_some(), item("remove-from-friend-group", move |app, _| app.store.move_friend(id, None)))
         .add(item(if friend.is_blocked { "unblock" } else { "block" }, move |app, _| app.open(Popup::block_user(app, id))))
         .add_if(is_friend, item("delete-friend", move |app, _| app.open(Popup::delete_friend(app, id))))
         .add_if(friend.relation == Relation::Pending, item("delete-friend-application", move |app, _| app.store.delete_friend_application(id)))
@@ -273,22 +312,27 @@ fn friend_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
 }
 
 fn content(app: &App) -> El {
-    div("flex flex-1 flex-col min-w-[500px] min-h-0 bg-sidebar border-t border-t-border")
-        .child(div("p-[10px] text-[13px] font-bold").text(t("friend-activity")))
-        .child(div("flex flex-1 flex-col min-w-0 min-h-0 p-[10px] overflow-y-auto").child(div("flex flex-1 flex-col gap-[15px]").children(app.store.activities.iter().map(activity))))
+    let last = app.store.activities.len().saturating_sub(1);
+    div("flex flex-1 flex-col min-w-0 min-h-0")
+        .child(div("flex shrink-0 items-center h-[29px] pl-[10px] bg-friend-activity-title").text(t("friend-activity")))
+        .child(
+            div("flex flex-1 flex-col min-w-0 min-h-0 pl-[5px] overflow-y-auto [scrollbar-gutter:stable]")
+                .children(app.store.activities.iter().enumerate().map(|(index, item)| activity(item).class_if(index < last, "border-b border-b-friend-activity-line border-dotted"))),
+        )
+        .child(div("h-[40px] min-h-[40px] bg-bottom-bar border-t border-t-bottom-bar-border"))
 }
 
 fn activity(activity: &Activity) -> El {
     let user = &activity.user;
     let id = user.id;
-    div("flex flex-row gap-[10px] items-center w-full").child(image(user.avatar.clone(), "w-[30px] h-[30px]")).child(
-        div("flex flex-1 flex-col justify-between w-full overflow-hidden")
+    div("flex shrink-0 gap-[10px] pt-[9px] pr-[8px] pb-[6px] pl-[10px] leading-[16px]").child(image(user.avatar.clone(), "shrink-0 w-[30px] h-[30px]")).child(
+        div("flex flex-1 flex-col gap-[2px] min-w-0")
             .child(
-                div("flex flex-row gap-[3px] items-center justify-between w-full min-w-0")
+                div("flex gap-[3px] items-center h-[16px]")
                     .when(user.vip > 0, |el| el.child(vip_icon(user.vip)))
-                    .child(div("shrink-0 truncate text-text-username cursor-pointer hover:underline").text(user.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id))))
+                    .child(div("truncate text-text-username cursor-pointer hover:underline").text(user.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id))))
                     .child(div("shrink-0 ml-auto text-text-color-quinary").text(time::ago(activity.at))),
             )
-            .child(div("max-w-full min-h-[18px] truncate text-text-color-quaternary").text(activity.content.clone())),
+            .child(div("min-h-[16px] text-text-color-quaternary").text(activity.content.clone())),
     )
 }

@@ -222,6 +222,7 @@ pub fn var(name: &str) -> Option<Color32> {
         "banner-background" => rgb(0xe6f1f9),
         "unread-badge" => rgb(0xff3b3b),
         "unread-badge-hover" => rgb(0xcc2121),
+        "tab-close-shadow" => rgba(0xffffff59),
         "status-mic-taken" => rgb(0x62a35b),
         "status-mic-queuing" => rgb(0xdda11e),
         "status-mic-idle" => rgb(0x29a0da),

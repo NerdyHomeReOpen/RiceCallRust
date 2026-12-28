@@ -9,6 +9,9 @@
 //! video, `size:900:650` changes its size, `mouse:300:200` and `wheel:300:200:-50` are clicks and turns that go through the system.
 //! Videos make no sound here.
 //!
+//! `app:<name>` draws what a picture of the desktop App shows, at 100% like those pictures; `app` alone draws all of them.
+//! `cargo run --example compare` puts both side by side.
+//!
 //! `login` takes `account:password` from the variable `RICECALL_LOGIN`, so that no command line shows it.
 
 use std::{
@@ -39,7 +42,7 @@ fn prepare(app: &mut App, ctx: &Context, name: &str) -> bool {
         "friends" => Screen::Friends,
         _ => Screen::Server,
     };
-    if !screen.is_auth() {
+    if !screen.is_auth() && app.store.server.is_none() {
         app.store.join_server(1);
     }
     app.login_done_at = f64::MAX;
@@ -72,6 +75,20 @@ pub fn start(app: &mut App, ctx: &Context, names: &[String]) {
 }
 
 const ALL: &[&str] = &["login", "logging-in", "register", "change-environment", "home", "personal", "friends", "server", "dialog", "warning", "self"];
+
+/// The pictures of the App and the scenes with the same content.
+const OF_APP: &[(&str, &str)] = &[
+    ("auth-login", "login"),
+    ("auth-login-filled", "login@fill:login/account:qa_user_03,fill:login/password:abcdefgh"),
+    ("auth-login-loading", "logging-in"),
+    ("auth-register", "register"),
+    ("auth-register-errors", "register@fill:register/account:a,fill:register/password:a,fill:register/confirm:b,fill:register/email:x,used:5"),
+    ("auth-register-valid", "register@fill:register/account:new_user_1,fill:register/password:abcdefgh1,fill:register/confirm:abcdefgh1,fill:register/email:new@example.com,fill:register/name:Newname,used:5"),
+    ("auth-environment", "change-environment"),
+    ("main-home", "home"),
+    ("main-personal", "personal"),
+    ("main-friend", "friends"),
+];
 
 #[cfg_attr(not(all(feature = "video", target_os = "macos")), allow(dead_code))]
 enum Native {
@@ -122,6 +139,8 @@ pub fn run(folder: PathBuf, scenes: &[String], server: Option<Address>, is_film:
         let app = App::new(&cc.egui_ctx);
         let all = || ALL.iter().copied().chain(Popup::names(&app)).map(str::to_owned).collect();
         let scenes = if scenes.is_empty() { all() } else { scenes };
+        let of_app = OF_APP.iter().map(|(name, _)| format!("app:{name}"));
+        let scenes = scenes.into_iter().flat_map(|scene| if scene == "app" { of_app.clone().collect() } else { vec![scene] }).collect();
         Ok(Box::new(Shooter {
             app,
             folder,
@@ -152,10 +171,21 @@ impl Shooter {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         };
-        let (name, steps) = scene.split_once('@').unwrap_or((&scene, ""));
+        let of_app = scene.strip_prefix("app:");
+        let content = match of_app {
+            Some(name) => OF_APP.iter().find(|(known, _)| *known == name).map_or("", |(_, content)| content),
+            None => &scene,
+        };
+        ctx.set_zoom_factor(if of_app.is_some() { 1.0 / ctx.native_pixels_per_point().unwrap_or(1.0) } else { 1.0 });
+        let (name, steps) = content.split_once('@').unwrap_or((content, ""));
         crate::theme::set(Default::default());
         crate::dom::style::clear_cache();
         self.app = App::new(ctx);
+        if of_app.is_some() {
+            self.app.store = crate::data::sample_store();
+            self.app.remembered = Default::default();
+            self.app.inputs.set("signature", self.app.store.user.signature.clone());
+        }
         self.app.set_locale(ctx, "zh-TW");
         self.app.apply_settings(ctx, Default::default());
         self.app.videos.is_test = true;
@@ -168,7 +198,12 @@ impl Shooter {
             eprintln!("unknown scene {name}");
             return;
         }
-        let title = if name == "live" { "live".to_owned() } else { scene.replace([':', '@', ',', '/', ' ', '*'], "_") };
+        if of_app.is_some() && matches!(name, "home" | "personal" | "friends") {
+            self.app.store.server = None;
+        }
+        let title = if let Some(name) = of_app {
+            name.to_owned()
+        } else if name == "live" { "live".to_owned() } else { scene.replace([':', '@', ',', '/', ' ', '*'], "_") };
         self.current = Some((title, steps.split(',').filter(|step| !step.is_empty()).map(str::to_owned).collect()));
         self.pointer = pos2(-1.0, -1.0);
         self.events.push(Event::PointerGone);
@@ -210,6 +245,9 @@ impl Shooter {
                 source: egui::MouseWheelSource::Unknown,
                 modifiers: Modifiers::NONE,
             }),
+            "fill" => self.app.inputs.set(parts[1], parts[2]),
+            // As if the user had been in this field of the registration, or in the first few.
+            "used" => crate::views::use_fields(&mut self.app, number(1) as usize),
             "type" => self.events.push(Event::Text(parts[1..].join(":"))),
             "key" => {
                 if let Some(key) = Key::from_name(parts[1]) {

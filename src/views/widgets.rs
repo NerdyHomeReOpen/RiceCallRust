@@ -47,27 +47,12 @@ pub fn badge(user: &User, index: usize) -> El {
     image(user.badges[index].icon.clone(), "w-[16px] h-[16px] shrink-0").hover(show_card(CardKind::Badge(user.id, index)))
 }
 
-/// A button of a title bar: a sprite with a normal, a hovered and a pressed picture side by side.
-pub fn title_button(classes: &'static str, act: impl FnOnce(&mut App, &Event) + 'static) -> El {
-    div(classes).click(act)
-}
-
 /// `input[type=checkbox]` of the App.
 pub fn checkbox(is_checked: bool, act: impl FnOnce(&mut App, &Event) + 'static) -> El {
-    let classes = if is_checked {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/checkbox_icon.png')] bg-[position:0_-18px] hover:bg-[position:-18px_-18px]"
-    } else {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/checkbox_icon.png')] bg-[position:0_0] hover:bg-[position:-18px_0]"
-    };
-    div(classes).click(act)
+    div("check").class_if(is_checked, "checked").click(act)
 }
 
 /// `input[type=radio]` of the App.
 pub fn radio(is_checked: bool, act: impl FnOnce(&mut App, &Event) + 'static) -> El {
-    let classes = if is_checked {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/radiobox_icon.png')] bg-[position:0_-18px] hover:bg-[position:-18px_-18px]"
-    } else {
-        "min-w-[18px] w-[18px] h-[18px] cursor-pointer bg-[url('/ctrl/radiobox_icon.png')] bg-[position:0_0] hover:bg-[position:-18px_0]"
-    };
-    div(classes).click(act)
+    div("radio").class_if(is_checked, "checked").click(act)
 }

@@ -1,111 +1,113 @@
 //! Login, registration and the choice between the official and the test service.
 
+use eframe::egui::Context;
+
 use crate::{
     app::{App, Screen, Window},
-    dom::{El, div, input, txt},
+    dom::{El, Event, div, input, txt},
     i18n::{t, tf},
     popups::{DialogKind, Popup},
-    views::widgets::{checkbox, title_button},
+    views::widgets::checkbox,
 };
 
-const BUTTON: &str = "flex items-center justify-center w-[200px] h-[42px] mt-[10px] text-text-inverse cursor-pointer bg-button-auth rounded-[4px] \
-                      hover:bg-button-auth-hover active:bg-button-auth";
-const BUTTON_DISABLED: &str = "flex items-center justify-center w-[200px] h-[42px] mt-[10px] text-text-inverse cursor-not-allowed bg-button-auth rounded-[4px] opacity-60";
-const LINK: &str = "flex items-end cursor-pointer hover:text-main-color";
-const LOGO: &str = "block min-w-[226px] min-h-[54px] bg-[url('/login_logo.png')] bg-no-repeat bg-center bg-contain";
-
 pub fn view(app: &App, window: &Window) -> El {
-    div("flex flex-col w-full h-full bg-background overflow-hidden").child(header()).child(match app.screen {
-        Screen::Register => register(app, window),
-        Screen::ChangeEnvironment => change_environment(),
-        screen => login(app, window, screen == Screen::LoggingIn),
-    })
+    div("relative flex flex-col w-full h-full bg-background overflow-hidden")
+        .child(header(app.screen == Screen::Register))
+        .child(match app.screen {
+            Screen::Register => register(app, window),
+            Screen::ChangeEnvironment => change_environment(),
+            screen => login(app, window, screen == Screen::LoggingIn),
+        })
+        .child(div("window-frame"))
 }
 
-fn header() -> El {
-    super::title_bar("min-h-[40px]")
+fn header(is_register: bool) -> El {
+    super::title_bar("justify-between h-[38px] text-secondary-color")
+        .class(if is_register { "pr-[5px] pb-px pl-[6px]" } else { "pt-px pr-[11px] pl-[11px]" })
         .child(
-            div("flex flex-row gap-[5px] items-center justify-between px-[10px]")
-                .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center"))
-                .child(div("min-w-[60px] min-h-[24px] bg-[url('/login_logo_title.png')] bg-no-repeat bg-center bg-contain")),
+            div("flex gap-px items-center min-w-0")
+                .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center bg-auto"))
+                .child(if is_register {
+                    div("px-[3px] truncate text-[12px] text-title-color").text(t("register-account"))
+                } else {
+                    div("w-[80px] h-[24px] ml-[-3px] bg-[url('/login_logo_title.png')] bg-no-repeat bg-center bg-contain")
+                }),
         )
         .child(
-            div("flex gap-[5px] items-center justify-end min-w-fit mr-[10px]")
-                .child(title_button(super::MINIMIZE, super::minimize))
-                .child(title_button(super::CLOSE, super::close_window)),
+            div("flex gap-[5px] items-center justify-end min-w-fit")
+                .child(div(super::MINIMIZE).click(super::minimize))
+                .child(div(super::CLOSE).click(super::close_window)),
         )
+}
+
+fn page(body: El, footer: El) -> El {
+    div("auth-page").child(div("auth-scroll").child(body)).child(footer)
 }
 
 fn login(app: &App, window: &Window, is_loading: bool) -> El {
-    let account = app.inputs.get("login/account");
-    let can_submit = !account.is_empty() && !app.inputs.get("login/password").is_empty();
-    let form = div("flex flex-col gap-[10px] items-center justify-center w-full h-[60%]");
-    let form = if is_loading {
-        form.child(div("text-[12px] text-text-color-secondary").text(format!("{}...", t("logining"))))
-            .child(div("flex items-center justify-center w-[256px] h-[12px] bg-[url('/icon_loading.gif')] bg-no-repeat bg-center"))
+    let body = div("auth-body").child(div("shrink-0 w-[226px] h-[54px] mt-[40px] mb-[27px] bg-[url('/login_logo.png')]"));
+    let body = if is_loading {
+        body.child(div("flex shrink-0 items-center h-[30px] mt-[24px] text-[12px] text-text-color-secondary").text(app.inputs.get("login/account")))
+            .child(div("flex shrink-0 items-center h-[30px] text-[12px] font-bold text-text-auth-loading").text(format!("{}...", t("logining"))))
+            .child(div("shrink-0 w-[256px] h-[12px] bg-[url('/icon_loading.gif')]"))
     } else {
-        form.child(
-            div("flex flex-col w-full max-w-[400px]")
-                .child(div("mb-[5px] text-text-color-secondary text-left").text(t("account")))
-                .child(account_field(app, window)),
-        )
-        .child(
-            div("flex flex-col w-full max-w-[400px]")
-                .child(div("mb-[5px] text-text-color-secondary text-left").text(t("password")))
-                .child(
-                    div("group relative flex border border-border shadow-input-inset hover:border-border-secondary").child(
-                        input("login/password", "relative flex-1 h-[29px] p-[8px]").placeholder(t("please-input-password")).password().enter(|app, event| submit(app, &event.ctx)),
-                    ),
-                ),
-        )
-        .child(
-            div("flex items-center justify-between w-full max-w-[400px] text-[12px] text-text-color-quaternary")
-                .child(div("flex items-center").child(checkbox(window.is("remember"), |app, _| {
-                    let window = app.win();
-                    window.toggle("remember");
-                    // Automatic login needs a remembered account.
-                    if !window.is("remember") {
-                        window.set("auto-login", 0);
-                    }
-                })).text(t("remember-account")))
-                .child(div("flex items-center").child(checkbox(window.is("auto-login"), |app, _| {
-                    let window = app.win();
-                    window.toggle("auto-login");
-                    if window.is("auto-login") {
-                        window.set("remember", 1);
-                    }
-                })).text(t("auto-login"))),
-        )
-        .child(if can_submit { div(BUTTON).text(t("login")).click(|app, event| submit(app, &event.ctx)) } else { div(BUTTON_DISABLED).text(t("login")) })
+        let label = "flex shrink-0 items-center w-[226px] h-[20px] pl-[3px] text-[12px] text-text-color-secondary";
+        body.child(div(label).text(t("account")))
+            .child(account_field(app, window))
+            .child(div(label).class("mt-[11px]").text(t("password")))
+            .child(
+                input("login/password", "field shrink-0 w-[226px] h-[31px] px-[4px] text-text-color-secondary")
+                    .placeholder(t("please-input-password"))
+                    .password()
+                    .enter(|app, event| submit(app, &event.ctx)),
+            )
+            .child(
+                div("flex shrink-0 gap-[15px] items-center justify-between w-max min-w-[226px] h-[20px] pr-[10px] pl-[8px] mt-[10px] text-[12px] text-text-auth")
+                    .child(div("flex gap-[5px] items-center").child(checkbox(window.is("remember"), |app, _| {
+                        let window = app.win();
+                        window.toggle("remember");
+                        // Automatic login needs a remembered account.
+                        if !window.is("remember") {
+                            window.set("auto-login", 0);
+                        }
+                    })).child(txt(t("remember-account"))))
+                    .child(div("flex gap-[5px] items-center").child(checkbox(window.is("auto-login"), |app, _| {
+                        let window = app.win();
+                        window.toggle("auto-login");
+                        if window.is("auto-login") {
+                            window.set("remember", 1);
+                        }
+                    })).child(txt(t("auto-login")))),
+            )
+            .child(div("auth-button mt-[18px]").text(t("login")).click(|app, event| submit(app, &event.ctx)))
     };
-    div("flex flex-1 flex-col items-center justify-center min-w-0 min-h-0 bg-background")
-        .child(div("flex flex-col gap-[10px] items-center justify-center w-[226px] h-full").child(div(LOGO)).child(form))
+    let footer = div("auth-footer")
         .child(
-            div("flex items-center justify-between w-full px-[15px] py-[10px] text-[12px] text-text-color-quaternary bg-footer-background border-t border-t-border")
+            div("flex gap-[10px] items-center")
                 .child(
-                    div("flex gap-[10px] items-center")
-                        .child(
-                            div(LINK)
-                                .child(div("min-w-[14px] min-h-[14px] mr-[5px] bg-cover bg-[url('/icon_createaccount.png')] bg-no-repeat"))
-                                .text(t("register-account"))
-                                .click(|app, _| app.screen = Screen::Register),
-                        )
-                        .child(txt("/"))
-                        .child(div(LINK).text(t("change-server")).click(|app, _| app.screen = Screen::ChangeEnvironment)),
+                    div("auth-link")
+                        .child(div("w-[14px] h-[14px] bg-[url('/icon_createaccount.png')]"))
+                        .child(txt(t("register-account")))
+                        .click(|app, _| app.screen = Screen::Register),
                 )
-                .child(
-                    div(LINK)
-                        .child(div("min-w-[14px] min-h-[14px] mr-[5px] bg-cover bg-[url('/icon_getpass.png')] bg-no-repeat"))
-                        .text(t("forgot-password")),
-                ),
+                .child(txt("/"))
+                .child(div("auth-link").text(t("change-server")).click(|app, _| app.screen = Screen::ChangeEnvironment)),
         )
+        .child(
+            div("auth-link")
+                .child(div("w-[14px] h-[14px] bg-[url('/icon_getpass.png')]"))
+                .child(txt(t("forgot-password")))
+                .click(|_, event| super::open_url(&event.ctx, "https://ricecall.com/password/forget")),
+        );
+    page(body, footer)
 }
 
 fn account_field(app: &App, window: &Window) -> El {
-    let list = div("absolute top-[30px] left-0 z-1 flex flex-col w-full h-[200px] overflow-y-auto bg-background border border-border").children(app.remembered.accounts.iter().map(|account| {
+    let list = div("absolute top-[30px] left-0 z-1 flex flex-col w-full h-[200px] overflow-y-auto bg-background border border-list-border").children(app.remembered.accounts.iter().map(|account| {
         let (chosen, deleted) = (account.name.clone(), account.name.clone());
-        div("relative flex shrink-0 items-center justify-between w-full h-[25px] px-[3px] hover:bg-hover")
-            .text(account.name.clone())
+        div("relative flex shrink-0 items-center justify-between w-full h-[25px] px-[5px] hover:bg-list-hover")
+            .class_if(account.name == app.inputs.get("login/account"), "bg-list-selected")
+            .child(txt(account.name.clone()))
             .child(
                 div("min-w-[18px] min-h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-[position:0_0] bg-cover hover:bg-[position:-18px_0] active:bg-[position:-36px_0]")
                     .click(move |app, _| app.delete_account(&deleted)),
@@ -115,22 +117,22 @@ fn account_field(app: &App, window: &Window) -> El {
                 app.win().set("accounts", 0);
             })
     }));
-    div("group relative flex border border-border shadow-input-inset hover:border-border-secondary")
-        .child(input("login/account", "relative flex-1 h-[29px] p-[8px]").placeholder(t("please-input-account")).change(|app, text| app.type_account(text)))
+    div("group account-box relative flex shrink-0 w-[226px] h-[31px]")
         .child(
-            div("group relative flex items-center justify-center w-[25px] h-[29px] group-hover:gradient-select active:gradient-select-active")
-                .child(div("w-[2px] h-[20px] mr-[3px] bg-[url('/channel/icon_v_split.png')] bg-no-repeat"))
-                .child(div("w-[20px] h-[12px] bg-[url('/login_combobox_triangle.png')] bg-no-repeat bg-[position:-7px_0] group-hover:bg-[position:-33px_0] group-active:bg-[position:-59px_0]"))
-                .click(|app, _| app.win().toggle("accounts")),
+            input("login/account", "flex-1 min-w-0 px-[6px] text-text-color-secondary")
+                .placeholder(t("please-input-account"))
+                .change(|app, text| app.type_account(text))
+                .enter(|app, event| submit(app, &event.ctx)),
         )
+        .child(div("account-box-button").click(|app, _| app.win().toggle("accounts")))
         .when(window.is("accounts"), |el| el.child(list))
         .outside(|app, _| app.win().set("accounts", 0))
 }
 
 /// Shows the waiting screen for a moment, then the main window; no account is checked.
-fn submit(app: &mut App, ctx: &eframe::egui::Context) {
-    if app.inputs.get("login/account").is_empty() || app.inputs.get("login/password").is_empty() {
-        return;
+fn submit(app: &mut App, ctx: &Context) {
+    if let Some(missing) = ["login/account", "login/password"].into_iter().find(|key| app.inputs.get(key).is_empty()) {
+        return app.inputs.focus(missing);
     }
     if app.address.is_some() {
         return app.log_in(ctx);
@@ -138,6 +140,11 @@ fn submit(app: &mut App, ctx: &eframe::egui::Context) {
     app.screen = Screen::LoggingIn;
     app.login_done_at = ctx.input(|i| i.time) + 1.2;
 }
+
+/// Something was typed into the field, or it was left.
+const USED: i64 = 1;
+/// The button was pressed.
+const SUBMITTED: i64 = 2;
 
 struct Field {
     name: &'static str,
@@ -154,6 +161,13 @@ const FIELDS: [Field; 5] = [
     Field { name: "register/email", label: "email", placeholder: "please-input-email", hint: "email-hint", is_password: false },
     Field { name: "register/name", label: "nickname", placeholder: "please-input-nickname", hint: "nickname-hint", is_password: false },
 ];
+
+/// Marks the first fields of the registration as left, so that they show what is wrong with them.
+pub fn use_fields(app: &mut App, count: usize) {
+    for field in FIELDS.iter().take(count) {
+        app.main_window_mut().set(field.name, USED);
+    }
+}
 
 /// The key of what is wrong with a field, with the limits of `shared/limits.ts`.
 fn problem(app: &App, name: &str) -> Option<&'static str> {
@@ -187,60 +201,133 @@ fn is_email(text: &str) -> bool {
 }
 
 fn register(app: &App, window: &Window) -> El {
-    let can_submit = FIELDS.iter().all(|field| problem(app, field.name).is_none());
-    let form = div("flex flex-col gap-[10px] items-center justify-center w-[300px]")
-        .children(FIELDS.iter().map(|field| {
-            // A field is only checked once something was typed into it.
-            let error = if window.is(field.name) { problem(app, field.name) } else { None };
-            let name = field.name;
-            let text = input(name, "relative flex-1 h-[29px] p-[8px] bg-background border border-border shadow-input-inset hover:border-border-secondary")
-                .class_if(error.is_some(), "border-text-warning hover:border-text-warning")
-                .placeholder(t(field.placeholder))
-                .change(move |app, _| app.win().set(name, 1));
-            div("flex flex-col gap-[3px] w-full")
-                .child(
-                    div("flex items-center w-full")
-                        .child(div("w-[80px] pr-[10px] text-[12px] text-text-color-secondary text-right").text(t(field.label)))
-                        .child(if field.is_password { text.password() } else { text }),
-                )
-                .child(match error {
-                    Some(error) => div("ml-[80px] text-text-warning").text(t(error)),
-                    None => div("ml-[80px] text-text-color-quaternary").text(t(field.hint)),
-                })
-        }))
-        .child(if can_submit {
-            div(BUTTON).text(t("register")).click(|app, event| {
-                if app.address.is_some() {
-                    return app.register(&event.ctx);
-                }
-                app.screen = Screen::Login;
-                let text = tf("message:register-success", &[app.inputs.get("register/email")]);
-                app.open(Popup::dialog(DialogKind::Success, text));
-            })
-        } else {
-            div(BUTTON_DISABLED).text(t("register"))
-        });
-    div("flex flex-1 flex-col items-center justify-center bg-background-secondary")
-        .child(div("flex flex-1 flex-col items-center justify-center w-full h-[60%]").child(form))
-        .child(back_to_login())
+    let body = div("auth-body justify-evenly")
+        .child(div("flex flex-col gap-[6px] w-[610px] max-w-full").children(FIELDS.iter().map(|field| register_field(app, window, field))))
+        .child(div("auth-button").text(t("register-now")).click(submit_registration));
+    page(body, back_to_login())
+}
+
+fn register_field(app: &App, window: &Window, field: &Field) -> El {
+    let name = field.name;
+    let error = error(app, window, field);
+    let is_valid = problem(app, name).is_none() && !app.inputs.get(name).is_empty();
+    let text = input(name, "field w-[230px] h-[30px] px-[4px] text-[13px] text-text-auth")
+        .class_if(error.is_some(), "invalid")
+        .placeholder(t(field.placeholder))
+        .hint_color("text-auth-hint")
+        .change(move |app, _| app.win().set(name, USED))
+        .blur(move |app, _| {
+            // What the button said stays until something is typed.
+            if app.win().get(name) != SUBMITTED {
+                app.win().set(name, USED);
+            }
+        })
+        .enter(submit_registration);
+    div("")
+        .child(
+            div("flex items-center h-[30px]")
+                .child(div("w-[200px] pr-[4px] text-[13px] text-text-color-secondary text-right whitespace-nowrap").text(format!("{}：", t(field.label))))
+                .child(if field.is_password { text.password() } else { text })
+                .when(is_valid, |el| el.child(div("w-[14px] h-[14px] ml-[5px] bg-[url('/status_right.png')]"))),
+        )
+        .child(
+            div("max-w-[400px] py-[3px] ml-[202px] text-[12px] leading-[14px]")
+                .class(if error.is_some() { "text-text-field-error" } else { "text-text-auth-hint" })
+                .text(t(error.unwrap_or(field.hint))),
+        )
+}
+
+/// What a field says in red: once something was typed into it or it was left, and after the button was pressed.
+fn error(app: &App, window: &Window, field: &Field) -> Option<&'static str> {
+    match window.get(field.name) {
+        SUBMITTED if app.inputs.get(field.name).trim().is_empty() => Some(field.placeholder),
+        USED | SUBMITTED => problem(app, field.name),
+        _ => None,
+    }
+}
+
+/// Shows what is wrong with each field and goes to the first of them, or registers.
+fn submit_registration(app: &mut App, event: &Event) {
+    for field in &FIELDS {
+        app.main_window_mut().set(field.name, SUBMITTED);
+    }
+    if let Some(wrong) = FIELDS.iter().find(|field| error(app, app.main_window(), field).is_some()) {
+        return app.inputs.focus(wrong.name);
+    }
+    if app.address.is_some() {
+        return app.register(&event.ctx);
+    }
+    app.screen = Screen::Login;
+    let text = tf("message:register-success", &[app.inputs.get("register/email")]);
+    app.open(Popup::dialog(DialogKind::Alert, text));
 }
 
 fn back_to_login() -> El {
-    div("flex items-center justify-start w-full px-[15px] py-[10px] mt-auto text-[12px] text-text-color-quaternary bg-footer-background border-t border-t-border").child(
-        div(LINK).child(div("min-w-[14px] min-h-[14px] mr-[5px]")).text(t("back-to-login")).click(|app, _| app.screen = Screen::Login),
-    )
+    div("auth-footer").child(div("auth-link").text(t("back-to-login")).click(|app, _| app.screen = Screen::Login))
 }
 
 fn change_environment() -> El {
-    div("flex flex-1 flex-col items-center justify-center bg-background-secondary")
-        .child(
-            div("flex flex-col gap-[10px] items-center justify-center w-[226px] h-full").child(div(LOGO)).child(
-                div("flex flex-col gap-[10px] items-center w-full max-w-[400px]")
-                    .child(div(BUTTON).text(t("prod-server")).click(|app, _| app.screen = Screen::Login))
-                    .child(div(BUTTON).text(t("test-server")).click(|app, _| {
-                        app.open(Popup::confirm(t("confirm-change-server-to-dev"), |app| app.screen = Screen::Login));
-                    })),
-            ),
-        )
-        .child(back_to_login())
+    let body = div("auth-body").child(div("shrink-0 w-[226px] h-[54px] mt-[40px] bg-[url('/login_logo.png')]")).child(
+        div("flex flex-col gap-[18px] mt-[51px]")
+            .child(div("auth-button").text(t("prod-server")).click(|app, _| app.screen = Screen::Login))
+            .child(div("auth-button").text(t("test-server")).click(|app, _| {
+                app.open(Popup::confirm(t("confirm-change-server-to-dev"), |app| app.screen = Screen::Login));
+            })),
+    );
+    page(body, back_to_login())
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Context, Pos2, Rect};
+
+    use super::*;
+    use crate::dom::Event;
+
+    fn errors(app: &App) -> [Option<&'static str>; 5] {
+        std::array::from_fn(|index| error(app, app.main_window(), &FIELDS[index]))
+    }
+
+    #[test]
+    fn a_field_says_what_is_wrong_once_it_was_used() {
+        let event = Event { ctx: Context::default(), pos: Pos2::ZERO, rect: Rect::ZERO, is_hover: false };
+        let mut app = App::new(&event.ctx);
+        app.screen = Screen::Register;
+        assert_eq!(errors(&app), [None; 5]);
+        app.inputs.set("register/email", "a@b");
+        app.main_window_mut().set("register/email", USED);
+        app.main_window_mut().set("register/account", USED);
+        assert_eq!(errors(&app), [Some("account-required"), None, None, Some("email-invalid-format"), None]);
+
+        submit_registration(&mut app, &event);
+        let missing = [Some("please-input-account"), Some("please-input-password"), Some("please-input-password-again"), Some("email-invalid-format"), Some("please-input-nickname")];
+        assert_eq!(errors(&app), missing);
+        assert_eq!(app.inputs.wanted_focus(), Some("register/account"));
+
+        for (field, text) in [("account", "amy.b"), ("password", "Secret123"), ("confirm", "Secret12"), ("email", "a@b.c"), ("name", "Amy")] {
+            app.inputs.set(format!("register/{field}"), text);
+        }
+        submit_registration(&mut app, &event);
+        assert_eq!(errors(&app), [None, None, Some("passwords-do-not-match"), None, None]);
+        assert_eq!(app.inputs.wanted_focus(), Some("register/confirm"));
+        assert!(app.screen == Screen::Register);
+
+        app.inputs.set("register/confirm", "Secret123");
+        submit_registration(&mut app, &event);
+        assert!(app.screen == Screen::Login && app.popups().next().is_some());
+    }
+
+    #[test]
+    fn a_login_without_password_goes_to_its_field() {
+        let mut app = App::new(&Context::default());
+        app.screen = Screen::Login;
+        app.inputs.set("login/account", "");
+        app.inputs.set("login/password", "");
+        submit(&mut app, &Context::default());
+        assert_eq!(app.inputs.wanted_focus(), Some("login/account"));
+        app.inputs.set("login/account", "amy");
+        submit(&mut app, &Context::default());
+        assert_eq!(app.inputs.wanted_focus(), Some("login/password"));
+        assert!(app.screen == Screen::Login);
+    }
 }

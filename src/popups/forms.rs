@@ -502,16 +502,9 @@ fn invite_friend(app: &App, window: &Window, server: Id) -> El {
                     ),
                 )
                 .child(button_if(count > 0, "invite", move |app, _| {
-                    let name = app.store.server_by_id(server).map(|server| server.name.clone()).unwrap_or_default();
                     let chosen: Vec<Id> = app.win().chosen.iter().copied().collect();
                     let popup = app.win().id;
-                    app.open(Popup::confirm(tf("invite-friend-to-server-confirm", &[&count.to_string(), &name]), move |app| {
-                        let id = app.store.server_by_id(server).map(|server| server.display_id.clone()).unwrap_or_default();
-                        for friend in &chosen {
-                            app.store.send_direct_message(*friend, &format!("https://ricecall.com/join?serverDisplayId={id}"));
-                        }
-                        app.close_window(popup);
-                    }));
+                    app.open(Popup::invite_friends(app, server, chosen, move |app| app.close_window(popup)));
                 })),
         )
         .child(

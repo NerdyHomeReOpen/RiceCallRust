@@ -137,6 +137,17 @@ impl Popup {
         Self::confirm(tf(if is_blocked { "confirm-unblock-user" } else { "confirm-block-user" }, &[&name]), move |app| app.store.block_user(id, !is_blocked))
     }
 
+    /// Sends these friends the way into a voice group; `then` runs after that.
+    pub fn invite_friends(app: &App, server: Id, friends: Vec<Id>, then: impl Fn(&mut App) + 'static) -> Self {
+        let server = app.store.server_by_id(server).cloned().unwrap_or_default();
+        Self::confirm(tf("invite-friend-to-server-confirm", &[&friends.len().to_string(), &server.name]), move |app| {
+            for &friend in &friends {
+                app.store.send_direct_message(friend, &format!("https://ricecall.com/join?serverDisplayId={}", server.display_id));
+            }
+            then(app);
+        })
+    }
+
     /// Lets a member back into the voice group, or into the channel.
     pub fn unblock_member(app: &App, id: Id, channel: Option<Id>) -> Self {
         let name = app.store.member(id).map(|member| member.user.name.clone()).unwrap_or_default();
@@ -151,23 +162,23 @@ impl Popup {
     /// Name in the App, window size and key of the title.
     fn config(&self) -> (&'static str, Vec2, &'static str) {
         match self {
-            Self::AboutUs => ("aboutUs", vec2(500.0, 750.0), "about-ricecall"),
-            Self::AppUpdate => ("appUpdate", vec2(380.0, 200.0), "app-update-title"),
-            Self::ApplyFriend(_) => ("applyFriend", vec2(490.0, 375.0), "apply-friend"),
-            Self::ApplyMember(_) => ("applyMember", vec2(490.0, 300.0), "apply-member"),
-            Self::ApproveFriend(_) => ("approveFriend", vec2(400.0, 250.0), "approve-friend"),
-            Self::BlockMember(_) => ("blockMember", vec2(400.0, 250.0), "block"),
-            Self::ChangeTheme => ("changeTheme", vec2(480.0, 335.0), "change-theme"),
-            Self::ChannelEvent => ("channelEvent", vec2(500.0, 400.0), "channel-event"),
-            Self::ChannelPassword(_) => ("channelPassword", vec2(380.0, 200.0), "please-enter-the-channel-password"),
-            Self::ChannelSetting(_) => ("channelSetting", vec2(600.0, 520.0), "edit-channel"),
+            Self::AboutUs => ("aboutUs", vec2(480.0, 442.0), "about-ricecall"),
+            Self::AppUpdate => ("appUpdate", vec2(370.0, 200.0), "app-update-title"),
+            Self::ApplyFriend(_) => ("applyFriend", vec2(468.0, 360.0), "apply-friend"),
+            Self::ApplyMember(_) => ("applyMember", vec2(465.0, 295.0), "apply-member"),
+            Self::ApproveFriend(_) => ("approveFriend", vec2(345.0, 199.0), "approve-friend"),
+            Self::BlockMember(_) => ("blockMember", vec2(410.0, 250.0), "block"),
+            Self::ChangeTheme => ("changeTheme", vec2(499.0, 356.0), "change-theme"),
+            Self::ChannelEvent => ("channelEvent", vec2(452.0, 354.0), "channel-event"),
+            Self::ChannelPassword(_) => ("channelPassword", vec2(375.0, 226.0), "please-enter-the-channel-password"),
+            Self::ChannelSetting(_) => ("channelSetting", vec2(610.0, 460.0), "edit-channel"),
             Self::ChatHistory(_) => ("chatHistory", vec2(714.0, 547.0), "message-history"),
-            Self::CreateChannel(_) => ("createChannel", vec2(380.0, 200.0), "create-channel"),
-            Self::CreateFriendGroup => ("createFriendGroup", vec2(380.0, 200.0), "create-friend-group"),
+            Self::CreateChannel(_) => ("createChannel", vec2(370.0, 200.0), "create-channel"),
+            Self::CreateFriendGroup => ("createFriendGroup", vec2(370.0, 200.0), "create-friend-group"),
             Self::CreateServer => ("createServer", vec2(478.0, 436.0), "create-server"),
             Self::Dialog(dialog) => (
                 "dialog",
-                vec2(380.0, 200.0),
+                vec2(370.0, 200.0),
                 match dialog.kind {
                     DialogKind::Alert => "alert",
                     DialogKind::Error => "error",
@@ -176,28 +187,28 @@ impl Popup {
                     DialogKind::Success => "success",
                 },
             ),
-            Self::DirectMessage(_) => ("directMessage", vec2(650.0, 550.0), "direct-message"),
-            Self::EditChannelName(_) => ("editChannelName", vec2(380.0, 200.0), "edit-channel-name"),
-            Self::EditChannelOrder => ("editChannelOrder", vec2(500.0, 550.0), "edit-channel-order"),
-            Self::EditFriendGroupName(_) => ("editFriendGroupName", vec2(380.0, 200.0), "edit-friend-group-name"),
-            Self::EditFriendNote(_) => ("editFriendNote", vec2(380.0, 200.0), "edit-friend-note"),
-            Self::EditNickname(_) => ("editNickname", vec2(380.0, 200.0), "edit-nickname"),
-            Self::FriendVerification => ("friendVerification", vec2(500.0, 550.0), "friend-verification"),
-            Self::ImageCropper(_) => ("imageCropper", vec2(610.0, 520.0), "image-cropper"),
-            Self::InviteFriend(_) => ("inviteFriend", vec2(490.0, 375.0), "invite-friend"),
-            Self::InviteMember(_) => ("inviteMember", vec2(490.0, 300.0), "invite-member"),
-            Self::KickFromChannel(_) => ("kickMemberFromChannel", vec2(400.0, 250.0), "kick-channel"),
-            Self::KickFromServer(_) => ("kickMemberFromServer", vec2(400.0, 250.0), "kick-server"),
-            Self::MemberApplicationSetting(_) => ("memberApplicationSetting", vec2(380.0, 220.0), "member-application-setting"),
-            Self::MemberInvitation => ("memberInvitation", vec2(500.0, 550.0), "member-invitation"),
+            Self::DirectMessage(_) => ("directMessage", vec2(532.0, 492.0), "direct-message"),
+            Self::EditChannelName(_) => ("editChannelName", vec2(370.0, 200.0), "edit-channel-name"),
+            Self::EditChannelOrder => ("editChannelOrder", vec2(514.0, 554.0), "edit-channel-order"),
+            Self::EditFriendGroupName(_) => ("editFriendGroupName", vec2(370.0, 200.0), "edit-friend-group-name"),
+            Self::EditFriendNote(_) => ("editFriendNote", vec2(370.0, 200.0), "edit-friend-note"),
+            Self::EditNickname(_) => ("editNickname", vec2(380.0, 232.0), "member-card"),
+            Self::FriendVerification => ("friendVerification", vec2(480.0, 442.0), "friend-verification"),
+            Self::ImageCropper(_) => ("imageCropper", vec2(577.0, 442.0), "image-cropper"),
+            Self::InviteFriend(_) => ("inviteFriend", vec2(450.0, 340.0), "invite-friend-to-server"),
+            Self::InviteMember(_) => ("inviteMember", vec2(465.0, 295.0), "invite-member"),
+            Self::KickFromChannel(_) => ("kickMemberFromChannel", vec2(410.0, 270.0), "kick-channel"),
+            Self::KickFromServer(_) => ("kickMemberFromServer", vec2(410.0, 270.0), "kick-server"),
+            Self::MemberApplicationSetting(_) => ("memberApplicationSetting", vec2(432.0, 250.0), "member-application-setting"),
+            Self::MemberInvitation => ("memberInvitation", vec2(480.0, 442.0), "member-invitation"),
             Self::NetworkDiagnosis => ("networkDiagnosis", vec2(400.0, 500.0), "network-diagnosis"),
-            Self::RtcDisconnect => ("rtcDisconnect", vec2(380.0, 200.0), "rtc-disconnect"),
-            Self::SearchUser => ("searchUser", vec2(380.0, 200.0), "search-user"),
-            Self::ServerAnnouncement => ("serverAnnouncement", vec2(500.0, 400.0), "server-announcement"),
+            Self::RtcDisconnect => ("rtcDisconnect", vec2(370.0, 200.0), "rtc-disconnect"),
+            Self::SearchUser => ("searchUser", vec2(370.0, 200.0), "apply-friend"),
+            Self::ServerAnnouncement => ("serverAnnouncement", vec2(423.0, 283.0), "server-announcement"),
             Self::ServerApp => ("serverApp", vec2(320.0, 150.0), "server-application"),
-            Self::ServerBroadcast(_) => ("serverBroadcast", vec2(450.0, 300.0), "server-broadcast"),
-            Self::ServerSetting(_) => ("serverSetting", vec2(600.0, 520.0), "server-setting"),
-            Self::SystemSetting => ("systemSetting", vec2(600.0, 520.0), "system-setting"),
+            Self::ServerBroadcast(_) => ("serverBroadcast", vec2(468.0, 295.0), "server-broadcast"),
+            Self::ServerSetting(_) => ("serverSetting", vec2(610.0, 460.0), "server-setting"),
+            Self::SystemSetting => ("systemSetting", vec2(610.0, 500.0), "system-setting"),
             Self::UserInfo(_) => ("userInfo", vec2(440.0, 630.0), "user-info"),
         }
     }
@@ -267,7 +278,7 @@ impl Popup {
     }
 
     pub fn is_resizable(&self) -> bool {
-        matches!(self, Self::DirectMessage(_))
+        matches!(self, Self::ChatHistory(_) | Self::DirectMessage(_))
     }
 
     pub fn title(&self, app: &App) -> String {
@@ -295,25 +306,24 @@ impl Popup {
     }
 
     pub fn view(&self, app: &App, window: &Window) -> El {
-        let frame = div("relative flex flex-col w-full h-full bg-background overflow-hidden");
-        let is_frameless = matches!(self, Self::ServerAnnouncement | Self::UserInfo(_));
-        frame.when(!is_frameless, |el| el.child(self.header(app))).child(self.content(app, window))
+        let has_own_header = matches!(self, Self::ChangeTheme | Self::DirectMessage(_) | Self::ServerAnnouncement | Self::UserInfo(_));
+        let has_frame = !matches!(self, Self::ServerAnnouncement) && !window.is_maximized;
+        div("relative flex flex-col w-full h-full overflow-hidden")
+            .class_if(has_frame, "popup-frame")
+            .class_if(has_frame && matches!(self, Self::DirectMessage(_)), "message-window")
+            .when(!has_own_header, |el| el.child(self.header(app, window)))
+            .child(self.content(app, window))
     }
 
-    fn header(&self, app: &App) -> El {
-        let button = |classes: &'static str, act: fn(&mut App, &Event)| div(classes).click(act);
-        let is_message = matches!(self, Self::DirectMessage(_));
-        views::title_bar("min-h-[30px]")
+    fn header(&self, app: &App, window: &Window) -> El {
+        let has_all_buttons = self.is_resizable();
+        views::title_bar("justify-between h-[30px] px-[5px] text-title-color")
             .child(
-                div("flex flex-row flex-1 min-w-0 gap-[5px] items-center px-[10px]")
-                    .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center"))
-                    .child(div("truncate text-[13px]").text(self.title(app))),
+                div("flex min-w-0 items-center")
+                    .child(div("shrink-0 bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center bg-auto").class(if has_all_buttons { "w-[22px] h-[22px]" } else { "w-[20px] h-[20px]" }))
+                    .child(div("px-[3px] truncate text-[12px]").text(self.title(app))),
             )
-            .child(
-                div("flex gap-[5px] items-center justify-end min-w-fit mr-[10px]")
-                    .when(is_message, |el| el.child(button(views::MINIMIZE, views::minimize)).child(button(views::MAXIMIZE, views::toggle_maximized)))
-                    .when(!matches!(self, Self::AppUpdate), |el| el.child(button(views::CLOSE, close))),
-            )
+            .child(window_buttons(window, has_all_buttons, !matches!(self, Self::AppUpdate)))
     }
 
     fn content(&self, app: &App, window: &Window) -> El {
@@ -337,6 +347,14 @@ impl Popup {
             _ => forms::view(self, app, window).unwrap_or_else(|| wrapper(div("dialog-content").text(self.config().0), vec![button("close", close)])),
         }
     }
+}
+
+/// The buttons at the right end of the title bar of a popup.
+fn window_buttons(window: &Window, has_size_buttons: bool, has_close: bool) -> El {
+    let size = if window.is_maximized { views::RESTORE } else { views::MAXIMIZE };
+    div("flex gap-[5px] items-center justify-end min-w-fit")
+        .when(has_size_buttons, |el| el.child(div(views::MINIMIZE).click(views::minimize)).child(div(size).click(views::toggle_maximized)))
+        .when(has_close, |el| el.child(div(views::CLOSE).click(close)))
 }
 
 /// Lets the window that waits for a hot key see the keyboard.
@@ -388,3 +406,24 @@ fn dialog_view(dialog: &Dialog) -> El {
 }
 
 // images: pic_*.svg
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs `reference/`, a copy of the App's sources.
+    #[test]
+    #[ignore]
+    fn popups_have_the_sizes_and_titles_of_the_app() {
+        let file = std::fs::read_to_string("reference/src/configs/popup.ts").unwrap();
+        let app = App::new(&Context::default());
+        let mut wrong = Vec::new();
+        for popup in Popup::samples(&app) {
+            let (name, size, title) = popup.config();
+            let size = format!("  {name}: {{ width: {}, height: {} }},", size.x, size.y);
+            let title = format!("  {name}: '{title}',");
+            wrong.extend([size, title].into_iter().filter(|line| !file.lines().any(|known| known == line)));
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}

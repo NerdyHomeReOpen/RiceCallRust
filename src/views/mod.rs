@@ -14,6 +14,7 @@ pub mod widgets;
 
 use eframe::egui::{Color32, Context, Rect, Stroke, ViewportCommand, vec2};
 
+pub use auth::use_fields;
 pub use server::channel_name;
 
 use crate::{
@@ -30,10 +31,11 @@ use menu::{Items, Menu, item, submenu};
 pub const MESSAGE_LOOK: Look =
     Look { size: Some(13.0), color: Some(Color32::BLACK), font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
 
-pub const MINIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Minsize.png')]";
-pub const MAXIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Maxsize.png')]";
-pub const RESTORE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Restore.png')]";
-pub const CLOSE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Close.png')]";
+/// The buttons of a title bar: a normal, a hovered and a pressed picture side by side.
+pub const MINIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Minsize.png')]";
+pub const MAXIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Maxsize.png')]";
+pub const RESTORE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Restore.png')]";
+pub const CLOSE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Close.png')]";
 
 pub fn minimize(_: &mut App, event: &Event) {
     event.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -54,8 +56,8 @@ pub fn close_window(app: &mut App, event: &Event) {
 }
 
 /// The coloured bar at the top of every window. It moves the window when dragged.
-pub fn title_bar(height: &str) -> El {
-    themed(div("relative z-10 flex justify-between shrink-0 text-secondary-color bg-main-color bg-no-repeat bg-position-[0_0] bg-cover").class(height).window_drag())
+pub fn title_bar(classes: &str) -> El {
+    themed(div("relative z-10 flex shrink-0 items-center bg-main-color bg-no-repeat bg-position-[0_0] bg-cover").class(classes).window_drag())
 }
 
 /// Puts the picture or gradient of the theme behind an element.
@@ -74,56 +76,66 @@ pub fn root(app: &App, window: &Window) -> El {
     div("relative flex flex-col w-full h-full bg-background overflow-hidden")
         .child(header(app))
         .child(match app.screen {
-            _ if app.is_offline() => div("flex flex-1 items-center justify-center w-full").child(div("min-w-[35px] min-h-[35px] bg-[url('/loading.gif')] bg-no-repeat bg-center bg-auto rounded-[50%]")),
+            _ if app.is_offline() => {
+                div("flex flex-1 items-center justify-center w-full").child(div("min-w-[35px] min-h-[35px] bg-[url('/loading.gif')] bg-no-repeat bg-center bg-auto rounded-[50%]"))
+            }
             Screen::Friends => friends::view(app, window),
             Screen::Server => server::view(app, window),
             _ => home::view(app, window),
         })
         .when(app.joining.is_some(), |el| el.child(joining(app)))
+        .when(!app.is_maximized, |el| el.child(div("window-frame")))
 }
 
 fn header(app: &App) -> El {
     let user = &app.store.user;
-    let name = "max-w-[150px] max-h-[26px] px-[2px] truncate text-[12px] font-bold leading-[16px] text-text-color [text-shadow:0_0_4px_var(--header-text-glow)] cursor-pointer \
-                hover:[text-shadow:0_0_4px_var(--header-text-glow-hover)] hover:bg-header-hover hover:rounded-[3px] active:bg-header-active";
-    let tabs = [(Screen::Home, t("home")), (Screen::Friends, t("friends")), (Screen::Server, app.store.current_server().name)];
+    let name = "relative -top-[2px] min-w-[30px] max-w-[200px] h-[26px] pr-[2px] pl-[3px] truncate text-[12px] font-bold leading-[26px] text-title-color cursor-pointer \
+                [text-shadow:0_0_4px_var(--header-text-glow)] hover:[text-shadow:0_0_4px_var(--header-text-glow-hover)] hover:bg-header-hover hover:rounded-[3px] active:bg-header-active";
     let has_notification = !app.store.friend_applications.is_empty() || !app.store.invitations.is_empty();
-    let is_maximized = app.is_maximized;
-    title_bar("min-h-[40px]")
+    title_bar("h-[43px] min-h-[43px] pt-[3px] pr-[11px] pl-[2px] text-secondary-color")
+        // Takes the space that the tabs leave, up to its full width.
         .child(
-            div("flex flex-row gap-[5px] items-center justify-between px-[10px]")
-                .child(div("min-w-[18px] min-h-[18px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center"))
+            div("flex flex-1 items-center max-w-[285px] pl-[10px]")
+                .child(div("relative -top-px shrink-0 w-[20px] h-[20px] mr-[5px] bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center"))
                 .child(div(name).text(user.name.clone()).click(|app, _| app.open(Popup::UserInfo(app.store.user.id))))
                 .child(
-                    div("group relative flex p-[2px] cursor-pointer hover:bg-header-hover hover:rounded-[3px] active:bg-header-active")
-                        .child(div("min-w-[13px] min-h-[13px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
-                        .child(div("min-w-[8px] min-h-[13px] ml-[5px] bg-[url('/state_triangle.png')] bg-no-repeat bg-position-[0_4px] group-hover:bg-position-[-9px_4px] group-active:bg-position-[-18px_4px]"))
+                    div("group relative -top-px flex shrink-0 items-center w-[30px] h-[24px] pt-[2px] pl-[5px] -ml-[2px] cursor-pointer hover:bg-header-hover hover:rounded-[3px] active:bg-header-active")
+                        .child(div("w-[13px] h-[14px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * user.status.column(), 0.0))
+                        .child(div("absolute top-[8px] right-0 w-[9px] h-[7px] bg-[url('/state_triangle.png')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-9px_0] group-active:bg-position-[-18px_0]"))
                         .click(|app, event| app.win().menu = Some(Menu::status(event))),
                 ),
         )
         .child(
-            div("flex items-end mr-auto ml-[5%]")
-                .children(tabs.into_iter().filter(|(screen, _)| *screen != Screen::Server || app.store.server.is_some()).map(|(screen, label)| tab(app, screen, label))),
+            div("flex self-end min-w-0 mr-auto")
+                .child(tab(app, Screen::Home, t("home")))
+                .child(tab(app, Screen::Friends, t("friends")))
+                .when(app.store.server.is_some(), |el| el.child(tab(app, Screen::Server, app.store.current_server().name))),
         )
         .child(
-            div("flex gap-[5px] items-center justify-end min-w-fit mr-[10px]")
-                .child(div("w-[28px] h-[28px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/gift.png')] hover:bg-position-[-28px_0] active:bg-position-[-56px_0]"))
-                .child(div("w-[28px] h-[28px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/game.png')] hover:bg-position-[-28px_0] active:bg-position-[-56px_0]"))
+            div("flex shrink-0 gap-[6px] items-center")
+                // The gifts and the games do not exist yet.
+                .child(div("w-[28px] h-[28px] bg-[url('/gift.png')] bg-position-[-84px_0]"))
+                .child(div("w-[28px] h-[28px] bg-[url('/game.png')] bg-position-[-84px_0]"))
                 .child(
-                    div("relative w-[24px] h-[24px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/icon_notice.png')] hover:bg-position-[-24px_0] active:bg-position-[-48px_0]")
+                    div("group flex items-center justify-center w-[28px] h-[28px] cursor-pointer")
                         .child(
-                            div("absolute top-0 left-0 w-[24px] h-[24px] bg-[url('/icon_notice_overlay.png')] bg-no-repeat bg-cover")
-                                .class(if has_notification { "bg-position-[-24px_0]" } else { "bg-position-[0_0]" }),
+                            div("w-[24px] h-[24px] bg-[url('/icon_notice.png')] bg-no-repeat bg-position-[0_0] group-hover:bg-position-[-24px_0] group-active:bg-position-[-48px_0]").child(
+                                div("w-[24px] h-[24px] bg-[url('/icon_notice_overlay.png')] bg-no-repeat")
+                                    .class(if has_notification { "bg-position-[-24px_0]" } else { "bg-position-[0_0]" }),
+                            ),
                         )
                         .click(|app, event| app.win().menu = Some(Menu::notifications(event))),
                 )
-                .child(div("w-[2px] h-[19px] bg-[url('/mf_spliter.png')] bg-no-repeat bg-cover"))
+                .child(div("w-[2px] h-[19px] mr-[5px] ml-[6px] bg-[url('/mf_spliter.png')] bg-no-repeat"))
                 .child(
-                    div("w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-cover bg-position-[0_0] bg-[url('/BtnMenu.png')] hover:bg-position-[-20px_0] active:bg-position-[-40px_0]")
+                    div("w-[20px] h-[20px] cursor-pointer bg-[url('/BtnMenu.png')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0]")
                         .click(|app, event| app.win().menu = Some(Menu::below_left(event, main_menu()))),
-                )
+                ),
+        )
+        .child(
+            div("flex shrink-0 gap-[5px] items-center ml-[5px]")
                 .child(div(MINIMIZE).click(minimize))
-                .child(div(if is_maximized { RESTORE } else { MAXIMIZE }).click(toggle_maximized))
+                .child(div(if app.is_maximized { RESTORE } else { MAXIMIZE }).click(toggle_maximized))
                 .child(div(CLOSE).click(close_window)),
         )
 }
@@ -143,7 +155,7 @@ fn main_menu() -> Vec<menu::Item> {
         .add(item("change-theme", |app, _| app.open(Popup::ChangeTheme)).icon("skin.png"))
         .add(web("feedback", "/feedback").icon("message.png"))
         .add(submenu("language-select", languages))
-        .add(submenu("help-center", help))
+        .add(submenu("help-center", help).icon("help.png"))
         .add(item("network-diagnosis", |app, _| app.open(Popup::NetworkDiagnosis)))
         .add(item("logout", |app, event| app.log_out(&event.ctx, None)).icon("exit.png"))
         .add(item("exit", |_, event| event.ctx.send_viewport_cmd_to(eframe::egui::ViewportId::ROOT, ViewportCommand::Close)))
@@ -155,26 +167,27 @@ pub fn open_url(ctx: &Context, url: &str) {
 }
 
 fn tab(app: &App, screen: Screen, label: String) -> El {
+    let is_server = screen == Screen::Server;
     let is_selected = app.screen == screen;
-    let edge = "absolute top-0 z-2 w-[10px] h-[30px] bg-[url('/tab_item_mainframe.png')] bg-no-repeat";
-    let (left, right) = if is_selected { ("left-0 bg-position-[0_-32px]", "right-0 bg-position-[-11px_-32px]") } else { ("left-0 bg-position-[0_0]", "right-0 bg-position-[0_0]") };
-    div("relative flex items-center justify-center w-max max-w-[200px] h-[30px] px-[13px] overflow-hidden text-[14px] whitespace-nowrap cursor-pointer")
-        .key(label.clone())
-        .child(div(edge).class(left))
-        .child(div("relative z-1 w-full mx-[20px] truncate text-center").class(if is_selected { "text-main-color" } else { "text-secondary-color" }).text(label))
-        .child(div("absolute bottom-0 left-[10px] right-[10px] h-[30px]").class_if(is_selected, "bg-background"))
-        .when(screen == Screen::Server, |el| {
-            el.child(div("relative z-2 min-w-[12px] min-h-[12px] cursor-pointer").paint(paint_cross).click(|app, _| {
+    div("main-tab")
+        .key(screen as u8)
+        .class_if(is_server, "shrink max-w-[200px] px-[26px]")
+        .class_if(is_selected, "selected")
+        // On a screen scaled to 125% or 150% the title bar would show through between the parts of the picture and above the page.
+        .when(is_selected, |el| el.child(div("absolute top-[2px] right-[7px] -bottom-px left-[7px] -z-1 bg-main-tab-selected")))
+        .child(div("truncate").text(label))
+        .when(is_server, |el| {
+            el.child(div("absolute right-[10px] w-[12px] h-[12px] rounded-[50%] cursor-pointer").paint(paint_cross).click(|app, _| {
                 app.store.leave_server();
                 app.screen = Screen::Home;
             }))
         })
-        .child(div(edge).class(right))
         .click(move |app, _| app.screen = screen)
 }
 
 /// The round close button of the voice-group tab.
 fn paint_cross(painter: &eframe::egui::Painter, rect: Rect) {
+    painter.add(eframe::egui::Shadow { offset: [0, 0], blur: 2, spread: 0, color: theme::color("tab-close-shadow") }.as_shape(rect, rect.width() / 2.0));
     painter.circle_filled(rect.center(), rect.width() / 2.0, theme::color("main-color"));
     let arm = rect.width() * 5.0 / 24.0;
     let stroke = Stroke::new(rect.width() * 4.0 / 24.0, theme::color("text-inverse"));
@@ -187,11 +200,11 @@ fn paint_cross(painter: &eframe::egui::Painter, rect: Rect) {
 fn joining(app: &App) -> El {
     let id = app.joining.and_then(|(id, _)| app.store.server_by_id(id)).map(|server| server.display_id.clone()).unwrap_or_default();
     div("fixed top-0 left-0 z-1 flex items-center justify-center w-full h-full").child(
-        div("relative flex flex-col items-center justify-center w-[300px] h-[100px] bg-background rounded-[3px] shadow-box-shadow")
-            .child(div("mt-[5px] text-center").text(crate::i18n::tf("connecting-server", &[&id])))
-            .child(div("w-[256px] h-[12px] mt-[15px] bg-[url('/icon_loading.gif')] bg-contain"))
+        div("floating relative flex flex-col items-center w-[300px] h-[100px] pt-[25px] bg-card-background rounded-[2px] outline-list-border")
+            .child(div("max-w-full px-[24px] truncate leading-[20px]").text(crate::i18n::tf("connecting-server", &[&id])))
+            .child(div("shrink-0 w-[256px] h-[12px] mt-[15px] bg-[url('/icon_loading.gif')]"))
             .child(
-                div("absolute top-[5px] right-[6px] w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-position-[0_0] bg-cover hover:bg-position-[-18px_0] active:bg-position-[-36px_0]")
+                div("absolute top-[5px] right-[6px] w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-position-[0_0] hover:bg-position-[-18px_0] active:bg-position-[-36px_0]")
                     .click(|app, _| app.joining = None),
             ),
     )
@@ -245,11 +258,4 @@ pub fn picture_viewer(address: &str, size: eframe::egui::Vec2) -> El {
     div("fixed top-0 left-0 z-10000 flex items-center justify-center w-full h-full bg-overlay-backdrop cursor-pointer")
         .child(web_picture(address, size * 0.9))
         .click(|app, _| app.win().picture = None)
-}
-
-/// Avatar with the pixel frame of the friends page.
-pub fn framed_avatar(name: &str) -> El {
-    div("relative w-[40px] h-[40px] shrink-0")
-        .child(image(name, "w-[40px] h-[40px]"))
-        .child(div("absolute -top-px -left-px z-1 w-[42px] h-[42px] bg-[url('/win_border.png')] bg-no-repeat bg-cover"))
 }

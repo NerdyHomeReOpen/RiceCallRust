@@ -2,7 +2,7 @@
 """Copy the images the Rust sources use from the RiceCall App into assets/img.
 
 PNG, JPG, WebP and GIF files are copied unchanged. An SVG of the App is pixel art made of <rect> elements only, so it converts to
-a PNG of the same size without loss (and much smaller). Pictures that no source uses any more are removed, except those that
+a PNG of the same size without loss (and much smaller); the sources use the name of the PNG. Pictures that no source uses any more are removed, except those that
 other tools made (`icon`, `tray`).
 
 Usage: python3 tools/convert_assets.py reference/public
@@ -75,11 +75,13 @@ def main():
             continue
         source = public / name
         if not source.exists():
+            source = source.with_suffix(".svg")
+        if not source.exists():
             missing.append(name)
             continue
-        target = ROOT / "assets/img" / (name[:-4] + ".png" if name.endswith(".svg") else name)
+        target = ROOT / "assets/img" / name
         if not target.exists():
-            if name.endswith(".svg"):
+            if source.suffix == ".svg":
                 convert(source, target)
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)

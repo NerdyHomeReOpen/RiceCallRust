@@ -129,7 +129,7 @@ fn head(user: &User, is_self: bool, tab: i64) -> El {
                 .child(div("max-w-[250px] truncate text-[20px] font-bold text-text-inverse").text(user.name.clone()))
                 .when(user.vip > 0, |el| el.child(vip_icon(user.vip)))
                 .child(level_icon(user, true))
-                .when(user.is_verified, |el| el.child(div("w-[17px] h-[16px] bg-[url('/official.svg')] bg-no-repeat bg-center bg-cover").title(t("is-official")))),
+                .when(user.is_verified, |el| el.child(div("w-[17px] h-[16px] bg-[url('/official.png')] bg-no-repeat bg-center bg-cover").title(t("is-official")))),
         )
         .child(div("text-text-inverse cursor-pointer").text(format!("@{}", user.display_id)).click(move |_, event| event.ctx.copy_text(id)))
         .child(div("text-text-inverse").text(format!("{} · {} · {}", t(user.gender.key()), age(user.birthday), t(&format!("country:{}", user.country)))))

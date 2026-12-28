@@ -16,6 +16,7 @@ use crate::{
     i18n::{self, t},
     keys::Keys,
     net::{Incoming, http::Address},
+    place::{self, Place},
     popups::{DialogKind, Popup},
     storage, theme,
     tray::{Request, Tray},
@@ -28,9 +29,8 @@ use crate::{
     voice::{Hardware, Voice},
 };
 
-pub const AUTH_SIZE: Vec2 = vec2(640.0, 480.0);
-pub const MAIN_SIZE: Vec2 = vec2(1080.0, 720.0);
-pub const MAIN_MIN_SIZE: Vec2 = vec2(800.0, 600.0);
+pub const AUTH_SIZE: Vec2 = vec2(610.0, 450.0);
+pub const MAIN_SIZE: Vec2 = place::SIZE;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -84,6 +84,7 @@ pub struct Window {
     pub tables: HashMap<&'static str, TableState>,
     values: HashMap<&'static str, i64>,
     was_shown: bool,
+    pub is_maximized: bool,
     /// It does not take the keyboard when it opens.
     is_quiet: bool,
     /// When it stops to shake after a nudge.
@@ -139,6 +140,10 @@ pub struct App {
     pub joining: Option<(data::Id, f64)>,
     pub is_maximized: bool,
     pub main_size: Vec2,
+    /// Where the main window was after the login, once that is known.
+    place: Option<Place>,
+    /// The screens of this computer, as long as the login is shown.
+    screens: Vec<Rect>,
     /// Themes the user made, the newest first.
     pub themes: Vec<theme::Theme>,
     /// The "about" popup does not open at the start.
@@ -248,6 +253,8 @@ impl App {
             offline_since: None,
             search_at: None,
             main_size: MAIN_SIZE,
+            place: None,
+            screens: Vec::new(),
         };
         app.fill_login();
         app.inputs.set_rich("message", &[], Some(views::MESSAGE_LOOK));
@@ -338,14 +345,27 @@ impl App {
     /// Moves between the login screens and the main window, which have different window sizes.
     pub fn go(&mut self, ctx: &Context, screen: Screen) {
         if self.screen.is_auth() != screen.is_auth() {
-            let (size, min, is_resizable) = if screen.is_auth() { (AUTH_SIZE, AUTH_SIZE, false) } else { (MAIN_SIZE, MAIN_MIN_SIZE, true) };
             let root = ViewportId::ROOT;
             let old = ctx.input_for(root, |i| i.viewport().outer_rect);
-            for command in [ViewportCommand::Resizable(is_resizable), ViewportCommand::MinInnerSize(min), ViewportCommand::InnerSize(size)] {
+            let is_main = !screen.is_auth();
+            let bounds = match self.place {
+                Some(place) if is_main => Some(place::visible(place.bounds, &self.screens)),
+                _ if is_main => old.map(|old| place::middle(old, &self.screens)),
+                _ => old.map(|old| Rect::from_center_size(old.center(), AUTH_SIZE)),
+            };
+            let size = bounds.map_or(if is_main { MAIN_SIZE } else { AUTH_SIZE }, |bounds| bounds.size());
+            if !is_main {
+                ctx.send_viewport_cmd_to(root, ViewportCommand::Maximized(false));
+            }
+            let min = if is_main { place::MIN_SIZE } else { AUTH_SIZE };
+            for command in [ViewportCommand::Resizable(is_main), ViewportCommand::MinInnerSize(min), ViewportCommand::InnerSize(size)] {
                 ctx.send_viewport_cmd_to(root, command);
             }
-            if let Some(old) = old {
-                ctx.send_viewport_cmd_to(root, ViewportCommand::OuterPosition((old.center() - size / 2.0).max(egui::Pos2::ZERO)));
+            if let Some(bounds) = bounds {
+                ctx.send_viewport_cmd_to(root, ViewportCommand::OuterPosition(bounds.min));
+            }
+            if is_main && self.place.is_some_and(|place| place.is_maximized) {
+                ctx.send_viewport_cmd_to(root, ViewportCommand::Maximized(true));
             }
             self.close_popups();
         }
@@ -392,6 +412,7 @@ impl App {
         }
         self.is_disclaimer_hidden = saved["isDisclaimerHidden"] == true;
         self.recent_colors = saved["recentTextColors"].as_array().into_iter().flatten().filter_map(|color| theme::hex(color.as_str()?)).collect();
+        self.place = Place::from_json(&saved["mainWindowState"]);
         self.from_file = Remembered::from_json(&saved);
         self.saved = Some(self.to_json());
         if !self.is_disclaimer_hidden {
@@ -451,6 +472,7 @@ impl App {
             "theme": storage::theme_to_json(&theme::current()),
             "themes": self.themes.iter().map(storage::theme_to_json).collect::<Vec<_>>(),
             "isDisclaimerHidden": self.is_disclaimer_hidden,
+            "mainWindowState": self.place.map(Place::to_json),
             "recentTextColors": self.recent_colors.iter().map(|color| storage::color_text(*color)).collect::<Vec<_>>(),
         });
         saved.as_object_mut().unwrap().extend(others.as_object().unwrap().clone());
@@ -601,7 +623,35 @@ impl App {
             window.card = None;
             ui.ctx().request_repaint();
         }
+        if let Some((Window { menu: Some(menu), .. }, _)) = self.windows.iter_mut().find(|(window, _)| window.id == id) {
+            menu.settle(ui.ctx(), self.now);
+        }
         self.current = 0;
+    }
+
+    /// Notices where the user puts the main window.
+    fn follow_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        if self.screen.is_auth() {
+            let monitors = frame.winit_window().map(|window| window.available_monitors().collect::<Vec<_>>()).unwrap_or_default();
+            self.screens = monitors
+                .into_iter()
+                .map(|monitor| {
+                    let (min, size) = (monitor.position(), monitor.size());
+                    let scale = monitor.scale_factor() as f32;
+                    Rect::from_min_size(egui::pos2(min.x as f32, min.y as f32) / scale, vec2(size.width as f32, size.height as f32) / scale)
+                })
+                .collect();
+            return;
+        }
+        let (outer, is_minimized) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().minimized.unwrap_or(false)));
+        // Just after the login the window still has the size of the login page.
+        let Some(outer) = outer.filter(|outer| outer.width() >= place::MIN_SIZE.x) else { return };
+        let old = self.place.unwrap_or(Place { bounds: outer, is_maximized: false });
+        let place = old.follow(Some(outer), self.is_maximized, is_minimized || self.is_hidden);
+        if self.place != Some(place) {
+            self.place = Some(place);
+            self.save_soon();
+        }
     }
 
     /// Puts the video where its card is in the main window now.
@@ -631,6 +681,7 @@ impl App {
                     return false;
                 }
                 if let Some(index) = self.windows.iter().position(|(window, _)| window.id == id) {
+                    self.windows[index].0.is_maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
                     self.show(ui, index);
                 }
                 ui.ctx().input(|i| i.viewport().close_requested())
@@ -652,7 +703,7 @@ pub fn icon() -> egui::IconData {
 pub fn window_builder(size: Vec2, is_resizable: bool) -> ViewportBuilder {
     ViewportBuilder::default()
         .with_inner_size(size)
-        .with_min_inner_size(size.min(MAIN_MIN_SIZE))
+        .with_min_inner_size(size.min(place::MIN_SIZE))
         .with_resizable(is_resizable)
         .with_decorations(false)
         .with_has_shadow(true)
@@ -696,6 +747,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         (self.now, self.is_maximized) = ctx.input(|i| (i.time, i.viewport().maximized.unwrap_or(false)));
         self.main_size = ui.max_rect().size();
+        self.follow_window(&ctx, frame);
         self.show(ui, 0);
         self.show_video(&ctx, frame);
         if !self.screen.is_auth() && !self.is_maximized {
@@ -759,6 +811,8 @@ mod tests {
         app.themes.insert(0, own.clone());
         theme::set(own.clone());
         app.is_disclaimer_hidden = true;
+        let place = Place { bounds: Rect::from_min_size(egui::pos2(40.0, 50.0), vec2(1000.0, 700.0)), is_maximized: true };
+        app.place = Some(place);
         app.save();
 
         i18n::set_locale("en-US");
@@ -769,6 +823,7 @@ mod tests {
         assert_eq!(i18n::locale(), "pt-BR");
         assert_eq!((app.settings.get("fontSize"), app.settings.get("closeToTray")), (15, 1));
         assert!(theme::current() == own && app.themes == [own]);
+        assert_eq!(app.place, Some(place));
         assert!(app.popups().next().is_none());
         std::fs::remove_dir_all(folder).unwrap();
     }

@@ -117,7 +117,8 @@ pub struct Computed {
     pub bg_repeat: [bool; 2],
     /// top, right, bottom, left
     pub border_color: [Color32; 4],
-    pub dashed: bool,
+    /// Length of the parts and of the gaps of a broken border.
+    pub dashes: Option<[f32; 2]>,
     /// top-left, top-right, bottom-right, bottom-left
     pub radius: [f32; 4],
     pub shadow: Option<Shadow>,
@@ -137,7 +138,8 @@ pub struct Computed {
     pub invisible: bool,
     pub ignore_pointer: bool,
     pub hide_scrollbar: bool,
-    pub always_scrollbar: bool,
+    /// Also while nothing scrolls.
+    pub has_scrollbar_room: bool,
 }
 
 impl Default for Computed {
@@ -154,7 +156,7 @@ impl Default for Computed {
             bg_size: BgSize::Auto,
             bg_repeat: [true, true],
             border_color: [Color32::TRANSPARENT; 4],
-            dashed: false,
+            dashes: None,
             radius: [0.0; 4],
             shadow: None,
             frame: None,
@@ -170,7 +172,7 @@ impl Default for Computed {
             invisible: false,
             ignore_pointer: false,
             hide_scrollbar: false,
-            always_scrollbar: false,
+            has_scrollbar_room: false,
         }
     }
 }
@@ -191,6 +193,7 @@ pub enum When {
     Active,
     GroupHover,
     GroupActive,
+    GroupFocus,
 }
 
 type Apply = Box<dyn Fn(&mut Computed)>;
@@ -346,6 +349,7 @@ fn add_classes(sheet: &mut Sheet, classes: &str, rank: Rank) {
                 "active" => when = When::Active,
                 "focus" | "focus-within" => when = When::FocusWithin,
                 "[&::-webkit-scrollbar]" => is_scrollbar = true,
+                v if v.starts_with("group-focus-within") => when = When::GroupFocus,
                 v if v.starts_with("group-hover") => when = When::GroupHover,
                 v if v.starts_with("group-active") => when = When::GroupActive,
                 _ => skip = true,
@@ -371,10 +375,11 @@ fn add_classes(sheet: &mut Sheet, classes: &str, rank: Rank) {
         let state = match when {
             When::Always => 0,
             When::GroupHover => 1,
-            When::GroupActive => 2,
-            When::FocusWithin => 3,
-            When::Hover => 4,
-            When::Active => 5,
+            When::GroupFocus => 2,
+            When::GroupActive => 3,
+            When::FocusWithin => 4,
+            When::Hover => 5,
+            When::Active => 6,
         };
         let exactness = rank.exactness + if rank.is_utility { state } else { state.min(1) };
         if let Some((side, apply)) = utility(name) {
@@ -816,7 +821,8 @@ fn border(value: &str) -> Option<(u8, Apply)> {
     let width = match value {
         "" => Some(1.0),
         "none" => Some(0.0),
-        "dashed" => return boxed(0, |c| c.dashed = true),
+        "dashed" => return boxed(0, |c| c.dashes = Some([3.0, 2.0])),
+        "dotted" => return boxed(0, |c| c.dashes = Some([1.0, 1.0])),
         v => v.parse::<f32>().ok().or_else(|| bracket(v, "").and_then(len).map(|l| l.px)),
     };
     if let Some(width) = width {
@@ -948,13 +954,14 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         "overflow-y-scroll" => |c| {
             let x = (c.layout.overflow.x == Overflow::Visible).then_some(Overflow::Hidden);
             scroll(c, x, Some(Overflow::Scroll));
-            c.always_scrollbar = true;
+            c.has_scrollbar_room = true;
         },
         "truncate" => |c| {
             scroll(c, Some(Overflow::Hidden), Some(Overflow::Hidden));
             c.text.nowrap = true;
             c.ellipsis = true;
         },
+        "[scrollbar-gutter:stable]" => |c| c.has_scrollbar_room = true,
         "text-ellipsis" => |c| c.ellipsis = true,
         "whitespace-nowrap" => |c| c.text.nowrap = true,
         "whitespace-normal" => |c| c.text.nowrap = false,
@@ -1052,6 +1059,27 @@ mod tests {
         assert_eq!(computed(classes, &[]).bg_pos[0].px, 0.0);
         assert_eq!(computed(classes, &[When::Hover]).bg_pos[0].px, -20.0);
         assert_eq!(computed(classes, &[When::Active, When::Hover]).bg_pos[0].px, -40.0);
+    }
+
+    #[test]
+    fn a_field_with_focus_changes_its_group() {
+        let classes = "hidden group-focus-within/signature:flex";
+        assert_eq!(computed(classes, &[]).layout.display, Display::None);
+        assert_eq!(computed(classes, &[When::GroupFocus]).layout.display, Display::Flex);
+    }
+
+    #[test]
+    fn dotted_and_dashed_lines_differ() {
+        assert_eq!(computed("border border-dotted", &[]).dashes, Some([1.0, 1.0]));
+        assert_eq!(computed("border border-dashed", &[]).dashes, Some([3.0, 2.0]));
+        assert_eq!(computed("border", &[]).dashes, None);
+    }
+
+    #[test]
+    fn room_for_a_scrollbar_can_be_kept_without_one() {
+        let style = computed("overflow-y-auto [scrollbar-gutter:stable]", &[]);
+        assert!(style.has_scrollbar_room);
+        assert!(!computed("overflow-y-auto", &[]).has_scrollbar_room);
     }
 
     #[test]
