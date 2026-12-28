@@ -145,7 +145,7 @@ pub struct El {
     pub(super) inline: Inline,
     pub(super) title: Option<String>,
     pub(super) window_drag: bool,
-    pub(super) stick_to_bottom: bool,
+    pub(super) end: Option<&'static str>,
     pub(super) scroll_x: Option<f32>,
     pub(super) image: Option<String>,
     pub(super) video: Option<Video>,
@@ -162,7 +162,7 @@ fn new(classes: Cow<'static, str>, kind: Kind) -> El {
         inline: Inline::default(),
         title: None,
         window_drag: false,
-        stick_to_bottom: false,
+        end: None,
         scroll_x: None,
         image: None,
         video: None,
@@ -333,8 +333,9 @@ impl El {
         self
     }
 
-    pub fn stick_to_bottom(mut self) -> Self {
-        self.stick_to_bottom = true;
+    /// A list that shows its end until the user scrolls up. The name is for [`super::Dom::is_near_end`].
+    pub fn keep_at_end(mut self, name: &'static str) -> Self {
+        self.end = Some(name);
         self
     }
 

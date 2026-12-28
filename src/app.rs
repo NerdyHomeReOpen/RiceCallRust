@@ -23,6 +23,7 @@ use crate::{
     views::{
         self,
         menu::{Card, Menu},
+        messages::Unread,
         settings::Settings,
     },
     video::Videos,
@@ -73,7 +74,8 @@ pub struct TableState {
 #[derive(Default)]
 pub struct Window {
     pub id: u64,
-    dom: Dom,
+    pub dom: Dom,
+    pub unread: Unread,
     pub menu: Option<Menu>,
     pub card: Option<Card>,
     /// A picture from a message that covers the window.
@@ -273,6 +275,11 @@ impl App {
     pub fn win(&mut self) -> &mut Window {
         let index = self.current.min(self.windows.len() - 1);
         &mut self.windows[index].0
+    }
+
+    /// What the window whose handler is running shows; nothing for the main window.
+    pub fn popup(&self) -> Option<&Popup> {
+        self.windows[self.current.min(self.windows.len() - 1)].1.as_ref()
     }
 
     pub fn window_mut(&mut self, id: u64) -> Option<&mut Window> {
@@ -619,6 +626,7 @@ impl App {
         if let Some(card) = &mut self.windows[index].0.card {
             card.is_hovered = false;
         }
+        views::messages::follow(self, ui.ctx());
         crate::popups::listen(self, ui.ctx());
         if index == 0 {
             actions::hot_keys(self, ui.ctx());

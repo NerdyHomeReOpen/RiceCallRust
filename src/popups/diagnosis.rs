@@ -175,7 +175,7 @@ fn log(run: Option<&(Run, i64)>) -> El {
     match run {
         None => box_.child(div("text-text-color-quaternary").text("Click \"Start Test\" to begin...")),
         Some((run, at)) => {
-            box_.stick_to_bottom().children(run.lines.iter().map(|(after, line)| div("shrink-0 pb-[4px] mb-[4px] border-b border-border").text(log_line(*at + *after as i64, line))))
+            box_.keep_at_end("log").children(run.lines.iter().map(|(after, line)| div("shrink-0 pb-[4px] mb-[4px] border-b border-border").text(log_line(*at + *after as i64, line))))
         }
     }
 }

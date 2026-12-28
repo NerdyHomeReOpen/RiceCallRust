@@ -77,24 +77,16 @@ fn center(app: &App, window: &Window) -> El {
                     )
                 })
                 .child(
-                    div("flex flex-1 flex-col min-h-0 overflow-y-scroll")
-                        .class(list)
-                        .key("messages")
-                        .stick_to_bottom()
-                        .child(messages::view(app.store.messages.iter(), true))
-                        .child(div("shrink-0 min-h-[10px]"))
-                        .menu(|app, event| {
-                            let is_hidden = app.win().is("announcement-hidden");
-                            let items = Items::default()
-                                .add(item("clean-up-message", |app, _| {
-                                    app.store.messages.clear();
-                                    app.store.action_message = None;
-                                }))
-                                .add(item("channel-event", |app, _| app.open(Popup::ChannelEvent)))
-                                .add_if(is_hidden, item("open-announcement", |app, _| app.win().set("announcement-hidden", 0)))
-                                .build();
-                            app.win().menu = Some(Menu::at_pointer(event, items));
-                        }),
+                    div("relative flex flex-1 flex-col min-h-0")
+                        .child(
+                            div("flex flex-1 flex-col min-h-0 overflow-y-scroll")
+                                .class(list)
+                                .keep_at_end(messages::LIST)
+                                .child(messages::view(app.store.messages.iter(), true))
+                                .child(div("shrink-0 min-h-[10px]"))
+                                .menu(message_menu),
+                        )
+                        .children(window.unread.view(|app, _| app.win().unread.forget()).map(|el| el.class(if is_beside { "top-0" } else if has_announcement { "top-px" } else { "top-[18px]" }))),
                 )
                 .child(
                     div("relative flex shrink-0 px-[10px] pb-[9px]")
@@ -104,6 +96,19 @@ fn center(app: &App, window: &Window) -> El {
                 ),
         )
         .child(widget_bar(window, has_announcement))
+}
+
+fn message_menu(app: &mut App, event: &Event) {
+    let is_hidden = app.win().is("announcement-hidden");
+    let items = Items::default()
+        .add(item("clean-up-message", |app, _| {
+            app.store.messages.clear();
+            app.store.action_message = None;
+        }))
+        .add(item("channel-event", |app, _| app.open(Popup::ChannelEvent)))
+        .add_if(is_hidden, item("open-announcement", |app, _| app.win().set("announcement-hidden", 0)))
+        .build();
+    app.win().menu = Some(Menu::at_pointer(event, items));
 }
 
 /// What the service said about the last thing the user did, over the message field.

@@ -540,7 +540,7 @@ mod tests {
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 let end = end.clone();
                 let mark = div("shrink-0 w-full h-[10px]").paint(move |_, rect| end.set(rect.bottom()));
-                let list = div("flex flex-col w-[600px] h-[100px] overflow-y-scroll").stick_to_bottom().child(view(&html)).child(mark);
+                let list = div("flex flex-col w-[600px] h-[100px] overflow-y-scroll").keep_at_end("messages").child(view(&html)).child(mark);
                 crate::dom::Dom::default().show(ui, vec![div("flex flex-col w-full h-full").child(list.class("shrink-0"))], &mut crate::dom::Inputs::default());
             });
             output.textures_delta.clear();

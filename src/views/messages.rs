@@ -1,5 +1,7 @@
 //! The list of messages in a channel or a conversation.
 
+use eframe::egui::{Context, Key};
+
 use super::{
     markdown,
     menu::{Items, Menu, item},
@@ -7,14 +9,17 @@ use super::{
     widgets::{permission_icon, vip_icon},
 };
 use crate::{
-    app::App,
+    app::{App, Screen},
     data::{Id, Message, MessageKind, Sender, permission, time},
-    dom::{El, div},
+    dom::{El, Event, div},
+    i18n::tf,
     popups::Popup,
 };
 
 /// Messages of one sender within five minutes stand under one name.
 const GROUP_SECONDS: i64 = 5 * 60;
+/// Name of the list of messages in its window.
+pub const LIST: &str = "messages";
 
 struct Group<'a> {
     first: &'a Message,
@@ -110,4 +115,77 @@ fn sender_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
         .add_if(rights.can_invite, item("invite-to-be-member", move |app, _| app.open(Popup::InviteMember(id))))
         .add_if(rights.can_manage, server::member_management(app, id, true))
         .build()
+}
+
+/// What came while the user reads older messages.
+#[derive(Default)]
+pub struct Unread {
+    /// How many messages there were in the last frame.
+    known: usize,
+    count: usize,
+}
+
+impl Unread {
+    /// Follows the list. `is_other` says that the last message is from somebody else; `is_near_end`, that the user sees the newest ones.
+    /// Returns whether the list has to go to its end.
+    fn follow(&mut self, total: usize, is_other: bool, is_near_end: bool) -> bool {
+        let new = total.saturating_sub(self.known);
+        let is_shown = new > 0 && !is_other;
+        self.count = if is_shown || is_near_end || total < self.known { 0 } else { self.count + new };
+        self.known = total;
+        is_shown
+    }
+
+    pub fn forget(&mut self) {
+        self.count = 0;
+    }
+
+    /// Says how many there are, at the top of the list. In a conversation a click also leads to them.
+    pub fn view(&self, act: impl FnOnce(&mut App, &Event) + 'static) -> Option<El> {
+        let note = div("absolute right-[10px] h-[24px] px-[5px] text-[12px] leading-[24px] text-text-inverse text-center bg-unread-badge rounded-[12px] cursor-pointer hover:bg-unread-badge-hover");
+        (self.count > 0).then(|| note.text(tf("has-new-message", &[&self.count.to_string()])).click(act))
+    }
+}
+
+/// Counts the messages that came to the list of the current window. Escape shows the newest ones.
+pub fn follow(app: &mut App, ctx: &Context) {
+    let own = app.store.user.id;
+    let is_other = |message: &Message| message.sender.as_ref().is_some_and(|sender| sender.id != own);
+    let (total, is_other) = match app.popup() {
+        Some(Popup::DirectMessage(with)) => {
+            let mut conversation = app.store.direct_messages.iter().filter(|(id, _)| id == with).map(|(_, message)| message);
+            let last = conversation.next_back().map(is_other);
+            (conversation.count() + usize::from(last.is_some()), last == Some(true))
+        }
+        None if app.screen == Screen::Server => (app.store.messages.len(), app.store.messages.last().is_some_and(is_other)),
+        _ => return,
+    };
+    let is_escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    let window = app.win();
+    let is_near_end = window.dom.is_near_end(LIST);
+    if window.unread.follow(total, is_other, is_near_end) || is_escape {
+        window.unread.forget();
+        window.dom.go_to_end(LIST);
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_messages_are_counted_while_the_user_reads_older_ones() {
+        let mut unread = Unread::default();
+        let mut after = |total, is_other, is_near_end| (unread.follow(total, is_other, is_near_end), unread.count);
+        assert_eq!(after(20, true, true), (false, 0));
+        assert_eq!(after(21, true, false), (false, 1));
+        assert_eq!(after(23, true, false), (false, 3));
+        assert_eq!(after(23, true, false), (false, 3));
+        assert_eq!(after(23, true, true), (false, 0), "the user scrolled down");
+        assert_eq!(after(24, true, false), (false, 1));
+        assert_eq!(after(25, false, false), (true, 0), "an own message or a notice is shown at once");
+        assert_eq!(after(26, true, false), (false, 1));
+        assert_eq!(after(0, false, false), (false, 0), "another channel");
+    }
 }

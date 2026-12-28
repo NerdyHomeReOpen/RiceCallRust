@@ -31,7 +31,8 @@ use crate::{
 const SCROLLBAR: f32 = 12.0;
 /// How wide the edges in the pictures of the controls are.
 const FRAME_EDGE: f32 = 5.0;
-const LINE_SCROLL_END: f32 = 1.0;
+/// This close to the end of a list, what comes is shown at once (`MESSAGE_VIEWER_DEVIATION` of the App).
+const NEAR_END: f32 = 100.0;
 /// Elements above this level (menus, dialogs inside a window) are drawn after everything else.
 const TOP_LEVEL: i32 = 1000;
 
@@ -218,7 +219,8 @@ pub struct Dom {
     dragging: Option<Id>,
     scroll: HashMap<Id, Vec2>,
     bars: HashMap<Id, [bool; 2]>,
-    at_bottom: HashMap<Id, bool>,
+    /// The lists that stay at their end.
+    ends: HashMap<&'static str, End>,
     /// The text fields with several lines, as of the last frame.
     areas: HashMap<Id, Area>,
     bar_drag: Option<(Id, usize, f32)>,
@@ -293,7 +295,7 @@ struct Node {
     pass_through: bool,
     title: Option<String>,
     window_drag: bool,
-    stick_to_bottom: bool,
+    end: Option<&'static str>,
     scroll_x: Option<f32>,
     ellipsis: bool,
     max_lines: Option<usize>,
@@ -314,6 +316,25 @@ struct State {
     focus: bool,
 }
 
+/// A list that shows its end as long as the user does not scroll up.
+#[derive(Default)]
+struct End {
+    /// How far the list could be scrolled in the last frame.
+    scroll_max: f32,
+    is_near: bool,
+    is_wanted: bool,
+}
+
+impl End {
+    /// Whether the list, which stands at `scroll`, has to go to its end.
+    fn follow(&mut self, scroll: f32, scroll_max: f32) -> bool {
+        let distance = self.scroll_max - scroll;
+        let has_grown = scroll_max > self.scroll_max;
+        self.scroll_max = scroll_max;
+        std::mem::take(&mut self.is_wanted) || distance <= 1.0 || (has_grown && distance <= NEAR_END)
+    }
+}
+
 struct Inherited {
     text: TextStyle,
     opacity: f32,
@@ -325,6 +346,15 @@ struct Inherited {
 }
 
 impl Dom {
+    /// Whether the user sees the end of a list that has this name.
+    pub fn is_near_end(&self, name: &str) -> bool {
+        self.ends.get(name).is_none_or(|end| end.is_near)
+    }
+
+    pub fn go_to_end(&mut self, name: &'static str) {
+        self.ends.entry(name).or_default().is_wanted = true;
+    }
+
     /// Draws `roots` (later ones on top) and returns the handlers of what happened, in order.
     pub fn show(&mut self, ui: &mut Ui, roots: Vec<El>, inputs: &mut Inputs) -> Vec<(Act, Event)> {
         let ctx = ui.ctx().clone();
@@ -490,7 +520,7 @@ impl Dom {
             pass_through: false,
             title: el.title,
             window_drag: el.window_drag,
-            stick_to_bottom: el.stick_to_bottom,
+            end: el.end,
             scroll_x: el.scroll_x,
             ellipsis: false,
             max_lines: None,
@@ -624,7 +654,9 @@ impl Dom {
                 if overflow.y == Overflow::Scroll { layout.scroll_height() } else { 0.0 },
             );
             let offset = self.scroll.entry(node.id).or_default();
-            if node.stick_to_bottom && self.at_bottom.get(&node.id).copied().unwrap_or(true) {
+            if let Some(name) = node.end
+                && self.ends.entry(name).or_default().follow(offset.y, node.scroll_max.y)
+            {
                 offset.y = node.scroll_max.y;
             }
             if let Some(target) = node.scroll_x {
@@ -639,7 +671,9 @@ impl Dom {
             }
             *offset = offset.max(Vec2::ZERO).min(node.scroll_max.max(Vec2::ZERO));
             node.scroll = *offset;
-            self.at_bottom.insert(node.id, offset.y >= node.scroll_max.y - LINE_SCROLL_END);
+            if let Some(end) = node.end.and_then(|name| self.ends.get_mut(name)) {
+                end.is_near = offset.y >= node.scroll_max.y - NEAR_END;
+            }
         }
     }
 
@@ -722,7 +756,6 @@ impl Dom {
                 let target = (node.scroll - wheel).max(Vec2::ZERO).min(node.scroll_max.max(Vec2::ZERO));
                 if target != node.scroll {
                     self.scroll.insert(node.id, target);
-                    self.at_bottom.insert(node.id, target.y >= node.scroll_max.y - LINE_SCROLL_END);
                     ctx.request_repaint();
                     break;
                 }
@@ -733,7 +766,6 @@ impl Dom {
                 let free = track.size()[axis] - thumb.size()[axis];
                 let offset = ((pos[axis] - grab - track.min[axis]) / free.max(1.0)).clamp(0.0, 1.0) * node.scroll_max[axis];
                 self.scroll.entry(id).or_default()[axis] = offset;
-                self.at_bottom.insert(id, offset >= node.scroll_max[axis] - LINE_SCROLL_END);
                 ctx.request_repaint();
             } else {
                 self.bar_drag = None;
@@ -1237,7 +1269,7 @@ fn add_pseudo(tree: &mut Tree, parent: usize, id: Id, style: Computed, inherited
         pass_through: false,
         title: None,
         window_drag: false,
-        stick_to_bottom: false,
+        end: None,
         scroll_x: None,
         ellipsis: false,
         max_lines: None,
@@ -1759,6 +1791,30 @@ mod tests {
         });
         output.textures_delta.clear();
         assert_eq!(hidden, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_list_follows_what_comes_unless_the_user_reads_something_older() {
+        let (ctx, mut dom) = (Context::default(), Dom::default());
+        // Scrolls to `to` first, if given, and says where a list of so many lines stands afterwards.
+        let show = |dom: &mut Dom, lines: usize, to: Option<f32>| {
+            dom.scroll.values_mut().for_each(|scroll| scroll.y = to.unwrap_or(scroll.y));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+                let list = div("flex flex-col w-[100px] h-[100px] overflow-y-scroll").keep_at_end("list").children((0..lines).map(|_| div("shrink-0 h-[20px]")));
+                dom.show(ui, vec![div("").child(list)], &mut Inputs::default());
+            });
+            output.textures_delta.clear();
+            dom.scroll.values().map(|scroll| scroll.y).fold(0.0, f32::max)
+        };
+        assert_eq!(show(&mut dom, 10, None), 100.0);
+        assert_eq!(show(&mut dom, 11, None), 120.0);
+        // A little above the end counts as the end, but only when something comes.
+        assert_eq!((show(&mut dom, 11, Some(50.0)), dom.is_near_end("list")), (50.0, true));
+        assert_eq!(show(&mut dom, 12, None), 140.0);
+        assert_eq!((show(&mut dom, 20, Some(10.0)), dom.is_near_end("list")), (10.0, false));
+        assert_eq!(show(&mut dom, 21, None), 10.0);
+        dom.go_to_end("list");
+        assert_eq!((show(&mut dom, 21, None), dom.is_near_end("list")), (320.0, true));
     }
 
     #[test]

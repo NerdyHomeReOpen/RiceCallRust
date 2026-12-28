@@ -35,7 +35,7 @@ pub fn view(app: &App, window: &Window, id: Id) -> El {
                     .child(
                         div("flex flex-1 flex-col min-w-0")
                             .children(notices(app, window, user, is_online_friend))
-                            .child(conversation(app, id))
+                            .child(conversation(app, window, id))
                             .child(tools(app, window, id))
                             .child(writing(app, window, id))
                             .child(div("shrink-0 h-[26px] bg-[url('/im/textad_bkg.png')] bg-size-[100%_100%]")),
@@ -143,12 +143,17 @@ fn notices(app: &App, window: &Window, user: &User, is_online_friend: bool) -> V
     rows
 }
 
-fn conversation(app: &App, id: Id) -> El {
+fn conversation(app: &App, window: &Window, id: Id) -> El {
     let conversation = app.store.direct_messages.iter().filter(|(with, _)| *with == id).map(|(_, message)| message);
-    div("flex flex-1 flex-col min-h-0 mt-[10px] ml-[5px] px-[5px] overflow-x-hidden overflow-y-scroll")
-        .stick_to_bottom()
+    let list = div("flex flex-1 flex-col min-h-0 mt-[10px] ml-[5px] px-[5px] overflow-x-hidden overflow-y-scroll")
+        .keep_at_end(messages::LIST)
         .child(messages::view(conversation, false).class("shrink-0"))
-        .child(div("shrink-0 min-h-[10px]"))
+        .child(div("shrink-0 min-h-[10px]"));
+    let unread = window.unread.view(|app, _| {
+        app.win().unread.forget();
+        app.win().dom.go_to_end(messages::LIST);
+    });
+    div("relative flex flex-1 flex-col min-h-0").child(list).children(unread.map(|el| el.class("top-[10px]")))
 }
 
 fn tools(app: &App, window: &Window, id: Id) -> El {

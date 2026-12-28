@@ -532,6 +532,17 @@ impl Shooter {
                 let text = format!("親愛的使用者您好：\n\n\u{3000}\u{3000}感謝各位玩家的支持和喜愛。\n第二行\n\n{}", "再次感謝您多年來的支持與陪伴，".repeat(20));
                 self.app.store.servers.iter_mut().filter(|server| Some(server.id) == id).for_each(|server| server.announcement = text.clone());
             }
+            // So many messages from somebody else, in the channel and in every conversation.
+            "arrive" => {
+                let store = &mut self.app.store;
+                let message = store.messages.iter().rfind(|message| message.sender.as_ref().is_some_and(|sender| sender.id != store.user.id)).unwrap().clone();
+                for index in 0..number(1) as usize {
+                    let message = crate::data::Message { content: format!("Message {index}"), at: crate::data::time::now(), ..message.clone() };
+                    store.messages.push(message.clone());
+                    let friends: Vec<_> = store.friends.iter().map(|friend| friend.user.id).collect();
+                    store.direct_messages.extend(friends.into_iter().map(|friend| (friend, message.clone())));
+                }
+            }
             // One of everything a text can look like.
             "looks" => {
                 let sizes: String = views::emoji::TEXT_SIZES.map(|size| format!("<span style=\"font-size: {size}px\">{size}</span> ")).collect();
