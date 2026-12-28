@@ -275,7 +275,7 @@ impl App {
                 self.load_server_card(server.clone(), move |app| {
                     if let Some(live) = &mut app.store.live {
                         let id = live.ids.number(&server);
-                        app.open(Popup::ApplyMember(id));
+                        app.open(Popup::MembersOnlyServer(id));
                     }
                 });
             }

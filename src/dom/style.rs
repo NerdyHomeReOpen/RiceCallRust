@@ -15,7 +15,7 @@ use taffy::{
     AlignContent, AlignItems, Dimension, Display, FlexDirection, FlexWrap, GridTemplateComponent, LengthPercentage, LengthPercentageAuto,
     Overflow, Position, RepetitionCount, TrackSizingFunction,
     MaxTrackSizingFunction, MinTrackSizingFunction,
-    style_helpers::{TaffyGridLine as _, TaffyGridSpan as _, auto, fr, length, max_content, min_content, minmax, repeat},
+    style_helpers::{TaffyGridLine as _, TaffyGridSpan as _, auto, fit_content, fr, length, max_content, min_content, minmax, repeat},
 };
 
 use super::{components::COMPONENTS, frame::Frame};
@@ -642,6 +642,7 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
             v if v.starts_with("tl-") => (&[0], &v[3..]),
             v if v.starts_with("tr-") => (&[1], &v[3..]),
             v if v.starts_with("r-") => (&[1, 2], &v[2..]),
+            v if v.starts_with("l-") => (&[0, 3], &v[2..]),
             v => (&[0, 1, 2, 3], v),
         };
         let radius = match value {
@@ -745,6 +746,9 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
     if let Some(value) = name.strip_prefix("opacity-") {
         let opacity = value.parse::<f32>().ok()? / 100.0;
         return boxed(0, move |c| c.opacity = opacity);
+    }
+    if let Some(share) = name.strip_prefix("shrink-").and_then(|value| value.parse::<f32>().ok()) {
+        return boxed(0, move |c| c.layout.flex_shrink = share);
     }
     if let Some(value) = name.strip_prefix("z-") {
         let z: i32 = value.parse().ok()?;
@@ -873,6 +877,9 @@ fn track(value: &str) -> Option<TrackSizingFunction> {
     if let Some((low, high)) = value.strip_prefix("minmax(").and_then(|args| args.strip_suffix(')')).and_then(|args| args.split_once(',')) {
         return Some(minmax(min(low)?, max(high)?));
     }
+    if let Some(widest) = value.strip_prefix("fit-content(").and_then(|rest| rest.strip_suffix(')')) {
+        return Some(fit_content(LengthPercentage::length(len(widest)?.px)));
+    }
     // A share of the room may become smaller than its content here, unlike in CSS: the App has `minmax(0, 1fr)` nearly everywhere.
     Some(minmax(if value.ends_with("fr") { length(0.0) } else { min(value)? }, max(value)?))
 }
@@ -925,6 +932,7 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         "items-start" => |c| c.layout.align_items = AlignItems::START,
         "items-end" => |c| c.layout.align_items = AlignItems::END,
         "items-stretch" => |c| c.layout.align_items = AlignItems::STRETCH,
+        "justify-center-safe" => |c| c.layout.justify_content = AlignContent::SAFE_CENTER,
         "justify-center" => |c| c.layout.justify_content = AlignContent::CENTER,
         "justify-start" => |c| c.layout.justify_content = AlignContent::START,
         "justify-end" => |c| c.layout.justify_content = AlignContent::END,
@@ -1156,6 +1164,14 @@ mod tests {
             }
         }
         assert_eq!((style.bg_pos[0].px, style.layout.inset.top), (-26.0, LengthPercentageAuto::length(5.0)));
+    }
+
+    #[test]
+    fn a_large_number_lets_one_part_shrink_before_the_others() {
+        assert_eq!(computed("shrink-9999", &[]).layout.flex_shrink, 9999.0);
+        assert_eq!(computed("justify-center-safe", &[]).layout.justify_content, AlignContent::SAFE_CENTER);
+        let columns = computed("grid grid-cols-[fit-content(124px)_1fr]", &[]).layout.grid_template_columns;
+        assert_eq!(columns.len(), 2);
     }
 
     #[test]

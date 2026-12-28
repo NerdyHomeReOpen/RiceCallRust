@@ -16,7 +16,7 @@ pub fn badge(name: &str) -> Badge {
 fn user(id: Id, name: &str, level: u32) -> User {
     User {
         id,
-        display_id: format!("qa_user_{id:02}"),
+        display_id: (90_000_000 + id).to_string(),
         name: name.into(),
         avatar: "default/userAvatar.webp".into(),
         country: "taiwan".into(),
@@ -117,7 +117,7 @@ fn message(member: &Member, content: &str) -> Message {
 pub fn store() -> Store {
     let me = User { gender: Gender::Female, signature: "我的簽名 my signature".into(), xp: 0, ..user(10, "群主", 56) };
     let signed = |user: User| User { signature: "這是一行簽名".into(), ..user };
-    let members = vec![
+    let mut members = vec![
         member(me.clone(), SERVER_OWNER),
         member(signed(user(201, "測試成員甲", 12)), MEMBER),
         member(signed(user(202, "測試訪客乙", 12)), GUEST),
@@ -129,6 +129,14 @@ pub fn store() -> Store {
         message(&members[2], "第二則訊息，比較長一點，看它在這個寬度怎麼換行，還有第二行和上一行的距離是不是一樣，再長一點點就會換行。"),
         message(&members[4], "管理員說話"),
     ];
+
+    // They are not here now; the forms are about them.
+    let away = |member: Member| Member { channel: None, ..member };
+    members.extend([
+        away(member(user(12, "成員12", 12), MEMBER)),
+        away(member(user(11, "Very long display name 長名字的使用者", 11), MEMBER)),
+        away(Member { contribution: 17, ..member(user(33, "QA使用者33", 33), GUEST) }),
+    ]);
 
     let long_name = "Very long display name 長名字的使用者";
     let person = |id: Id, level: u32, vip: u32| User { vip, ..user(id, &format!("QA使用者{id}"), level) };
@@ -184,6 +192,7 @@ pub fn store() -> Store {
         channel_joined_at: AT,
         latency: 20,
         friends,
+        others: vec![person(31, 31, 0)],
         members,
         ..super::fake::store_of_devices()
     }

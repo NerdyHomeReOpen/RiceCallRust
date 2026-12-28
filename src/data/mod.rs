@@ -201,6 +201,8 @@ pub struct Server {
     pub online: u32,
     pub is_recommended: bool,
     pub is_official: bool,
+    /// It may use the show room.
+    pub has_show: bool,
     // The signed-in user's relation to the voice group
     pub is_owned: bool,
     pub is_recent: bool,

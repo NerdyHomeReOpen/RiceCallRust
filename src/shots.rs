@@ -106,6 +106,47 @@ const OF_APP: &[(&str, &str)] = &[
     ("float-badge", "server@move:146:457,wait:0.6,part:137:465:275:135"),
     ("float-tip", "server@favorite,part:322:275:256:70"),
     ("float-loading", "server@joining:12345678,part:296:256:308:108"),
+    ("applyFriend", "friends@popup:applyFriend:33"),
+    ("applyFriend-sent", "friends@pending:31,popup:applyFriend:31"),
+    ("applyMember", "server@popup:applyMember:1012"),
+    ("applyMember-sent", "server@applied:4,popup:applyMember:4"),
+    ("approveFriend", "server@popup:approveFriend"),
+    ("blockMember", "server@popup:blockMember:12"),
+    ("blockMember-long", "server@popup:blockMember:11"),
+    ("channelPassword", "server@popup:channelPassword:8"),
+    ("createChannel", "server@popup:createChannel"),
+    ("createFriendGroup", "server@popup:createFriendGroup"),
+    ("dialogAlert", "server@dialog:0:confirm-kick-user-from-server:測試使用者"),
+    ("dialogError", "server@dialog:1:confirm-kick-user-from-server:測試使用者"),
+    ("dialogInfo", "server@dialog:2:confirm-kick-user-from-server:測試使用者"),
+    ("dialogRemoveFriend", "server@dialog:0:confirm-delete-friend:測試好友"),
+    ("dialogSuccess", "server@dialog:3:confirm-kick-user-from-server:測試使用者"),
+    ("dialogWarning", "server@dialog:4:confirm-kick-user-from-server:測試使用者"),
+    ("editChannelName", "server@popup:editChannelName:2"),
+    ("editFriendGroupName", "server@popup:editFriendGroupName:1"),
+    ("editFriendNote", "server@popup:editFriendNote:11"),
+    ("editNickname", "server@popup:editNickname:11"),
+    ("inviteFriend", "server@popup:inviteFriend:3"),
+    ("inviteFriend-some", "server@popup:inviteFriend:3,click:80:130,click:80:160,move:-1:-1"),
+    ("inviteFriend-empty", "server@popup:inviteFriend:3,no-friends"),
+    ("inviteMember", "server@popup:inviteMember:33"),
+    ("kickMemberFromChannel", "server@popup:kickMemberFromChannel:12"),
+    ("kickMemberFromChannel-other", "server@popup:kickMemberFromChannel:12,front-window:reason:4"),
+    ("kickMemberFromServer", "server@popup:kickMemberFromServer:12"),
+    ("kickMemberFromServer-long", "server@popup:kickMemberFromServer:11"),
+    ("memberApplicationSetting", "server@popup:memberApplicationSetting:3"),
+    ("membersOnlyServer", "server@popup:membersOnlyServer:4"),
+    ("rtcDisconnect", "server@popup:rtcDisconnect"),
+    ("searchUser", "server@popup:searchUser"),
+    ("searchUser-error", "server@popup:searchUser,click:100:90,type:no_such_user_9,click:100:180,move:-1:-1,front-window:error:1"),
+    ("serverApp", "server@popup:serverApp"),
+    ("serverBroadcast", "server@popup:serverBroadcast:2"),
+    ("serverAnnouncement", "server@announcement,popup:serverAnnouncement"),
+    ("appUpdate-checking", "home@popup:appUpdate:0"),
+    ("appUpdate-downloading", "home@popup:appUpdate:1"),
+    ("appUpdate-installing", "home@popup:appUpdate:2"),
+    ("appUpdate-failed", "home@popup:appUpdate:3"),
+    ("appUpdate-failed-minor", "home@popup:appUpdate:4"),
     ("float-card", "server@move:100:409,wait:0.5,part:254:397:275:190"),
     ("float-card-badges", "server@move:100:457,wait:0.5,part:254:420:275:190"),
     ("float-card-vip", "server@move:100:481,wait:0.5,part:254:420:275:190"),
@@ -325,6 +366,37 @@ impl Shooter {
                 self.app.store.servers[0].display_id = parts[1].to_owned();
                 self.app.joining = Some((self.app.store.servers[0].id, now + 60.0));
             }
+            // A popup by its name in the App, about this person, voice group or channel.
+            "popup" => {
+                if let Some(popup) = Popup::by_name(parts[1], &self.app) {
+                    let popup = if parts.len() > 2 { popup.about(number(2) as crate::data::Id) } else { popup };
+                    self.app.open(popup);
+                }
+            }
+            // A dialog of this kind with one of the App's sentences about a name.
+            "dialog" => {
+                let kinds = [DialogKind::Alert, DialogKind::Error, DialogKind::Info, DialogKind::Success, DialogKind::Warning];
+                self.app.open(Popup::dialog(kinds[number(1) as usize], crate::i18n::tf(parts[2], &[parts[3]])));
+            }
+            // A number that the front window keeps.
+            "front-window" => {
+                let id = self.app.popups().last().map_or(0, |(window, _)| window.id);
+                if let Some(window) = self.app.window_mut(id) {
+                    window.set(parts[1].to_owned().leak(), number(2) as i64);
+                }
+            }
+            "no-friends" => self.app.store.friends.clear(),
+            "pending" => {
+                if let Some(user) = self.app.store.user_by_id(number(1) as crate::data::Id).cloned() {
+                    self.app.store.friends.push(crate::data::Friend { user, note: String::new(), relation: crate::data::Relation::Pending, is_blocked: false, group: None, server: None });
+                }
+            }
+            "applied" => drop(self.app.store.applied.insert(number(1) as crate::data::Id)),
+            "announcement" => {
+                let id = self.app.store.server;
+                let text = format!("親愛的使用者您好：\n\n\u{3000}\u{3000}感謝各位玩家的支持和喜愛。\n第二行\n\n{}", "再次感謝您多年來的支持與陪伴，".repeat(20));
+                self.app.store.servers.iter_mut().filter(|server| Some(server.id) == id).for_each(|server| server.announcement = text.clone());
+            }
             "note" => println!("{now:6.1} s  {}", parts[1..].join(":")),
             "locale" => self.app.set_locale(ctx, parts[1]),
             "set" => {
@@ -372,10 +444,16 @@ impl eframe::App for Shooter {
             self.next_scene(&ctx);
             return;
         }
-        let size = ui.max_rect().size();
         self.size = self.wanted_size();
-        if (size - self.size).abs().max_elem() > 0.5 {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.size));
+        // The system stops to draw a small window that others cover, so the window is always as large as the main one and only a part of it is saved.
+        let window = ui.max_rect().size();
+        let wanted = self.size.max(app::MAIN_SIZE);
+        let is_ready = (window - wanted).abs().max_elem() < 1.5;
+        let size = self.size;
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(0.0, 0.0), size)));
+        let ui = &mut inside;
+        if !is_ready {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(wanted));
             self.frames = 0;
         }
         self.app.now = ctx.input(|i| i.time);
@@ -423,10 +501,8 @@ impl Shooter {
     }
 
     fn save(&mut self, name: &str, image: &Arc<egui::ColorImage>) {
-        let image = match self.part {
-            Some(part) => Arc::new(image.region(&part, None)),
-            None => image.clone(),
-        };
+        let part = self.part.unwrap_or(egui::Rect::from_min_size(pos2(0.0, 0.0), self.size));
+        let image = image.region(&part, Some(image.width() as f32 / self.size.x.max(app::MAIN_SIZE.x)));
         let bytes: Vec<u8> = image.pixels().iter().flat_map(|pixel| pixel.to_array()).collect();
         let [width, height] = image.resolution().map(|side| side as u32);
         let path = self.folder.join(format!("{name}.png"));

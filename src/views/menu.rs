@@ -412,7 +412,7 @@ fn vip_card(member: &Member, role: &str) -> El {
                                     .child(div("text-text-color-quaternary").text(format!("{} {} ({}/{})", t("level"), user.level, user.xp, user.required_xp)))
                                     .child(
                                         div("h-[5px] bg-xp-bar-track border border-xp-bar-border rounded-[2.5px]")
-                                            .child(div("h-full bg-xp-bar-fill rounded-[2px]").w_percent(user.xp as f32 / user.required_xp as f32)),
+                                            .child(div("h-full bg-xp-bar-fill rounded-[2px]").w_share(user.xp as f32 / user.required_xp as f32)),
                                     ),
                             ),
                     ),

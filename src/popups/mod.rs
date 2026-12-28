@@ -22,6 +22,8 @@ use std::rc::Rc;
 
 use eframe::egui::{Context, Vec2, vec2};
 
+pub use forms::Update;
+
 use crate::{
     app::{App, Window, close},
     data::Id,
@@ -56,7 +58,7 @@ impl PartialEq for Dialog {
 #[derive(Clone, PartialEq)]
 pub enum Popup {
     AboutUs,
-    AppUpdate,
+    AppUpdate(Update),
     ApplyFriend(Id),
     ApplyMember(Id),
     ApproveFriend(Id),
@@ -84,8 +86,11 @@ pub enum Popup {
     KickFromServer(Id),
     MemberApplicationSetting(Id),
     MemberInvitation,
+    /// Why a guest cannot enter this voice group.
+    MembersOnlyServer(Id),
     NetworkDiagnosis,
-    RtcDisconnect,
+    /// How often the connection for voice broke.
+    RtcDisconnect(u32),
     SearchUser,
     ServerAnnouncement,
     ServerApp,
@@ -163,7 +168,7 @@ impl Popup {
     fn config(&self) -> (&'static str, Vec2, &'static str) {
         match self {
             Self::AboutUs => ("aboutUs", vec2(480.0, 442.0), "about-ricecall"),
-            Self::AppUpdate => ("appUpdate", vec2(370.0, 200.0), "app-update-title"),
+            Self::AppUpdate(_) => ("appUpdate", vec2(370.0, 200.0), "app-update-title"),
             Self::ApplyFriend(_) => ("applyFriend", vec2(468.0, 360.0), "apply-friend"),
             Self::ApplyMember(_) => ("applyMember", vec2(465.0, 295.0), "apply-member"),
             Self::ApproveFriend(_) => ("approveFriend", vec2(345.0, 199.0), "approve-friend"),
@@ -201,8 +206,9 @@ impl Popup {
             Self::KickFromServer(_) => ("kickMemberFromServer", vec2(410.0, 270.0), "kick-server"),
             Self::MemberApplicationSetting(_) => ("memberApplicationSetting", vec2(432.0, 250.0), "member-application-setting"),
             Self::MemberInvitation => ("memberInvitation", vec2(480.0, 442.0), "member-invitation"),
+            Self::MembersOnlyServer(_) => ("membersOnlyServer", vec2(370.0, 200.0), "members-only-server"),
             Self::NetworkDiagnosis => ("networkDiagnosis", vec2(400.0, 500.0), "network-diagnosis"),
-            Self::RtcDisconnect => ("rtcDisconnect", vec2(370.0, 200.0), "rtc-disconnect"),
+            Self::RtcDisconnect(_) => ("rtcDisconnect", vec2(370.0, 200.0), "rtc-disconnect"),
             Self::SearchUser => ("searchUser", vec2(370.0, 200.0), "apply-friend"),
             Self::ServerAnnouncement => ("serverAnnouncement", vec2(423.0, 283.0), "server-announcement"),
             Self::ServerApp => ("serverApp", vec2(320.0, 150.0), "server-application"),
@@ -222,7 +228,7 @@ impl Popup {
         let applicant = app.store.friend_applications.first().map_or(friend, |application| application.sender.id);
         vec![
             Self::AboutUs,
-            Self::AppUpdate,
+            Self::AppUpdate(Update::Downloading(42)),
             Self::ApplyFriend(applicant),
             Self::ApplyMember(1),
             Self::ApproveFriend(applicant),
@@ -249,8 +255,9 @@ impl Popup {
             Self::KickFromServer(member),
             Self::MemberApplicationSetting(1),
             Self::MemberInvitation,
+            Self::MembersOnlyServer(1),
             Self::NetworkDiagnosis,
-            Self::RtcDisconnect,
+            Self::RtcDisconnect(3),
             Self::SearchUser,
             Self::ServerAnnouncement,
             Self::ServerApp,
@@ -259,6 +266,37 @@ impl Popup {
             Self::SystemSetting,
             Self::UserInfo(friend),
         ]
+    }
+
+    /// The same popup about someone or something else.
+    pub fn about(self, id: Id) -> Self {
+        match self {
+            Self::ApplyFriend(_) => Self::ApplyFriend(id),
+            Self::ApplyMember(_) => Self::ApplyMember(id),
+            Self::ApproveFriend(_) => Self::ApproveFriend(id),
+            Self::BlockMember(_) => Self::BlockMember(id),
+            Self::ChannelPassword(_) => Self::ChannelPassword(id),
+            Self::ChannelSetting(_) => Self::ChannelSetting(id),
+            Self::ChatHistory(_) => Self::ChatHistory(id),
+            Self::DirectMessage(_) => Self::DirectMessage(id),
+            Self::EditChannelName(_) => Self::EditChannelName(id),
+            Self::EditFriendGroupName(_) => Self::EditFriendGroupName(id),
+            Self::EditFriendNote(_) => Self::EditFriendNote(id),
+            Self::EditNickname(_) => Self::EditNickname(id),
+            Self::InviteFriend(_) => Self::InviteFriend(id),
+            Self::InviteMember(_) => Self::InviteMember(id),
+            Self::KickFromChannel(_) => Self::KickFromChannel(id),
+            Self::KickFromServer(_) => Self::KickFromServer(id),
+            Self::MemberApplicationSetting(_) => Self::MemberApplicationSetting(id),
+            Self::MembersOnlyServer(_) => Self::MembersOnlyServer(id),
+            Self::ServerBroadcast(_) => Self::ServerBroadcast(id),
+            Self::ServerSetting(_) => Self::ServerSetting(id),
+            Self::UserInfo(_) => Self::UserInfo(id),
+            Self::AppUpdate(_) => {
+                Self::AppUpdate([Update::Checking, Update::Downloading(42), Update::Installing, Update::Failed { is_major: true }, Update::Failed { is_major: false }][id as usize % 5])
+            }
+            other => other,
+        }
     }
 
     pub fn by_name(name: &str, app: &App) -> Option<Self> {
@@ -323,7 +361,7 @@ impl Popup {
                     .child(div("shrink-0 bg-[url('/rc_logo_small.png')] bg-no-repeat bg-center bg-auto").class(if has_all_buttons { "w-[22px] h-[22px]" } else { "w-[20px] h-[20px]" }))
                     .child(div("px-[3px] truncate text-[12px]").text(self.title(app))),
             )
-            .child(window_buttons(window, has_all_buttons, !matches!(self, Self::AppUpdate)))
+            .child(window_buttons(window, has_all_buttons, !matches!(self, Self::AppUpdate(_))))
     }
 
     fn content(&self, app: &App, window: &Window) -> El {
@@ -344,7 +382,7 @@ impl Popup {
             Self::SystemSetting => system_setting::view(app, window),
             Self::DirectMessage(id) => direct_message::view(app, window, *id),
             Self::UserInfo(id) => user_info::view(app, window, *id),
-            _ => forms::view(self, app, window).unwrap_or_else(|| wrapper(div("dialog-content").text(self.config().0), vec![button("close", close)])),
+            _ => forms::view(self, app, window).unwrap_or_else(|| wrapper("", div("dialog-content").text(self.config().0), vec![button("close", close)])),
         }
     }
 }
@@ -362,9 +400,9 @@ pub fn listen(app: &mut App, ctx: &Context) {
     system_setting::listen(app, ctx);
 }
 
-/// `.popup-wrapper` with its body and the buttons at the bottom.
-fn wrapper(body: El, buttons: Vec<El>) -> El {
-    div("popup-wrapper").child(div("popup-body").child(body)).child(div("popup-footer").children(buttons))
+/// `.popup-wrapper` with its body and the buttons at the bottom; `footer` says how that part looks.
+fn wrapper(footer: &'static str, body: El, buttons: Vec<El>) -> El {
+    div("popup-wrapper").child(div("popup-body").child(body)).child(div("popup-footer").class(footer).children(buttons))
 }
 
 fn button(label: &str, act: impl FnOnce(&mut App, &Event) + 'static) -> El {
@@ -390,9 +428,10 @@ fn dialog_view(dialog: &Dialog) -> El {
     let text = if dialog.text.starts_with("message:") { t(&dialog.text) } else { dialog.text.clone() };
     let submit = dialog.on_submit.clone();
     wrapper(
+        "",
         div("dialog-content max-h-full overflow-y-auto")
             .child(dialog_icon(dialog.kind))
-            .child(div("dialog-message min-w-0").child(markdown::view(&text).class("leading-[normal]"))),
+            .child(div("dialog-message min-w-0").child(markdown::view(&text))),
         vec![
             button("confirm", move |app, _| {
                 app.close();
@@ -405,7 +444,7 @@ fn dialog_view(dialog: &Dialog) -> El {
     )
 }
 
-// images: pic_*.svg
+// images: pic_*.png
 
 #[cfg(test)]
 mod tests {

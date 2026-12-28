@@ -79,7 +79,7 @@ pub struct Window {
     /// A picture from a message that covers the window.
     pub picture: Option<String>,
     /// People or lines that are marked in a list of this window.
-    pub chosen: std::collections::BTreeSet<data::Id>,
+    pub chosen: Vec<data::Id>,
     pub draft: Draft,
     pub tables: HashMap<&'static str, TableState>,
     values: HashMap<&'static str, i64>,

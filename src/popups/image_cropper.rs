@@ -115,7 +115,7 @@ fn change(app: &mut App, event: &Event, act: impl FnOnce(&mut Crop, Pos2)) {
 }
 
 pub fn view(window: &Window, source: &Source) -> El {
-    let Draft::Crop(crop) = window.draft else { return wrapper(div("popup-content"), vec![button("close", close)]) };
+    let Draft::Crop(crop) = window.draft else { return wrapper("", div("popup-content"), vec![button("close", close)]) };
     let part = crop.part();
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
@@ -162,6 +162,7 @@ pub fn view(window: &Window, source: &Source) -> El {
 
     let source = source.clone();
     wrapper(
+        "",
         div("popup-content row items-center justify-between")
             .child(div("shrink-0 border border-text-color").child(canvas))
             .child(div("col w-auto!").child(div("input-box col w-[150px] h-[150px] p-[5px] border border-border-secondary rounded-[12px] shadow-drop").child(preview))),

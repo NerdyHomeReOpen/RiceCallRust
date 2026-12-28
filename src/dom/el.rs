@@ -415,7 +415,8 @@ impl El {
         self
     }
 
-    pub fn w_percent(mut self, value: f32) -> Self {
+    /// A part of the width of its parent, from 0 to 1.
+    pub fn w_share(mut self, value: f32) -> Self {
         self.inline.width_percent = Some(value);
         self
     }

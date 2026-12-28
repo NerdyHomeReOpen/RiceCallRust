@@ -223,6 +223,7 @@ pub fn server(ids: &mut Ids, value: &Value) -> Server {
         founded_at: seconds(&value["foundedAt"]),
         online: number(&value["online"]),
         is_recommended: value["tags"].is_string(),
+        has_show: is(&value["isShowAvailable"]),
         is_official: tags.split(',').any(|tag| tag.trim() == "official"),
         is_owned: is(&own["isOwned"]),
         is_recent: is(&own["isRecent"]),
@@ -347,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_badge_says_for_whom_and_until_when() {
-        let of = |ends: i64| badge(&json!({ "name": "a", "iconUrl": "https://x/a.png", "properties": { "displayNickname": "Rice", "showEndsAt": ends } }));
+        let of = |ends: i64| badge(&json!({ "name": "a", "properties": { "displayNickname": "Rice", "showEndsAt": ends } }));
         assert_eq!((of(1_798_229_119_545).shown_until, of(0).shown_until, of(-1).shown_until), (Some(1_798_229_119), None, None));
         assert_eq!(of(0).nickname, "Rice");
     }
