@@ -87,7 +87,10 @@ const OF_APP: &[(&str, &str)] = &[
     ("auth-environment", "change-environment"),
     ("main-home", "home"),
     ("main-personal", "personal"),
+    ("main-search", "home@found,part:63:78:220:212"),
     ("main-friend", "friends"),
+    ("main-friend-selected", "friends@click:150:285,move:-1:-1"),
+    ("main-friend-signature", "friends@click:150:285,click:600:66,move:-1:-1"),
     ("main-channel", "server"),
     ("main-channel-3col", "server@set:channelUIMode:1"),
     ("main-channel-current", "server@window:tree-current:1"),
@@ -310,6 +313,12 @@ impl Shooter {
             "notice" => {
                 let content = "維護通知\n第二行\n\n這是一段比較長的通知內容。這是一段比較長的通知內容。這是一段比較長的通知內容。\n\n[連結](https://example.com)";
                 self.app.store.notices = vec![crate::data::Notice { id: 1, content: content.to_owned() }];
+            }
+            // What the App's picture of a search shows.
+            "found" => {
+                self.app.inputs.set("home/search", "2631");
+                self.app.store.found = vec![91, 92, 93];
+                self.app.store.servers.extend(crate::data::sample::found());
             }
             "favorite" => self.app.store.favorite_added_at = Some(crate::data::time::now_ms()),
             "joining" => {

@@ -76,16 +76,20 @@ fn header(app: &App, window: &Window, is_personal: bool) -> El {
 
 fn search_bar(app: &App, window: &Window) -> El {
     let text = app.inputs.get("home/search").trim().to_lowercase();
-    let is_match = |server: &&Server| server.name.to_lowercase().contains(&text) || server.display_id.contains(&text);
-    let found: Vec<&Server> = if text.is_empty() || window.is("search-hidden") { Vec::new() } else { app.store.servers.iter().filter(is_match).collect() };
+    let found: Vec<&Server> = if text.is_empty() || window.is("search-hidden") { Vec::new() } else { app.store.found_servers(&text) };
     let exact = found.iter().copied().find(|server| server.display_id == text);
     let is_own = |server: &Server| server.is_recent || server.is_favorite || server.permission > permission::GUEST;
     let rest = |own: bool| -> Vec<&Server> { found.iter().copied().filter(|s| s.display_id != text && is_own(s) == own).collect() };
+    let quick = exact.map(|server| {
+        div("")
+            .child(div("mb-[4px] px-[9px] py-[8px] leading-[16px] text-text-color-secondary bg-floating-selected").text(tf("quick-enter-server", &[&text])))
+            .child(search_result(server))
+    });
     let group = |key: &str, servers: Vec<&Server>| {
-        div("").when(!servers.is_empty(), |el| {
-            el.child(div("h-[32px] mt-px mb-[4px] px-[9px] leading-[32px] truncate text-text-color-secondary").text(t(key))).children(servers.into_iter().map(search_result))
-        })
+        let title = div("h-[32px] mt-px mb-[4px] px-[9px] leading-[32px] truncate text-text-color-secondary").text(t(key));
+        (!servers.is_empty()).then(|| div("").child(title).children(servers.into_iter().map(search_result)))
     };
+    let groups = [quick, group("personal-exclusive", rest(true)), group("related-search", rest(false))].into_iter().flatten().enumerate();
     div("server-search-box")
         .child(
             div("flex-1 min-w-0")
@@ -115,13 +119,8 @@ fn search_bar(app: &App, window: &Window) -> El {
         .when(!found.is_empty(), |el| {
             el.child(
                 div("floating absolute top-full right-0 left-0 z-10000 w-[220px] max-h-[400px] mt-[4px] p-px overflow-y-auto bg-card-background outline-floating-border rounded-[3px] [&::-webkit-scrollbar]:hidden")
-                    .children(exact.map(|server| {
-                        div("")
-                            .child(div("mb-[4px] px-[9px] py-[8px] leading-[16px] text-text-color-secondary bg-floating-selected").text(tf("quick-enter-server", &[&text])))
-                            .child(search_result(server))
-                    }))
-                    .child(group("personal-exclusive", rest(true)))
-                    .child(group("related-search", rest(false))),
+                    // A line stands between them.
+                    .children(groups.map(|(index, group)| group.class("pb-[5px]").class_if(index > 0, "relative pt-px before:absolute before:top-0 before:right-[11px] before:left-[15px] before:h-px before:bg-event-line"))),
             )
         })
         .outside(|app, _| {

@@ -536,7 +536,7 @@ impl App {
             return;
         }
         self.read("/server/search", vec![("query", query.clone())], move |app, servers| {
-            app.store.put_all(List::OtherServers, servers);
+            app.store.set_found(servers);
             if is_entering {
                 app.enter_number(&query);
             }

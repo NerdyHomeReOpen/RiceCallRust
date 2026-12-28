@@ -403,6 +403,8 @@ pub struct Store {
     /// When a voice group became a favourite, in milliseconds, while the user is told so.
     pub favorite_added_at: Option<u128>,
     pub servers: Vec<Server>,
+    /// What the last search found, with a service.
+    pub found: Vec<Id>,
     /// The voice group and channel the user is in.
     pub server: Option<Id>,
     pub channel: Id,
@@ -453,6 +455,14 @@ impl Store {
     /// The newest notice that the user has not closed.
     pub fn shown_notice(&self) -> Option<&Notice> {
         self.notices.iter().rev().find(|notice| !self.closed_notices.contains(&notice.id))
+    }
+
+    /// The voice groups for a text in the search field, in small letters.
+    pub fn found_servers(&self, text: &str) -> Vec<&Server> {
+        if self.is_live() || !self.found.is_empty() {
+            return self.found.iter().filter_map(|id| self.server_by_id(*id)).collect();
+        }
+        self.servers.iter().filter(|server| server.name.to_lowercase().contains(text) || server.display_id.contains(text)).collect()
     }
 
     pub fn server_by_id(&self, id: Id) -> Option<&Server> {

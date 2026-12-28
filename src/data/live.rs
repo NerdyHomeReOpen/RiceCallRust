@@ -158,6 +158,13 @@ impl Store {
         }
     }
 
+    /// Keeps the answer to a search.
+    pub fn set_found(&mut self, entries: Value) {
+        let names: Vec<String> = entries.as_array().into_iter().flatten().filter_map(|entry| entry["serverId"].as_str()).map(str::to_owned).collect();
+        self.put_all(OtherServers, entries);
+        self.with_live(|store, live| store.found = names.iter().map(|name| live.ids.number(name)).collect());
+    }
+
     /// Someone who was found or who wrote, but is in none of the lists.
     pub fn remember(&mut self, user: &Value) -> Id {
         let mut id = 0;
@@ -461,6 +468,16 @@ pub mod tests {
         assert_eq!(store.shown_notice().map(|notice| notice.content.as_str()), Some("old"));
         store.closed_notices.insert(1);
         assert!(store.shown_notice().is_none());
+    }
+
+    #[test]
+    fn what_the_service_found_is_shown_as_it_is() {
+        let mut store = session();
+        store.set_found(json!([{ "serverId": "s", "name": "S" }, { "serverId": "t", "name": "T" }]));
+        let names = |found: Vec<&Server>| found.iter().map(|server| server.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(store.found_servers("no name has this")), ["S", "T"]);
+        store.set_found(json!([]));
+        assert!(store.found_servers("s").is_empty());
     }
 
     #[test]

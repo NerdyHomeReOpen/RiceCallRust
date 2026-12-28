@@ -188,3 +188,12 @@ pub fn store() -> Store {
         ..super::fake::store_of_devices()
     }
 }
+
+/// The answer to a search.
+pub fn found() -> Vec<Server> {
+    ["精準符合的群", "相關的群一", "名字很長很長很長很長很長很長的語音群"]
+        .iter()
+        .zip(91..)
+        .map(|(name, id)| Server { display_id: (2540 + id).to_string(), ..server(id, name, "") })
+        .collect()
+}
