@@ -195,11 +195,11 @@ pub fn rich(runs: Vec<Run>, classes: impl Into<Cow<'static, str>>) -> El {
 }
 
 pub fn input(key: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> El {
-    new(classes.into(), Kind::Input(InputSpec { key: key.into(), ..Default::default() }))
+    new(format!("line {}", classes.into()).into(), Kind::Input(InputSpec { key: key.into(), ..Default::default() }))
 }
 
 pub fn textarea(key: impl Into<String>, classes: impl Into<Cow<'static, str>>) -> El {
-    new(classes.into(), Kind::Input(InputSpec { key: key.into(), multiline: true, ..Default::default() }))
+    new(format!("area {}", classes.into()).into(), Kind::Input(InputSpec { key: key.into(), multiline: true, ..Default::default() }))
 }
 
 /// A drop-down list, `.select-box select` of the App.

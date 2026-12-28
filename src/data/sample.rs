@@ -4,7 +4,7 @@
 use super::{permission::*, time::now, *};
 
 /// 2026-12-28 22:52:40 in Taipei, where the pictures were taken.
-const AT: i64 = 1798469560;
+pub const AT: i64 = 1798469560;
 const HOUR: i64 = 60 * 60;
 /// Most of the pictures were taken a little earlier.
 pub const NOW: i64 = AT - 22 * 60 - 10;
@@ -74,7 +74,9 @@ fn servers() -> Vec<Server> {
 }
 
 fn channels() -> Vec<Channel> {
-    let channel = |id: Id, name: &str, category: Option<Id>| Channel { id, name: name.into(), category, bitrate: 64_000, queue_seconds: 300, guest_text_max: 2000, ..Default::default() };
+    // The numbers of the first level begin after the lobby.
+    let order = |id: Id| [0, 0, 2, 3, 1, 4, 0, 1, 5][id as usize];
+    let channel = |id: Id, name: &str, category: Option<Id>| Channel { id, name: name.into(), category, order: order(id), bitrate: 64_000, queue_seconds: 300, guest_text_max: 2000, ..Default::default() };
     vec![
         Channel { is_lobby: true, is_reception: true, ..channel(1, "大廳", None) },
         channel(4, "Test channel with a long name 頻道一", None),
@@ -179,6 +181,27 @@ pub fn crowd(is_channel: bool) -> Vec<Member> {
         }
     });
     members.collect()
+}
+
+/// The user in the pictures of the profiles.
+pub fn person(id: Id) -> User {
+    User {
+        display_id: "account2831250".into(),
+        signature: "這是一行簽名，看看它的位置 https://example.com/a".into(),
+        about: "第一行關於我的文字\n\n《目前本群已經可以開啟視訊了》".into(),
+        vip: 5,
+        ..user(id, "測試的名字六", 12)
+    }
+}
+
+/// The first `count` voice groups in the pictures of the profiles.
+pub fn shared(count: u32) -> SharedServers {
+    const NAMES: [&str; 4] = ["測試語音群", "名字很長很長很長很長很長很長的語音群", "Test voice group", "問題反應與解答"];
+    let list = |numbers: std::ops::Range<u32>| {
+        let server = |i: u32| Server { display_id: (2631 + i * 1234).to_string(), contribution: 1200 + i, permission: 2 + (i % 3) as u8, ..server(2000 + i, NAMES[i as usize % 4], "") };
+        Some(numbers.map(server).collect())
+    };
+    SharedServers { recent: list(0..count.min(4)), joined: list(0..count), favorite: list(1..count + 1) }
 }
 
 pub fn store() -> Store {

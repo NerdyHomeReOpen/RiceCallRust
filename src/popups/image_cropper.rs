@@ -12,7 +12,7 @@ use crate::{
     i18n::t,
 };
 
-const CANVAS: f32 = 400.0;
+const CANVAS: f32 = 340.0;
 const MIN_SIZE: f32 = 100.0;
 /// Width and height of the picture that comes out.
 const RESULT: u32 = 500;
@@ -97,9 +97,10 @@ pub fn choose_for_text(app: &mut App, key: &str) {
     }
 }
 
-/// An embedded picture, for the screenshot mode.
+/// A made-up picture, for the screenshot mode.
 pub fn sample() -> Source {
-    Source { picture: "skin/img_sunset_preview.jpg".into(), on_submit: Rc::new(|_, _| ()) }
+    let pixels = image::RgbaImage::from_fn(320, 200, |x, y| image::Rgba(if (80..200).contains(&x) && (40..160).contains(&y) { [255, 204, 102, 255] } else { [120, 170, 187, 255] }));
+    Source { picture: assets::add(pixels), on_submit: Rc::new(|_, _| ()) }
 }
 
 pub fn prepare(window: &mut Window, source: &Source) {
@@ -120,7 +121,7 @@ pub fn view(window: &Window, source: &Source) -> El {
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
     let picture = source.picture.clone();
-    let canvas = div("w-[400px] h-[400px]")
+    let canvas = div("w-[340px] h-[340px]")
         .paint(move |painter, rect| {
             let to_screen = |inner: Rect| inner.translate(rect.min.to_vec2());
             if let Some(texture) = assets::texture(painter.ctx(), &picture, false) {
@@ -163,9 +164,9 @@ pub fn view(window: &Window, source: &Source) -> El {
     let source = source.clone();
     wrapper(
         "",
-        div("popup-content row items-center justify-between")
+        div("popup-content row items-center justify-between py-[14px]")
             .child(div("shrink-0 border border-text-color").child(canvas))
-            .child(div("col w-auto!").child(div("input-box col w-[150px] h-[150px] p-[5px] border border-border-secondary rounded-[12px] shadow-drop").child(preview))),
+            .child(div("col w-auto!").child(div("input-box col w-[150px] h-[150px] p-[5px] bg-popup-background border border-border-secondary rounded-[12px] shadow-drop").child(preview))),
         vec![
             button("upload", move |app, _| {
                 app.close();
@@ -193,13 +194,13 @@ mod tests {
     #[test]
     fn the_square_stays_on_the_picture() {
         let mut crop = Crop::new(vec2(800.0, 400.0));
-        assert_eq!(crop.image, Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 300.0)));
-        assert_eq!(crop.square.width(), 180.0);
+        assert_eq!(crop.image, Rect::from_min_max(pos2(0.0, 85.0), pos2(340.0, 255.0)));
+        assert_eq!(crop.square.width(), 150.0);
         crop.grab = Some(pos2(200.0, 200.0));
         crop.move_to(pos2(900.0, 900.0));
         assert_eq!(crop.square.max, crop.image.max);
         crop.resize(500.0, pos2(200.0, 200.0));
-        assert_eq!(crop.square.width(), 200.0);
+        assert_eq!(crop.square.width(), 170.0);
         crop.resize(-500.0, pos2(200.0, 200.0));
         assert_eq!(crop.square.width(), MIN_SIZE);
         assert!(crop.image.contains_rect(crop.square));

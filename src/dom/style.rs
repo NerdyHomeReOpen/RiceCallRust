@@ -615,6 +615,10 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
         let columns = grid_columns(value)?;
         return boxed(0, move |c| c.layout.grid_template_columns = columns.clone());
     }
+    if let Some(count) = name.strip_prefix("grid-cols-").and_then(|value| value.parse::<usize>().ok()) {
+        let columns = vec![GridTemplateComponent::Single(track("minmax(0,1fr)")?); count];
+        return boxed(0, move |c| c.layout.grid_template_columns = columns.clone());
+    }
     if let Some(value) = bracket(name, "auto-rows-") {
         let px = len(value)?.px;
         return boxed(0, move |c| c.layout.grid_auto_rows = vec![length(px)]);
@@ -1172,6 +1176,8 @@ mod tests {
         assert_eq!(computed("justify-center-safe", &[]).layout.justify_content, AlignContent::SAFE_CENTER);
         let columns = computed("grid grid-cols-[fit-content(124px)_1fr]", &[]).layout.grid_template_columns;
         assert_eq!(columns.len(), 2);
+        let [halves, written] = ["grid grid-cols-2", "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"].map(|classes| computed(classes, &[]).layout.grid_template_columns);
+        assert_eq!((halves.len(), &halves), (2, &written));
     }
 
     #[test]

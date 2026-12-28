@@ -2,144 +2,195 @@
 
 use super::Popup;
 use crate::{
-    app::{App, Window},
-    data::{Id, Status},
-    dom::{El, div, image, textarea},
+    app::{App, Window, close},
+    data::{Id, Status, User},
+    dom::{El, Event, div, image, textarea},
     i18n::t,
     text::rich,
     views::{
-        self,
-        emoji::{self, Tools}, messages,
+        self, channel,
+        emoji::{self, Tools},
+        messages,
         widgets::{badge_grid, level_icon},
     },
 };
 
-const MAX_LENGTH: usize = 3000;
+const MAX_LENGTH: usize = 1000;
 /// The App lets the user shake the other window once in this many seconds.
 const SHAKE_COOLDOWN: f64 = 3.0;
 
+/// A line above the messages about the other user.
+const INFO_ROW: &str = "flex shrink-0 items-start h-[25px] pt-[2px] pr-[5px] pl-[10px] frame-[im/serverin_bkg.png,7_100_10_fill]";
+
 pub fn view(app: &App, window: &Window, id: Id) -> El {
     let Some(user) = app.store.user_by_id(id) else { return div("popup-wrapper") };
+    let is_online_friend = app.store.is_friend(id) && user.status != Status::Offline;
+    div("popup-wrapper").child(head(app, window, user)).child(
+        div("relative flex flex-1 flex-col min-h-0")
+            .child(div("absolute inset-x-0 -top-px h-[50px] bg-card-background frame-[im/jianbian_bkg.png,18_10_2_fill]"))
+            .child(
+                div("relative flex flex-1 min-h-0 frame-[im/normal_bkg.png,23_10_10_fill]")
+                    .child(people(app, user, is_online_friend))
+                    .child(div("shrink-0 w-px mt-[2px] bg-message-window-line"))
+                    .child(
+                        div("flex flex-1 flex-col min-w-0")
+                            .children(notices(app, window, user, is_online_friend))
+                            .child(conversation(app, id))
+                            .child(tools(app, window, id))
+                            .child(writing(app, window, id))
+                            .child(div("shrink-0 h-[26px] bg-[url('/im/textad_bkg.png')] bg-size-[100%_100%]")),
+                    ),
+            ),
+    )
+}
+
+fn head(app: &App, window: &Window, user: &User) -> El {
+    let id = user.id;
     let is_friend = app.store.is_friend(id);
     let is_blocked = app.store.friend(id).is_some_and(|friend| friend.is_blocked);
-    let is_offline = user.status == Status::Offline;
-    let is_online_friend = is_friend && !is_offline;
-    let server = app.store.friend(id).and_then(|friend| friend.server).and_then(|id| app.store.server_by_id(id));
-
-    let tool = |classes: &'static str| div("min-w-[30px] min-h-[30px] cursor-pointer bg-no-repeat bg-center bg-contain").class(classes);
-    let head = views::themed(div("flex flex-col shrink-0 items-start w-full px-[10px] pb-[5px] text-secondary-color bg-main-color bg-no-repeat bg-position-[0_-30px] bg-cover"))
-        .child(div("min-h-[20px] ml-[18px]").text(user.signature.clone()))
+    let tool = |picture: &'static str, key: &str| {
+        div("tool-button px-0! bg-no-repeat bg-center").class(if is_friend { "w-[34px] h-[34px]" } else { "w-[32px] h-[32px]" }).bg_image(picture).title(t(key))
+    };
+    let missing = |picture, key| tool(picture, key).class("disabled opacity-50");
+    let first = if is_friend { missing("im/Fileshare.png", "send-file") } else { tool("im/AddContact.png", "add-friend").click(move |app, _| app.open(Popup::ApplyFriend(id))) };
+    let block = match (is_blocked, is_friend) {
+        (true, _) => tool("im/UnblockUser.PNG", "unblock"),
+        (false, true) => tool("im/BlockUser.png", "block"),
+        (false, false) => tool("im/blacklist.png", "block"),
+    };
+    let report = div("tool-button px-0! w-[32px] h-[32px] bg-[url('/im/report.png')] bg-no-repeat bg-center").title(t("report"));
+    let buttons = div("flex gap-[5px]")
         .child(
-            div("flex gap-[5px] ml-[18px]")
-                .child(if !is_friend {
-                    tool("bg-[url('/im/AddContact.png')]").click(move |app, _| app.open(Popup::ApplyFriend(id)))
-                } else {
-                    tool(if is_blocked { "bg-[url('/im/UnblockUser.PNG')]" } else { "bg-[url('/im/BlockUser.png')]" }).click(move |app, _| app.open(Popup::block_user(app, id)))
-                })
-                .child(tool("bg-[url('/im/report.png')]").click(|_, event| views::open_url(&event.ctx, "https://ricecall.com/report?type=user"))),
-        );
+            div("flex gap-[5px]")
+                .class(if is_friend { "w-[115px]" } else { "w-[73px]" })
+                .child(first)
+                .child(block.click(move |app, _| app.open(Popup::block_user(app, id))))
+                .when(is_friend, |el| el.child(missing("im/InviteTempGroup.png", "temporary-chat"))),
+        )
+        .child(report.click(|_, event| views::open_url(&event.ctx, "https://ricecall.com/report?type=user")));
+    let window_button = |picture: &'static str, key: &str, act: fn(&mut App, &Event)| {
+        div("shrink-0 w-[19px] h-[19px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-19px_0] active:bg-position-[-38px_0]").bg_image(picture).title(t(key)).click(act)
+    };
+    let (size_picture, size_key) = if window.is_maximized { ("im/icon_Restore.png", "restore") } else { ("im/icon_Maxsize.png", "maximize") };
+    views::themed(div(
+        "relative flex shrink-0 gap-[2px] items-start h-[90px] pt-[8px] pl-[10px] overflow-hidden text-title-color bg-main-color bg-no-repeat bg-position-[0_0] bg-cover",
+    ))
+    .window_drag()
+    .child(div("shrink-0 w-[14px] h-[14px] mt-[6px] bg-[url('/im/chat.png')] bg-no-repeat"))
+    .child(
+        div("flex-1 min-w-0")
+            .child(div("h-[23px] mr-[84px] truncate text-[14px] font-bold leading-[23px]").text(user.name.clone()))
+            .child(div("h-[22px] mr-[10px] truncate leading-[22px]").text(user.signature.clone()))
+            .child(buttons),
+    )
+    .child(
+        div("absolute top-[6px] right-[7px] flex gap-[5px]")
+            .child(window_button("im/icon_Minsize.png", "minimize", views::minimize))
+            .child(window_button(size_picture, size_key, views::toggle_maximized))
+            .child(window_button("im/icon_Close.png", "close", close)),
+    )
+}
 
-    let portrait = |avatar: &str, id: Id| {
-        div("relative w-[100px] h-[100px] m-[10px] cursor-pointer")
-            .child(image(avatar.to_owned(), "w-[100px] h-[100px]"))
-            .child(div("absolute -top-[10px] -left-[10px] z-1 w-[120px] h-[120px] bg-[url('/im/logoframe.png')] bg-no-repeat bg-center bg-cover"))
+fn people(app: &App, user: &User, is_online_friend: bool) -> El {
+    let portrait = |user: &User| {
+        let id = user.id;
+        div("shrink-0 w-[120px] h-[120px] p-[10px] cursor-pointer bg-[url('/im/logoframe.png')] bg-no-repeat")
+            .child(image(user.avatar.clone(), "w-[100px] h-[100px]"))
             .click(move |app, _| app.open(Popup::UserInfo(id)))
     };
-    let people = div("flex flex-col shrink-0 items-center justify-between w-fit h-full p-[10px] border-r border-border")
+    let badges = || [div("shrink-0 w-px h-[14px] mr-[5px] ml-[7px] bg-[url('/im/vsplitter.png')]"), badge_grid(user, 13)];
+    div("flex shrink-0 flex-col justify-between w-[140px] pt-[10px] px-[10px] pb-[11px]")
         .child(
             div("flex flex-col gap-[5px]")
-                .child(portrait(&user.avatar, id).class_if(!is_online_friend, "grayscale"))
-                .when(user.vip > 0, |el| el.child(div("vip-icon-big").bg_image(format!("channel/icon_vip{}.gif", user.vip.min(5)))))
-                .child(
-                    div("flex flex-nowrap w-[120px]")
-                        .child(level_icon(user, false))
-                        .when(!user.badges.is_empty(), |el| el.child(div("w-[2px] h-[15px] mx-[10px] shrink-0 bg-[url('/mf_spliter.png')] bg-cover")))
-                        .child(badge_grid(user, 13)),
-                ),
+                .child(portrait(user).class_if(!is_online_friend, "grayscale"))
+                .when(user.vip > 0, |el| el.child(div("vip-icon-big h-[16px] ml-[8px]").bg_image(format!("channel/icon_vip{}.gif", user.vip.min(5)))))
+                .child(div("flex w-[120px] min-h-[65px] pl-[8px]").child(level_icon(user, false)).when(!user.badges.is_empty(), |el| el.children(badges()))),
         )
-        .child(portrait(&app.store.user.avatar, app.store.user.id));
+        .child(portrait(&app.store.user))
+}
 
-    let bar = || {
-        div("relative flex items-center w-full h-[22px]")
-            .child(div("absolute -bottom-px left-0 w-full h-[22px] bg-[url('/im/serverin_bkg.png')] bg-no-repeat bg-center bg-contain"))
-    };
-    let notices = div("relative shrink-0")
-        .when(is_online_friend, |el| {
-            el.children(server.map(|server| {
-                let id = server.id;
-                bar()
-                    .class("group cursor-pointer")
-                    .child(div("min-w-[14px] min-h-[14px] ml-[10px] bg-no-repeat bg-position-[0_0] bg-contain bg-[url('/im/server_in.png')]"))
-                    .child(div("w-full ml-[5px] group-hover:underline").text(server.name.clone()))
-                    .click(move |app, _| app.join_server(id))
-            }))
-        })
-        .when(!is_online_friend, |el| el.child(bar().child(div("w-full ml-[5px]").text(t(if is_friend { "non-online-message" } else { "non-friend-message" })))))
-        .when(user.is_verified, |el| {
-            el.child(
-                bar()
-                    .child(div("w-[17px] h-[16px] ml-[10px] bg-[url('/official.png')] bg-no-repeat bg-center bg-cover"))
-                    .child(div("ml-[5px] text-text-color-quaternary").text(t("official-title")))
-                    .child(div("ml-[10px] text-text-official").text(t("is-official"))),
-            )
-        });
-
-    let is_resting = app.now < window.get("shake-again") as f64;
-    let button = |classes: &'static str| div("min-w-[18px] min-h-[18px] mr-[10px] cursor-pointer bg-position-[0_0]").class(classes);
-    let toolbar = div("flex justify-between shrink-0 w-full min-h-[30px] bg-[url('/tool_bkg.svg')] bg-no-repeat bg-position-[0_0] bg-cover border-y border-border")
-        .child(
-            div("flex items-center ml-[5px]")
-                .child(button("bg-[url('/FaceButton.png')]").click(|app, event| {
-                    let picker = emoji::Picker::new(Tools::Font, app.win().key("message"));
-                    app.win().menu = Some(views::menu::Menu::emoji(event, true, picker));
-                }))
-                .child(button("bg-[url('/ScreenShot.png')]").click(|app, _| {
-                    let key = app.win().key("message");
-                    super::image_cropper::choose_for_text(app, &key);
-                }))
-                .child(button("bg-[url('/im/Nudge.png')]").class_if(!is_friend || is_resting, "disabled").click(move |app, _| {
-                    let again = app.now + SHAKE_COOLDOWN;
-                    app.win().set("shake-again", again.ceil() as i64);
-                    app.store.shake(id);
-                    if !app.store.is_live() {
-                        app.shake(id);
-                    }
-                })),
-        )
-        .child(
-            div("flex items-center ml-[5px]").child(
-                div("flex items-center h-full mr-[15px] cursor-pointer")
-                    .child(div("min-w-[18px] min-h-[18px] mr-[3px] bg-[url('/im/history.png')] bg-no-repeat bg-position-[0_0] bg-contain"))
-                    .text(t("message-history"))
-                    .click(move |app, _| app.open(Popup::ChatHistory(id))),
-            ),
+fn notices(app: &App, window: &Window, user: &User, is_online_friend: bool) -> Vec<El> {
+    let friend = app.store.friend(user.id);
+    let server = friend.filter(|_| is_online_friend).and_then(|friend| friend.server).and_then(|id| app.store.server_by_id(id));
+    let mut rows = Vec::new();
+    if let Some(server) = server {
+        let id = server.id;
+        rows.push(
+            div(INFO_ROW)
+                .class("gap-[7px]")
+                .child(div("shrink-0 w-[12px] h-[12px] mt-[3px] bg-[url('/im/server_in.png')] bg-no-repeat"))
+                .child(div("mr-[60px] min-w-0 truncate leading-[20px] cursor-pointer hover:underline").text(server.name.clone()).click(move |app, _| app.join_server(id))),
         );
+    }
+    if !is_online_friend && !window.is("notice-closed") {
+        let text = t(if app.store.is_friend(user.id) { "non-online-message" } else { "non-friend-message" });
+        let closing = div("shrink-0 w-[11px] h-[10px] mt-[2px] cursor-pointer bg-[url('/im/FileClose.png')] bg-no-repeat bg-position-[0_0] hover:bg-position-[-11px_0]");
+        rows.push(
+            div("flex shrink-0 gap-[5px] items-start min-h-[28px] pt-[10px] px-[5px] pb-[2px] text-text-color-secondary")
+                .child(div("flex-1 min-w-0 leading-[16px]").text(text))
+                .child(closing.title(t("close")).click(|app, _| app.win().set("notice-closed", 1))),
+        );
+    }
+    if user.is_verified {
+        rows.push(
+            div(INFO_ROW)
+                .class("gap-[5px]")
+                .child(div("shrink-0 w-[17px] h-[16px] mt-px bg-[url('/official.png')] bg-no-repeat bg-center bg-cover"))
+                .child(div("shrink-0 leading-[20px] text-text-color-quaternary").text(t("official-title")))
+                .child(div("ml-[5px] min-w-0 truncate leading-[20px] text-text-official").text(t("is-official"))),
+        );
+    }
+    rows
+}
 
+fn conversation(app: &App, id: Id) -> El {
+    let conversation = app.store.direct_messages.iter().filter(|(with, _)| *with == id).map(|(_, message)| message);
+    div("flex flex-1 flex-col min-h-0 mt-[10px] ml-[5px] px-[5px] overflow-x-hidden overflow-y-scroll")
+        .stick_to_bottom()
+        .child(messages::view(conversation, false).class("shrink-0"))
+        .child(div("shrink-0 min-h-[10px]"))
+}
+
+fn tools(app: &App, window: &Window, id: Id) -> El {
+    let button = |icon: &'static str| div("message-tool-button before:w-[18px] before:h-[18px]").class(icon);
+    let can_shake = app.store.is_friend(id) && app.now >= window.get("shake-again") as f64;
+    div("flex shrink-0 gap-[5px] h-[26px] pt-[2px] pr-[10px] pl-[8px] frame-[im/font-bar.png,1_2_1_300_fill]")
+        .child(button("before:bg-[url('/FontButton.png')] disabled").title(t("font")))
+        .child(emoji::opens(button("before:bg-[url('/FaceButton.png')]"), true, Tools::Font, window.key("message")))
+        .child(button("before:bg-[url('/ScreenShot.png')]").click(|app, _| {
+            let key = app.win().key("message");
+            super::image_cropper::choose_for_text(app, &key);
+        }))
+        .child(button("before:w-[16px]! before:h-[16px]! before:bg-[url('/im/Nudge.png')]").class_if(!can_shake, "disabled").click(move |app, _| {
+            let again = app.now + SHAKE_COOLDOWN;
+            app.win().set("shake-again", again.ceil() as i64);
+            app.store.shake(id);
+            if !app.store.is_live() {
+                app.shake(id);
+            }
+        }))
+        .child(
+            div("message-tool-button gap-[5px] w-auto h-[24px] px-[4px] ml-auto text-text-toolbar hover:text-text-color-secondary")
+                .child(div("shrink-0 w-[18px] h-[18px] bg-[url('/im/history.png')]"))
+                .child(div("").text(t("message-history")))
+                .click(move |app, _| app.open(Popup::ChatHistory(id))),
+        )
+}
+
+fn writing(app: &App, window: &Window, id: Id) -> El {
     let key = window.key("message");
     let is_too_long = rich::length(app.inputs.get(&key)) > MAX_LENGTH;
-    let conversation = app.store.direct_messages.iter().filter(|(with, _)| *with == id).map(|(_, message)| message);
-    div("popup-wrapper").child(head).child(
-        div("popup-body").child(people).child(
-            div("flex flex-1 flex-col min-w-0 min-h-0")
-                .child(notices)
-                .child(
-                    div("flex flex-1 flex-col min-h-0 pt-[10px] px-[10px] overflow-x-hidden overflow-y-scroll")
-                        .stick_to_bottom()
-                        .child(messages::view(conversation, false).class("shrink-0"))
-                        .child(div("min-h-[10px]")),
-                )
-                .child(
-                    div("flex flex-col shrink-0 w-full h-[150px] overflow-hidden").child(toolbar).child(
-                        textarea(key, "flex-1 w-full p-[8px] leading-[1.5] break-all").styled().class_if(is_too_long, "border border-text-warning").enter(move |app, _| {
-                            let key = app.win().key("message");
-                            let chars = app.inputs.rich(&key);
-                            if !is_too_long && !chars.is_empty() {
-                                app.store.send_direct_message(id, &rich::to_html(&chars));
-                                app.inputs.set(key, "");
-                            }
-                        }),
-                    ),
-                ),
-        ),
-    )
+    let can_send = !is_too_long && !app.inputs.rich(&key).is_empty();
+    let send = move |app: &mut App, _: &Event| {
+        let key = app.win().key("message");
+        if can_send {
+            let text = rich::to_html(&app.inputs.rich(&key));
+            app.store.send_direct_message(id, &text);
+            app.inputs.set(key.clone(), "");
+        }
+        app.inputs.focus(&key);
+    };
+    div("flex shrink-0 gap-[5px] h-[91px] py-[3px] pr-[10px] frame-[im/input_bkg.png,10_fill]")
+        .child(textarea(key, "flex-1 min-w-0 px-[8px] py-[5px] leading-[1.5] break-all").styled().class_if(is_too_long, "border border-text-warning").enter(send))
+        .child(channel::send_button(can_send).class("self-center mr-[-2px]").click(send))
 }

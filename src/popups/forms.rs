@@ -12,9 +12,6 @@ use crate::{
     },
 };
 
-pub const FIELD: &str = "field";
-pub const AREA: &str = "field";
-
 /// The most characters of the text with an application or an invitation.
 const NOTE_MAX: usize = 200;
 

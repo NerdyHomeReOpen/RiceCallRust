@@ -1,6 +1,6 @@
 //! Two steps to a new voice group: its type, then its picture, name and slogan.
 
-use super::{button, button_if, image_cropper, forms::FIELD, parts::LOCKED};
+use super::{button, button_if, image_cropper};
 use crate::{
     app::{App, Window, close},
     data::ServerKind,
@@ -18,33 +18,36 @@ fn max_owned(level: u32) -> usize {
 pub fn view(app: &App, window: &Window) -> El {
     let owned = app.store.servers.iter().filter(|server| server.is_owned).count();
     let remaining = max_owned(app.store.user.level).saturating_sub(owned);
-    let step = window.get("step");
-    let tab = |index: i64, key: &str| div("popup-tab").class_if(step == index, "popup-tab-active").text(t(key));
-    let tabs = div("popup-tabs").child(tab(0, "select-server-type")).child(tab(1, "fill-info"));
-    let (body, buttons) = if step == 0 {
+    let is_first = window.get("step") == 0;
+    let steps = div("popup-steps")
+        .child(div("popup-step min-w-[132px]").text(t("select-server-type")))
+        .when(!is_first, |el| el.child(div("popup-step min-w-[98px]").text(t("fill-info"))));
+    let (body, buttons) = if is_first {
         (choose_kind(remaining), vec![button("cancel", close)])
     } else {
         let can_submit = remaining > 0 && !app.inputs.get(&window.key("name")).trim().is_empty();
         let previous = button("previous", |app, _| app.win().set("step", 0));
         (fill_in(app, window), vec![previous, button_if(can_submit, "confirm", |app, _| submit(app)), button("cancel", close)])
     };
-    div("popup-wrapper").child(tabs).child(div("popup-body").child(body)).child(div("popup-footer").children(buttons))
+    let buttons = buttons.into_iter().map(|button| button.class("min-w-[70px]"));
+    div("popup-wrapper").child(steps).child(body).child(div("popup-footer h-[37px] px-[15px]").children(buttons))
 }
 
 fn choose_kind(remaining: usize) -> El {
-    let choice = "w-1/2 p-[10px] text-center cursor-pointer bg-button-background border border-border rounded-[4px] hover:bg-hover active:bg-selected";
-    div("flex flex-col justify-center w-full h-full p-[15px]")
+    let kinds = KINDS.into_iter().enumerate().map(|(index, kind)| {
+        button(kind.key(), move |app, _| {
+            app.win().set("kind", index as i64);
+            app.win().set("step", 1);
+        })
+        .class("w-full h-[33px]")
+    });
+    div("popup-body flex-col")
         .child(
-            div("p-[8px] mb-[15px] text-[12px] text-text-color-quaternary bg-notification-toaster-background border border-notification-toaster-border")
+            div("shrink-0 px-[8px] py-[6px] m-[20px] leading-[16px] text-text-color-quaternary bg-popup-tip border border-popup-tip-border")
                 .text(tf("remaining-server", &[&remaining.to_string()])),
         )
-        .child(div("font-bold text-text-color-quaternary").text(t("please-select-server-type")))
-        .child(div("flex flex-col gap-[10px] items-center p-[30px]").children(KINDS.into_iter().enumerate().map(|(index, kind)| {
-            div(choice).text(t(kind.key())).click(move |app, _| {
-                app.win().set("kind", index as i64);
-                app.win().set("step", 1);
-            })
-        })))
+        .child(div("flex shrink-0 items-center h-[50px] px-[30px] text-[14px] font-bold text-text-popup-question").text(t("please-select-server-type")))
+        .child(div("flex flex-col gap-[15px] w-[216px] mt-[10px] ml-[130px]").children(kinds))
 }
 
 fn avatar(app: &App, window: &Window) -> String {
@@ -55,21 +58,28 @@ fn avatar(app: &App, window: &Window) -> String {
 }
 
 fn fill_in(app: &App, window: &Window) -> El {
-    let row = |key: &str, field: El| div("input-box row").child(div("label w-[100px]").text(t(key))).child(field);
-    let field = |name: &str, hint: &str, max: usize| input(window.key(name), FIELD).placeholder(t(hint)).max_len(max);
+    let label = |key: &str, classes: &'static str| div("flex shrink-0 items-center h-[25px] text-text-color-secondary").class(classes).text(t(key));
+    let field = |name: &str, max: usize| input(window.key(name), "field shrink-0 w-[390px] h-[24px] px-[4px]").max_len(max);
+    let hint = |key: &str| div("shrink-0 py-[2px] leading-[16px] text-text-color-quaternary").text(t(key));
+    let kind = KINDS[window.get("kind") as usize].key();
     let key = window.key("avatar");
-    div("flex flex-col justify-evenly w-full h-full p-[15px]")
+    div("popup-body flex-col px-[20px] pt-[20px]")
         .child(
-            div("flex flex-col items-center justify-center w-full h-auto")
-                .child(image(avatar(app, window), "w-[100px] h-[100px]"))
-                .child(button("upload-avatar", move |app, _| image_cropper::choose(app, move |app, name| app.inputs.set(key.clone(), name))).class("mt-[10px]")),
+            div("flex shrink-0 gap-[15px] items-center")
+                .child(image(avatar(app, window), "w-[64px] h-[64px]"))
+                .child(button("upload-avatar", move |app, _| image_cropper::choose(app, move |app, name| app.inputs.set(key.clone(), name)))),
         )
         .child(
-            div("col")
-                .child(row("server-type", div(LOCKED).class("flex items-center text-text-color-quinary").text(t(KINDS[window.get("kind") as usize].key()))))
-                .child(row("server-name", field("name", "server-name-placeholder", 32)))
-                .child(row("server-slogan", field("slogan", "server-slogan-placeholder", 100))),
+            div("flex shrink-0 gap-[10px] items-center h-[25px] mt-[10px]")
+                .child(div("text-text-color-secondary").text(t("server-type")))
+                .child(div("text-text-color-quaternary").text(t(kind))),
         )
+        .child(label("server-name", "mt-[17px]"))
+        .child(field("name", 32))
+        .child(hint("server-name-placeholder"))
+        .child(label("server-slogan", "mt-[20px]"))
+        .child(field("slogan", 100))
+        .child(hint("server-slogan-placeholder"))
 }
 
 fn submit(app: &mut App) {
@@ -78,8 +88,7 @@ fn submit(app: &mut App) {
         let key = app.win().key(name);
         app.inputs.get(&key).trim().to_owned()
     });
-    let window = app.win().key("avatar");
-    let avatar = Some(app.inputs.get(&window)).filter(|name| !name.is_empty()).unwrap_or("default/serverAvatar.webp").to_owned();
+    let avatar = avatar(app, app.window());
     app.store.create_server(name, slogan, kind, avatar);
     app.close();
 }

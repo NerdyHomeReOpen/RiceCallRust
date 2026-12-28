@@ -1,10 +1,10 @@
 //! Who came, went and moved in the voice group.
 
-use super::{Popup, parts::search};
+use super::Popup;
 use crate::{
     app::{App, Window},
     data::{ChannelEvent, EventKind, Id, time},
-    dom::{El, div},
+    dom::{El, div, input},
     i18n::{t, tf},
     views::{
         self,
@@ -26,35 +26,25 @@ pub fn view(app: &App, window: &Window) -> El {
     let mut events: Vec<&ChannelEvent> = app.store.channel_events.iter().filter(is_wanted).collect();
     events.sort_by_key(|event| std::cmp::Reverse(event.at));
 
-    let tab = |key: &str, is_open: bool, value: i64| {
-        div("relative z-1 flex items-center justify-center p-[8px] text-center cursor-pointer")
-            .class(if is_open { "text-text-color-quaternary translate-y-[-1px]" } else { "text-text-color-quinary" })
-            .text(t(key))
-            .when(is_open, |el| el.child(div("absolute top-[24px] min-w-[70px] min-h-[20px] bg-[url('/channel/switch_arrow.png')] bg-no-repeat bg-position-[0_0] bg-auto")))
-            .click(move |app, _| app.win().set("all", value))
-    };
+    let tab = |key: &str, is_open: bool, value: i64| div("event-tab").class_if(is_open, "selected").text(t(key)).click(move |app, _| app.win().set("all", value));
+    let here = div("flex shrink-0 gap-[5px] items-center h-[28px] px-[15px] text-text-color-quaternary border-b border-b-event-line")
+        .child(div("shrink-0 w-[16px] h-[16px] bg-[url('/mylocation.png')]"))
+        .child(div("min-w-0 truncate").text(views::channel_name(&app.store.current_channel())));
+    let list = div("event-list").key(("events", is_all)).children(events.into_iter().map(|event| row(app, event, is_all)));
+    let tabs = div("flex shrink-0 items-end justify-center h-[43px] bg-[url('/channel/chnEventTop.png')] bg-size-[100%_100%]")
+        .child(tab("current-channel", !is_all, 0))
+        .child(div("w-px h-[20px] mb-[13px] bg-[url('/channel/spliter.png')]"))
+        .child(tab("all-channel", is_all, 1));
+    // A long placeholder makes the box wider.
+    let search = div("search-box").child(div("search-icon")).child(
+        div("flex flex-1 flex-col min-w-0 h-full")
+            .child(div("shrink-0 h-0 px-[11px] overflow-hidden whitespace-nowrap invisible").text(t("search-placeholder")))
+            .child(input(window.key("query"), "search-input w-0! min-w-full").placeholder(t("search-placeholder"))),
+    );
     div("popup-wrapper")
-        .child(
-            div("flex flex-1 items-center justify-center w-full max-h-[45px] border-b border-border")
-                .child(tab("current-channel", !is_all, 0))
-                .child(div("min-w-[2px] min-h-[16px] bg-[url('/icon_v_split.png')] bg-no-repeat bg-position-[0_0] bg-auto"))
-                .child(tab("all-channel", is_all, 1)),
-        )
-        .child(
-            div("popup-body").child(
-                div("flex flex-col w-full overflow-y-auto")
-                    .key(("events", is_all))
-                    .when(!is_all, |el| {
-                        el.child(
-                            div("sticky top-0 z-1 flex items-center justify-start shrink-0 py-[5px] px-[15px] text-text-color-quaternary bg-popup-background border-b border-text-color-octonary")
-                                .child(div("w-[16px] min-w-[16px] h-[16px] min-h-[16px] mr-[4px] bg-[url('/mylocation.png')] bg-no-repeat bg-auto"))
-                                .text(views::channel_name(&app.store.current_channel())),
-                        )
-                    })
-                    .children(events.into_iter().map(|event| row(app, event, is_all))),
-            ),
-        )
-        .child(div("popup-footer").child(search(window, "query")))
+        .child(tabs)
+        .child(div("popup-body").child(div("flex flex-1 flex-col min-w-0 bg-card-background").when(!is_all, |el| el.child(here)).child(list)))
+        .child(div("popup-footer h-[36px]").child(search))
 }
 
 /// What happened, seen from the current channel or from the whole voice group.
@@ -75,18 +65,22 @@ fn row(app: &App, event: &ChannelEvent, is_all: bool) -> El {
     let Some(member) = app.store.member(event.member) else { return div("") };
     let id = event.member;
     let (text, is_in) = action(app, event, is_all);
-    div("flex flex-row gap-[5px] items-center justify-between shrink-0 py-[5px] px-[15px] cursor-pointer border-b border-text-color-octonary hover:bg-hover")
+    // Each row has its own columns. The hidden words make them as wide as those of the other rows.
+    let words = ["join-current-channel", "leave-current-channel"].map(|key| div("whitespace-nowrap").text(t(key)));
+    let action = div("flex flex-col min-w-0")
+        .class(if is_in { "text-status-join" } else { "text-status-leave" })
+        .title(text.clone())
+        .child(div("truncate").text(text))
+        .when(!is_all, |el| el.child(div("h-0 overflow-hidden invisible").children(words)));
+    div("event-row cursor-pointer hover:bg-hover")
+        .class(if is_all { "grid-cols-[144.5px_minmax(0,1fr)_auto]" } else { "grid-cols-[minmax(99.5px,1fr)_minmax(96px,max-content)_auto]" })
         .child(
-            div("flex flex-row items-center w-[200px] shrink-0 overflow-hidden")
+            div("flex gap-[3px] items-center min-w-0")
                 .child(permission_icon(member.user.gender, member.permission))
-                .child(
-                    div("pl-[5px] truncate")
-                        .class(if member.nickname.is_some() { "text-text-nickname" } else { "text-text-color-quaternary" })
-                        .text(member.display_name()),
-                ),
+                .child(div("min-w-0 truncate").text(member.display_name())),
         )
-        .child(div("flex-1 truncate text-left").class(if is_in { "text-status-join" } else { "text-status-leave" }).title(text.clone()).text(text))
-        .child(div("text-text-color-quaternary").title(time::date_and_clock(event.at)).text(time::clock(event.at)))
+        .child(action)
+        .child(div("text-text-color-quinary").title(time::date_and_clock(event.at)).text(time::clock(event.at)))
         .menu(move |app, event| {
             let can_kick = Rights::over(app, id).can_kick_from_server;
             let items = Items::default()

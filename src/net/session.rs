@@ -614,7 +614,8 @@ impl App {
             let mut messages: Vec<_> = page["messages"].as_array().into_iter().flatten().map(|message| wire::message(&mut live.ids, message)).collect();
             messages.sort_by_key(|message| message.at);
             if app.store.history.as_ref().is_some_and(|history| history.question == question) {
-                app.store.history = Some(History { question, messages, total: page["total"].as_u64().unwrap_or(0) as usize });
+                let count = |name: &str| page[name].as_u64().unwrap_or(0) as usize;
+                app.store.history = Some(History { question, messages, total: count("total"), page_size: count("pageSize") });
             }
         });
     }

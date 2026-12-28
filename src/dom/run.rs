@@ -9,7 +9,7 @@ use std::{
 
 use eframe::egui::{
     self, Color32, Context, CornerRadius, Id, Key, KeyboardShortcut, Mesh, Modifiers, Painter, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2,
+    Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, scroll_area::ScrollBarVisibility,
     text::{CCursor, CCursorRange}, vec2,
 };
 use taffy::{AvailableSpace, Display, NodeId, Overflow, Position, TaffyTree, compute_leaf_layout};
@@ -190,11 +190,20 @@ pub struct Dom {
     scroll: HashMap<Id, Vec2>,
     bars: HashMap<Id, [bool; 2]>,
     at_bottom: HashMap<Id, bool>,
+    /// The text fields with several lines, as of the last frame.
+    areas: HashMap<Id, Area>,
     bar_drag: Option<(Id, usize, f32)>,
     open_select: Option<Id>,
     tip: Tip,
     /// Where the last frame had room for videos.
     pub places: Vec<Place>,
+}
+
+/// How far a text field is scrolled, and how far it can be.
+#[derive(Clone, Copy, Default)]
+struct Area {
+    scroll: f32,
+    scroll_max: f32,
 }
 
 /// The time the pointer rests on an element before its tooltip appears.
@@ -281,6 +290,7 @@ struct Inherited {
     opacity: f32,
     gray: bool,
     ignore_pointer: bool,
+    invisible: bool,
     group: State,
     scopes: Scopes,
 }
@@ -341,7 +351,7 @@ impl Dom {
 
     fn add_root(&mut self, tree: &mut Tree, el: El, index: usize) {
         let inherited =
-            Inherited { text: TextStyle::default(), opacity: 1.0, gray: false, ignore_pointer: false, group: State::default(), scopes: Scopes::default() };
+            Inherited { text: TextStyle::default(), opacity: 1.0, gray: false, ignore_pointer: false, invisible: false, group: State::default(), scopes: Scopes::default() };
         // Everything but the first root floats over the window and lets clicks beside it through.
         let el = if index == 0 { el } else { div("relative w-full h-full").child(el) };
         let root = self.add(tree, el, None, Id::unique("root").with(index), &inherited);
@@ -376,7 +386,7 @@ impl Dom {
             }
         };
 
-        let mut style = Computed { text: inherited.text.clone(), ..Default::default() };
+        let mut style = Computed { text: inherited.text.clone(), invisible: inherited.invisible, ..Default::default() };
         apply(&mut style, Target::Own, &rules);
         apply_inline(&mut style, &el);
         if matches!(el.kind, Kind::Image(_)) {
@@ -414,6 +424,7 @@ impl Dom {
             opacity: inherited.opacity * style.opacity,
             gray: inherited.gray || style.gray,
             ignore_pointer: inherited.ignore_pointer || style.ignore_pointer,
+            invisible: style.invisible,
             group,
             scopes: inherited.scopes | rules.scopes,
         };
@@ -422,7 +433,7 @@ impl Dom {
         let (mut before, mut after) = (None, None);
         for (exists, target, slot) in [(rules.has_before, Target::Before, &mut before), (rules.has_after, Target::After, &mut after)] {
             if exists && !is_hidden {
-                let mut pseudo = Computed { text: inherited.text.clone(), ..Default::default() };
+                let mut pseudo = Computed { text: inherited.text.clone(), invisible: inherited.invisible, ..Default::default() };
                 apply(&mut pseudo, target, &rules);
                 *slot = Some(pseudo);
             }
@@ -563,13 +574,19 @@ impl Dom {
             node.clip = clip;
             node.inner_clip = clip;
             let overflow = node.style.layout.overflow;
-            if overflow.x == Overflow::Visible && overflow.y == Overflow::Visible {
+            let is_area = matches!(node.kind, Kind::Input(InputSpec { multiline: true, .. }));
+            if overflow.x == Overflow::Visible && overflow.y == Overflow::Visible && !is_area {
                 continue;
             }
             let border = layout.border;
             let bars = layout.scrollbar_size;
             node.padding_box = Rect::from_min_max(min + vec2(border.left, border.top), min + size - vec2(border.right, border.bottom));
             node.inner_clip = clip.intersect(Rect::from_min_max(node.padding_box.min, node.padding_box.max - vec2(bars.width, bars.height)));
+            if is_area {
+                let area = self.areas.get(&node.id).copied().unwrap_or_default();
+                (node.scroll.y, node.scroll_max.y) = (area.scroll, area.scroll_max);
+                continue;
+            }
             if node.scrolls == [false; 2] {
                 continue;
             }
@@ -882,7 +899,10 @@ impl Dom {
             }
             Kind::Input(spec) => {
                 let spec = spec.clone();
-                let result = edit(ui, node, &spec, content, inputs);
+                let result = edit(ui, node, &spec, content, self.scroll.remove(&node.id).map(|scroll| scroll.y), inputs);
+                if spec.multiline {
+                    self.areas.insert(node.id, result.area);
+                }
                 if result.has_focus {
                     let mut up = Some(index);
                     while let Some(i) = up {
@@ -964,6 +984,7 @@ fn edit_id(id: Id) -> Id {
 }
 
 struct EditResult {
+    area: Area,
     has_focus: bool,
     changed: bool,
     entered: bool,
@@ -997,7 +1018,8 @@ fn look_keys(ui: &Ui, key: &str, inputs: &mut Inputs) {
     });
 }
 
-fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut Inputs) -> EditResult {
+/// `scroll` is where the scrollbar was moved to.
+fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Option<f32>, inputs: &mut Inputs) -> EditResult {
     let style = &node.style.text;
     let id = edit_id(node.id);
     if let Some((_, selection)) = inputs.caret.take_if(|(key, _)| *key == spec.key) {
@@ -1042,8 +1064,13 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
         text::shape_for_edit(ui.ctx(), text, style, width)
     };
 
+    // The scrollbar of a long text takes room from the lines.
+    let mut room = content.size();
+    if spec.multiline && layouter(ui, &*buffer, room.x).size().y + line.offset().max(0.0) > room.y + 0.5 {
+        room.x -= SCROLLBAR;
+    }
     let builder = UiBuilder::new().max_rect(place).id_salt(node.id);
-    let mut result = EditResult { has_focus: false, changed: false, entered: false };
+    let mut result = EditResult { area: Area::default(), has_focus: false, changed: false, entered: false };
     ui.scope_builder(builder, |ui| {
         ui.shrink_clip_rect(node.clip);
         ui.shrink_clip_rect(place.union(content).expand(1.0));
@@ -1059,18 +1086,21 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, inputs: &mut 
             .password(spec.password)
             .char_limit(limit)
             .desired_rows(1)
-            .desired_width(content.width());
+            .desired_width(room.x);
         let response = if spec.multiline {
             // With an Enter handler, a plain Enter submits and Shift+Enter breaks the line.
             let edit = if has_enter { edit.return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)) } else { edit };
-            egui::ScrollArea::vertical()
-                .id_salt(node.id)
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    ui.add_space(line.offset().max(0.0));
-                    ui.add(edit.min_size(content.size() - vec2(0.0, line.offset().max(0.0))))
-                })
-                .inner
+            let mut area = egui::ScrollArea::vertical().id_salt(node.id).auto_shrink(false).min_scrolled_height(0.0).max_width(room.x).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+            if let Some(scroll) = scroll {
+                area = area.vertical_scroll_offset(scroll);
+            }
+            let output = area.show(ui, |ui| {
+                ui.add_space(line.offset().max(0.0));
+                ui.add(edit.min_size(room - vec2(0.0, line.offset().max(0.0))))
+            });
+            let scroll_max = (output.content_size.y - output.inner_rect.height()).max(0.0);
+            result.area = Area { scroll: output.state.clamped_offset().y.min(scroll_max), scroll_max };
+            output.inner
         } else {
             ui.put(place.translate(vec2(0.0, line.offset())), edit)
         };
@@ -1617,6 +1647,61 @@ mod tests {
         let [vertical, horizontal] = bars("w-[200px] h-[160px]", "overflow-auto border border-border");
         assert_eq!(vertical.unwrap().0, area(87.0, 1.0, 12.0, 66.0));
         assert_eq!(horizontal.unwrap().0, area(1.0, 67.0, 86.0, 12.0));
+    }
+
+    #[test]
+    fn what_is_in_a_hidden_box_is_hidden_unless_it_says_otherwise() {
+        let ctx = Context::default();
+        let mut hidden = Vec::new();
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            let mut tree = Tree { nodes: Vec::new(), taffy: TaffyTree::new(), roots: Vec::new() };
+            let el = div("invisible").child(div("")).child(div("visible").child(div("")));
+            Dom::default().add_root(&mut tree, el, 0);
+            hidden = tree.nodes.iter().map(|node| node.style.invisible).collect();
+        });
+        output.textures_delta.clear();
+        assert_eq!(hidden, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_line_between_two_columns_can_be_grabbed_a_little_beside_it() {
+        let is_grabbed = |x: f32| {
+            let (ctx, mut dom) = (Context::default(), Dom::default());
+            let press = egui::Event::PointerButton { pos: pos2(x, 50.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+            for events in [vec![egui::Event::PointerMoved(pos2(x, 50.0))], vec![press]] {
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), events, ..Default::default() }, |ui| {
+                    let row = div("flex w-[300px] h-[200px]").child(div("w-[100px] h-full")).child(div("resize-handle min-w-px").drag(|_, _| {})).child(div("flex-1 h-full"));
+                    dom.show(ui, vec![row], &mut Inputs::default());
+                });
+                output.textures_delta.clear();
+            }
+            dom.dragging.is_some()
+        };
+        assert_eq!([98.0, 100.0, 104.0, 107.0].map(is_grabbed), [false, true, true, false]);
+    }
+
+    #[test]
+    fn a_long_text_field_scrolls_by_its_own_bar() {
+        let (ctx, mut dom, mut inputs) = (Context::default(), Dom::default(), Inputs::default());
+        inputs.set("a", vec!["line"; 30].join("\n"));
+        let mut frame = |events: Vec<egui::Event>| {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                dom.show(ui, vec![div("").child(crate::dom::textarea("a", "w-[100px] h-[40px] leading-[20px]"))], &mut inputs);
+            });
+            output.textures_delta.clear();
+            dom.areas.values().next().map(|area| (area.scroll, area.scroll_max))
+        };
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(Vec::new());
+        let (scroll, most) = frame(Vec::new()).unwrap();
+        assert_eq!(scroll, 0.0);
+        // The 30 lines without the 40 pixels that are shown, and at most 2 pixels above the first line.
+        assert!((560.0..=562.0).contains(&most), "{most}");
+        frame(vec![egui::Event::PointerMoved(pos2(94.0, 3.0)), press(pos2(94.0, 3.0), true)]);
+        frame(vec![egui::Event::PointerMoved(pos2(94.0, 39.0))]);
+        frame(vec![press(pos2(94.0, 39.0), false)]);
+        assert_eq!(frame(Vec::new()), Some((most, most)));
     }
 
     #[test]

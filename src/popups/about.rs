@@ -13,42 +13,29 @@ use crate::{
 pub fn view(app: &App, window: &Window) -> El {
     let link = |key: &str, url: &'static str| div("link-text").text(t(key)).click(move |_, event| views::open_url(&event.ctx, url));
     let is_hidden = window.is("hide-next-time");
-    div("popup-wrapper")
+    let line = || div("flex shrink-0 items-center h-[20px]");
+    let statement = div("w-full p-[9px] overflow-y-auto")
+        .child(markdown::view(&t("readme")))
+        .child(div("mt-[16px]").text(format!("{}:", t("team-members"))))
+        .children(app.store.staff.iter().map(staff_card));
+    let body = div("flex flex-1 flex-col min-h-0 px-[30px] pt-[36px] pb-[20px] bg-popup-page")
+        .child(div("shrink-0 self-center w-[226px] h-[54px] bg-[url('/login_logo.png')]"))
+        .child(line().class("mt-[16px] font-bold").text(format!("RiceCall v{}", env!("CARGO_PKG_VERSION"))))
+        .child(line().text(format!("COPYRIGHT @ {} ricecall.com ,ALL RIGHTS RESERVED.", time::today().0)))
         .child(
-            div("popup-body").child(
-                div("popup-content gap-[10px] justify-start")
-                    .child(div("self-center min-w-[226px] min-h-[54px] bg-[url('/login_logo.png')] bg-no-repeat bg-center bg-cover"))
-                    .child(
-                        div("flex flex-col items-start justify-center w-full shrink-0")
-                            .child(div("w-full pb-[5px] font-bold text-center").text(format!("RiceCall v{}", env!("CARGO_PKG_VERSION"))))
-                            .child(div("w-full pb-[5px] text-center").text(format!("COPYRIGHT @ {} ricecall.com ,ALL RIGHTS RESERVED.", time::today().0)))
-                            .child(
-                                div("row self-center")
-                                    .child(link("get-help", "https://discord.com/invite/adCWzv6wwS"))
-                                    .child(link("project-repo", "https://github.com/NerdyHomeReOpen/RiceCall"))
-                                    .child(link("official-website", "https://ricecall.com")),
-                            )
-                            .child(div("mt-[16px] w-full").child(markdown::view(&t("readme")))),
-                    )
-                    .child(
-                        div("flex flex-col w-full min-h-fit shrink-0 p-[10px] border border-border")
-                            .child(div("").text(format!("{}:", t("team-members"))))
-                            .children(app.store.staff.iter().map(staff_card)),
-                    ),
-            ),
+            line()
+                .class("gap-[10px]")
+                .child(link("get-help", "https://discord.com/invite/adCWzv6wwS"))
+                .child(link("project-repo", "https://github.com/NerdyHomeReOpen/RiceCall"))
+                .child(link("official-website", views::WEBSITE)),
         )
-        .child(
-            div("popup-footer")
-                .child(
-                    div("input-box row w-fit")
-                        .child(checkbox(is_hidden, |app, _| app.win().toggle("hide-next-time")))
-                        .child(div("label").text(t("dont-show-next-time"))),
-                )
-                .child(button("close", |app, event| {
-                    app.is_disclaimer_hidden |= app.win().is("hide-next-time");
-                    close(app, event);
-                })),
-        )
+        .child(div("field flex flex-1 min-h-0 mt-[15px]").child(statement));
+    let choice = div("input-box row w-fit").child(checkbox(is_hidden, |app, _| app.win().toggle("hide-next-time"))).child(div("label").text(t("dont-show-next-time")));
+    let closing = button("close", |app, event| {
+        app.is_disclaimer_hidden |= app.win().is("hide-next-time");
+        close(app, event);
+    });
+    div("popup-wrapper").child(body).child(div("popup-footer h-[38px] pr-[30px]").child(choice).child(closing.class("min-w-[100px] h-[26px]")))
 }
 
 fn staff_card(staff: &Staff) -> El {

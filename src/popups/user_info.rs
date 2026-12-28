@@ -1,15 +1,18 @@
 //! The profile of a user: about, voice groups and, for the signed-in user, the form to change it.
 
-use super::{Popup, button, button_if, forms::FIELD, image_cropper};
+use eframe::egui::{Shape, Stroke, vec2};
+
+use super::{Popup, button, button_if, image_cropper};
 use crate::{
     app::{App, Window, close},
     data::{Gender, Id, Server, User, time},
     dom::{El, Event, div, image, input, select, textarea},
     i18n::{self, t},
+    theme,
     views::{
         self,
         emoji::{self, Tools},
-        widgets::{level_icon, permission_icon, vip_icon},
+        widgets::{self, level_icon, permission_icon, vip_icon},
     },
 };
 
@@ -61,205 +64,206 @@ fn age(birthday: (i32, u32, u32)) -> i32 {
 pub fn view(app: &App, window: &Window, id: Id) -> El {
     let Some(user) = app.store.user_by_id(id) else { return div("popup-wrapper") };
     let is_self = id == app.store.user.id;
-    let is_friend = app.store.is_friend(id);
     let tab = window.get("tab");
     let can_submit = !app.inputs.get(&window.key("name")).trim().is_empty();
-    div("popup-wrapper flex flex-col justify-between h-full min-h-0")
+    let silver = |button: El| button.class("button-silver");
+    let edit_buttons = if tab == EDIT {
+        vec![button_if(can_submit, "confirm", save).class("button-primary"), silver(button("cancel", |app, _| app.win().set("tab", ABOUT)))]
+    } else {
+        vec![silver(button("edit-profile", start_edit))]
+    };
+    let page = match tab {
+        SERVERS => servers(app, window, user),
+        EDIT => form(window),
+        _ => about(app, window, user),
+    };
+    div("popup-wrapper")
         .child(head(user, is_self, tab))
-        .when(is_self && tab != SERVERS, |el| {
-            el.child(
-                div("z-1 flex shrink-0 gap-[10px] items-center justify-end min-h-[45px] p-[10px] gradient-bar border-b border-border")
-                    .children(if tab == EDIT {
-                        vec![
-                            button_if(can_submit, "confirm", save).class("button-primary"),
-                            button("cancel", |app, _| app.win().set("tab", ABOUT)),
-                        ]
-                    } else {
-                        vec![button("edit-profile", start_edit)]
-                    }),
-            )
-        })
-        .child(div("flex flex-1 flex-col justify-start w-full min-h-0 p-[10px] overflow-y-auto").key(tab).children(match tab {
-            SERVERS => servers(app, window, user),
-            EDIT => vec![form(window)],
-            _ => about(app, user),
-        }))
+        .when(is_self && tab != SERVERS, |el| el.child(div("profile-buttons").children(edit_buttons)))
+        .child(page.key(("page", tab)))
         .child(
-            div("popup-footer")
-                .when(!is_friend && !is_self, |el| el.child(button("add-friend", move |app, _| app.open(Popup::ApplyFriend(id))).class("button-success")))
-                .child(if is_self { button("close", close) } else { button("chat", move |app, _| app.open(Popup::DirectMessage(id))) }),
+            div("profile-footer")
+                .when(!app.store.is_friend(id) && !is_self, |el| el.child(button("apply-friend", move |app, _| app.open(Popup::ApplyFriend(id))).class("button-success")))
+                .when(!is_self, |el| el.child(silver(button("chat", move |app, _| app.open(Popup::DirectMessage(id))))))
+                .child(silver(button("close", close))),
         )
 }
 
 fn head(user: &User, is_self: bool, tab: i64) -> El {
     let title_button = |classes: &'static str, act: fn(&mut App, &Event)| {
-        div("w-[14px] h-[14px] cursor-pointer bg-no-repeat bg-position-[0_0] bg-cover hover:bg-position-[-14px_0] active:bg-position-[-28px_0]").class(classes).click(act)
+        div("w-[14px] h-[14px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-14px_0] active:bg-position-[-28px_0]").class(classes).click(act)
     };
     let tab_button = |index: i64, icon: &'static str, label: &str| {
         let is_selected = tab == index || tab == EDIT && index == ABOUT;
-        div("flex gap-[5px] items-center justify-center w-1/2 h-[38px] pb-[6px] cursor-pointer bg-[url('/im/userpage_tab.png')] bg-repeat bg-auto")
-            .class(if is_selected { "bg-position-[0_-38px]" } else { "bg-position-[0_0]" })
-            .class_if(tab == EDIT, "disabled")
-            .child(div("bg-no-repeat bg-position-[0_0] bg-contain").class(icon))
-            .text(t(label))
+        div("profile-tab")
+            .class_if(is_selected, "selected")
+            // It waits while the profile is edited, but the name of the open page stays readable.
+            .class(match (tab == EDIT, is_selected) {
+                (true, true) => "pointer-events-none grayscale",
+                (true, false) => "disabled",
+                _ => "",
+            })
+            .child(div("shrink-0 bg-no-repeat").class(icon))
+            .child(div("min-w-0 truncate").text(t(label)))
             .click(move |app, _| app.win().set("tab", index))
     };
     let id = user.display_id.clone();
-    div("relative flex flex-col shrink-0 gap-[5px] items-center justify-center w-full min-h-[225px] pt-[30px] pb-[60px] text-text-inverse bg-[url('/im/wallpaper.png')] bg-cover")
+    let avatar = div("profile-avatar -ml-px").child(image(user.avatar.clone(), "w-[71px] h-[71px]"));
+    let choose = |app: &mut App, _: &Event| {
+        image_cropper::choose(app, |app, avatar| {
+            let user = User { avatar, ..app.store.user.clone() };
+            app.store.edit_user(user);
+        });
+    };
+    let name = div("flex shrink-0 gap-[3px] items-center max-w-full h-[27px] px-[20px] mt-[3px]")
+        .child(div("min-w-0 truncate text-[19px] leading-[27px]").text(user.name.clone()))
+        .when(user.vip > 0, |el| el.child(vip_icon(user.vip)))
+        .child(level_icon(user, true))
+        .when(user.is_verified, |el| el.child(div("shrink-0 w-[17px] h-[16px] bg-[url('/official.png')] bg-no-repeat bg-center bg-cover").title(t("is-official"))));
+    let facts = format!("{} . {} . {}", t(user.gender.key()), age(user.birthday).max(0), t(&format!("country:{}", user.country)));
+    let signature = div("max-w-full line-clamp-2 leading-[14px] text-center wrap-anywhere").text(user.signature.clone());
+    div("relative flex shrink-0 flex-col items-center w-full h-[255px] pt-[24px] text-text-inverse bg-[url('/im/wallpaper.png')] bg-no-repeat bg-position-[-1px_-1px]")
         .window_drag()
         .child(
-            div("absolute top-[10px] right-0 flex items-center justify-evenly w-[50px]")
+            div("absolute top-[6px] right-[7px] flex gap-[10px]")
                 .child(title_button("bg-[url('/im/btn-min.png')]", views::minimize))
                 .child(title_button("bg-[url('/im/btn-close.png')]", close)),
         )
+        .child(if is_self { avatar.class("own cursor-pointer").click(choose) } else { avatar })
+        .child(name)
+        .child(div("shrink-0 leading-[18px] cursor-pointer").text(format!("@{}", user.display_id)).click(move |_, event| event.ctx.copy_text(id)))
+        .child(div("shrink-0 leading-[20px] pl-[10px]").text(facts))
+        .child(div("flex shrink-0 items-center justify-center w-[420px] h-[28px]").child(if user.signature.is_empty() { signature } else { signature.title(user.signature.clone()) }))
         .child(
-            div("relative w-[74px] h-[74px]")
-                .class_if(is_self, "cursor-pointer hover:rounded-[3px] hover:shadow-white")
-                .child(image(user.avatar.clone(), "w-[74px] h-[74px]"))
-                .child(div("absolute -top-[7px] -left-[7px] z-1 w-[88px] h-[88px] bg-[url('/im/avatar_border.png')] bg-no-repeat bg-position-[0_0]"))
-                .when(is_self, |el| el.click(|app, _| {
-                    image_cropper::choose(app, |app, avatar| {
-                        let user = crate::data::User { avatar, ..app.store.user.clone() };
-                        app.store.edit_user(user);
-                    });
-                })),
-        )
-        .child(
-            div("row gap-[3px] mt-[5px] w-auto!")
-                .child(div("max-w-[250px] truncate text-[20px] font-bold text-text-inverse").text(user.name.clone()))
-                .when(user.vip > 0, |el| el.child(vip_icon(user.vip)))
-                .child(level_icon(user, true))
-                .when(user.is_verified, |el| el.child(div("w-[17px] h-[16px] bg-[url('/official.png')] bg-no-repeat bg-center bg-cover").title(t("is-official")))),
-        )
-        .child(div("text-text-inverse cursor-pointer").text(format!("@{}", user.display_id)).click(move |_, event| event.ctx.copy_text(id)))
-        .child(div("text-text-inverse").text(format!("{} · {} · {}", t(user.gender.key()), age(user.birthday), t(&format!("country:{}", user.country)))))
-        .child(div("max-w-[75%] text-text-inverse text-center").text(user.signature.clone()))
-        .child(
-            div("absolute left-0 bottom-0 flex w-full")
-                .child(tab_button(ABOUT, "min-w-[13px] min-h-[14px] bg-[url('/im/icon-about.png')]", "about-me"))
-                .child(tab_button(SERVERS, "min-w-[18px] min-h-[14px] bg-[url('/im/icon-group.png')]", "servers")),
+            div("absolute bottom-0 left-0 flex w-full")
+                .child(tab_button(ABOUT, "w-[13px] h-[14px] bg-[url('/im/icon-about.png')]", "about-me"))
+                .child(tab_button(SERVERS, "w-[18px] h-[14px] bg-[url('/im/icon-group.png')]", "servers"))
+                .child(
+                    div("profile-tab disabled")
+                        .child(div("shrink-0 w-[16px] h-[14px] bg-[url('/im/icon_profile_song.png')] bg-no-repeat opacity-60"))
+                        .child(div("min-w-0 truncate").text(t("songs"))),
+                ),
         )
 }
 
-fn about(app: &App, user: &User) -> Vec<El> {
-    let quote = |classes: &'static str| div("min-w-[23px] min-h-[19px] bg-no-repeat bg-cover").class(classes);
-    let mut parts = Vec::new();
-    if !user.about.is_empty() {
-        parts.push(
-            div("flex flex-1 items-center justify-between py-[10px] px-[15px] mb-[10px] text-text-color-quaternary border-b border-border")
-                .child(quote("self-start mr-[10px] bg-[url('/card/bg_left_quote.png')]"))
-                .child(div("flex flex-wrap items-center justify-start break-all").text(user.about.replace('\n', " ")))
-                .child(quote("self-end ml-[10px] bg-[url('/card/bg_right_quote.png')]")),
-        );
-    }
+fn about(app: &App, window: &Window, user: &User) -> El {
+    let quote = |classes: &'static str| div("shrink-0 w-[23px] h-[19px] bg-no-repeat").class(classes);
+    let text = || {
+        div("profile-section flex gap-[10px] px-px py-[17px] pb-[20px] mb-[3px] leading-[19px] text-text-color-quinary border-b border-profile-card-border")
+            .child(quote("bg-[url('/card/bg_left_quote.png')]"))
+            .child(div("flex-1 min-w-0 text-center whitespace-pre-wrap wrap-anywhere").text(user.about.clone()))
+            .child(quote("self-end bg-[url('/card/bg_right_quote.png')]"))
+    };
     let is_self = user.id == app.store.user.id;
-    let recent = app.store.shared_servers(user.id).recent;
-    parts.push(div("label").text(t("recent-servers")));
-    parts.push(list(recent, "not-public-recent-servers", "no-recent-servers", |server| {
-        let line = div("flex flex-row items-center")
-            .when(is_self && server.is_owned, |el| el.child(div("w-[13px] h-[15px] mr-[5px] bg-[url('/icon_creator.png')] bg-position-[0_0] bg-contain")))
-            .child(
-                div("flex items-center text-text-color-quaternary")
-                    .child(div("w-[12px] h-[12px] mr-[2px] bg-[url('/card/icon_id.jpg')] bg-no-repeat bg-position-[0_0] bg-contain"))
-                    .text(server.display_id.clone()),
-            );
-        card(server, line)
-    }));
-    parts.push(div("label").text(t("recent-earned")));
-    parts.push(div("flex gap-[2px] items-center min-h-[30px] p-[2px] bg-background-secondary border border-border").children((0..user.badges.len()).map(|index| {
-        div("flex p-[2px] border border-transparent hover:bg-hover hover:border-border hover:rounded-[2px]").child(views::widgets::badge(user, index))
-    })));
-    parts
+    let recent = list(app.store.shared_servers(user.id).recent, "not-public-recent-servers", "no-recent-servers", |server| {
+        div("")
+            .when(is_self && server.is_owned, |el| el.child(div("shrink-0 w-[13px] h-[15px] mr-[5px] bg-[url('/icon_creator.png')] bg-contain")))
+            .child(div("shrink-0 w-[12px] h-[12px] mr-[3px] bg-[url('/card/icon_id.jpg')]"))
+            .child(div("").text(server.display_id.clone()))
+    });
+    div("profile-page")
+        .when(!user.about.is_empty(), |el| el.child(text()))
+        .child(div("profile-section profile-title").text(t("recent-servers")))
+        .child(recent)
+        .child(div("profile-section profile-title").text(t("recent-earned")))
+        .child(badges(window, user))
 }
 
-fn servers(app: &App, window: &Window, user: &User) -> Vec<El> {
+/// The badges, as many as there is room for, and arrows to the others.
+fn badges(window: &Window, user: &User) -> El {
+    const PER_PAGE: usize = 13;
+    let last = user.badges.len().saturating_sub(1) / PER_PAGE;
+    let page = (window.get("badges") as usize).min(last);
+    let shown = (page * PER_PAGE..user.badges.len().min((page + 1) * PER_PAGE))
+        .map(|index| div("flex shrink-0 items-center justify-center w-[28px] h-[26px] bg-no-repeat bg-center hover:bg-[url('/card/bg_medal_icon.png')]").child(widgets::badge(user, index)));
+    let arrow = |to: Option<usize>, corners: [(f32, f32); 3]| {
+        let color = theme::color(if to.is_some() { "profile-arrow" } else { "profile-arrow-disabled" });
+        let arrow = div("flex items-center justify-center w-[14px] h-[26px]").child(div("w-[10px] h-[10px]").paint(move |painter, rect| {
+            let corners = corners.map(|(x, y)| rect.min + vec2(x, y));
+            painter.add(Shape::convex_polygon(corners.to_vec(), color, Stroke::NONE));
+        }));
+        match to {
+            Some(page) => arrow.class("cursor-pointer").click(move |app, _| app.win().set("badges", page as i64)),
+            None => arrow,
+        }
+    };
+    let arrows = || {
+        div("flex mr-[4px] ml-auto")
+            .child(arrow(page.checked_sub(1), [(10.0, 0.0), (10.0, 10.0), (0.0, 5.0)]))
+            .child(arrow((page < last).then_some(page + 1), [(0.0, 0.0), (10.0, 5.0), (0.0, 10.0)]))
+    };
+    div("profile-section flex items-center h-[34px] pl-[5px] bg-profile-card border border-profile-card-border").children(shown).when(last > 0, |el| el.child(arrows()))
+}
+
+fn servers(app: &App, window: &Window, user: &User) -> El {
     let is_favorites = window.is("favorites");
     let lists = app.store.shared_servers(user.id);
     let gender = user.gender;
-    let member_line = |server: &Server| {
-        div("flex flex-row items-center justify-between").child(permission_icon(gender, server.permission)).child(
-            div("flex items-center min-w-[30px] text-text-color-quaternary")
-                .child(div("min-w-[12px] min-h-[12px] mr-[2px] bg-[url('/card/icon_contribu.png')] bg-no-repeat bg-position-[0_0] bg-auto"))
-                .text(server.contribution.to_string()),
-        )
+    let role = |server: &Server| {
+        div("")
+            .child(permission_icon(gender, server.permission))
+            .child(div("shrink-0 w-[12px] h-[12px] mr-[2px] ml-auto bg-[url('/card/icon_contribu.png')] bg-no-repeat"))
+            .child(div("").text(server.contribution.to_string()))
     };
-    let content = if is_favorites {
-        list(lists.favorite, "not-public-favorite-servers", "no-favorite-servers", |server| card(server, member_line(server)))
+    let choice = select("plain", vec![t("joined-servers"), t("favorited-servers")], usize::from(is_favorites), |app, index| app.win().set("favorites", index as i64));
+    div("profile-page").child(div("profile-section flex mt-[8px] mb-[13px]").child(choice)).child(if is_favorites {
+        list(lists.favorite, "not-public-favorite-servers", "no-favorite-servers", role)
     } else {
-        list(lists.joined, "not-public-joined-servers", "no-joined-servers", |server| card(server, member_line(server)))
-    };
-    vec![
-        select("", vec![t("joined-servers"), t("favorited-servers")], usize::from(is_favorites), |app, index| app.win().set("favorites", index as i64)),
-        content,
-    ]
-}
-
-/// Cards of voice groups, or a line that says why there are none.
-fn list(servers: Option<Vec<Server>>, hidden_key: &str, empty_key: &str, card: impl Fn(&Server) -> El) -> El {
-    let tip = |lines: Vec<String>| {
-        div("flex flex-col items-center justify-center w-full h-[76px] text-[16px] leading-[1.2] text-text-server-tips text-center bg-[url('/card/bg_list_tips.png')] bg-no-repeat bg-center bg-auto")
-            .children(lines.into_iter().map(|line| div("").text(line)))
-    };
-    div("flex flex-row flex-wrap shrink-0 gap-[5px] items-center justify-start py-[5px] px-0").children(match servers {
-        None => vec![tip(vec![t(&format!("{hidden_key}.top")), t(&format!("{hidden_key}.bottom"))])],
-        Some(servers) if servers.is_empty() => vec![tip(vec![t(empty_key)])],
-        Some(servers) => servers.iter().map(card).collect(),
+        list(lists.joined, "not-public-joined-servers", "no-joined-servers", role)
     })
 }
 
-fn card(server: &Server, line: El) -> El {
+/// A card of a voice group with `details` below its name.
+fn card(server: &Server, details: El) -> El {
     let id = server.id;
-    // Two cards in a row of 420 px.
-    div("flex flex-row gap-[5px] items-center p-[5px] cursor-pointer bg-background-secondary border border-border")
-        .w(207.5)
-        .child(image(server.avatar.clone(), "w-[35px] h-[35px]"))
+    div("profile-card")
+        .child(image(server.avatar.clone(), "shrink-0 w-[36px] h-[36px]"))
         .child(
-            div("flex flex-1 flex-col justify-between min-h-[33px] overflow-hidden")
-                .child(div("truncate text-text-color-quaternary").text(server.name.clone()))
-                .child(line),
+            div("flex flex-1 flex-col self-start gap-[4px] min-w-0 -mt-[2px] leading-[16px]")
+                .child(div("truncate").text(server.name.clone()))
+                .child(details.class("flex items-center h-[16px] text-text-color-quinary")),
         )
         .double_click(move |app, _| app.join_server(id))
 }
 
+/// Cards of voice groups, or a line that says why there are none.
+fn list(servers: Option<Vec<Server>>, hidden_key: &str, empty_key: &str, details: impl Fn(&Server) -> El) -> El {
+    let tip = |lines: Vec<String>| div("profile-section").child(div("profile-tip").children(lines.into_iter().map(|line| div("").text(line))));
+    match servers {
+        None => tip(vec![t(&format!("{hidden_key}.top")), t(&format!("{hidden_key}.bottom"))]),
+        Some(servers) if servers.is_empty() => tip(vec![t(empty_key)]),
+        Some(servers) => div("profile-section grid grid-cols-2 gap-x-[5px] gap-y-[7px]").children(servers.iter().map(|server| card(server, details(server)))),
+    }
+}
+
 fn form(window: &Window) -> El {
-    let field = |label: &str, content: El| div("input-box col").child(div("label").text(t(label))).child(content);
+    let field = |label: &str, content: El| div("profile-field").child(div("leading-[20px]").text(t(label))).child(content);
     let (this_year, this_month, this_day) = time::today();
     let (year, month, day) = (window.get("year") as i32, window.get("month") as u32, window.get("day") as u32);
     let two_digits = |last: u32| (1..=last).map(|number| format!("{number:02}")).collect();
     // Days that are still to come cannot be chosen.
     let months = if year == this_year { this_month } else { 12 };
     let days = if (year, month) == (this_year, this_month) { this_day } else { time::days_in(year, month) };
-    div("col")
-        .child(
-            div("row")
-                .child(field("nickname", input(window.key("name"), FIELD).max_len(32)))
-                .child(field("gender", select("w-full", vec![t("male"), t("female")], window.get("gender") as usize, |app, index| app.win().set("gender", index as i64)))),
-        )
-        .child(
-            div("row")
-                .child(field(
-                    "country",
-                    select("w-full", countries().iter().map(|key| t(&format!("country:{key}"))).collect(), window.get("country") as usize, |app, index| {
-                        app.win().set("country", index as i64);
-                    }),
-                ))
-                .child(field(
-                    "birthdate",
-                    div("row")
-                        .child(select("w-full shrink", (FIRST_YEAR..=this_year).rev().map(|year| year.to_string()).collect(), (this_year - year) as usize, move |app, index| {
-                            set_birthday(app, this_year - index as i32, month, day);
-                        }))
-                        .child(select("w-full shrink", two_digits(months), month as usize - 1, move |app, index| set_birthday(app, year, index as u32 + 1, day)))
-                        .child(select("w-full shrink", two_digits(days), day as usize - 1, move |app, index| set_birthday(app, year, month, index as u32 + 1))),
-                )),
-        )
-        .child(field(
-            "signature",
-            div("relative flex items-center w-full")
-                .child(input(window.key("signature"), FIELD).class("pr-[28px]").max_len(100))
-                .child(div("absolute right-[5px]").child(emoji::button(false, Tools::None, window.key("signature")))),
-        ))
-        .child(field("about-me", textarea(window.key("about"), super::forms::AREA).class("h-[80px]").max_len(200)))
+    let birthday = div("flex gap-[3px]")
+        .child(select("w-0! flex-[78]", (FIRST_YEAR..=this_year).rev().map(|year| year.to_string()).collect(), (this_year - year) as usize, move |app, index| {
+            set_birthday(app, this_year - index as i32, month, day);
+        }))
+        .child(select("w-0! flex-[53]", two_digits(months), month as usize - 1, move |app, index| set_birthday(app, year, index as u32 + 1, day)))
+        .child(select("w-0! flex-[51]", two_digits(days), day as usize - 1, move |app, index| set_birthday(app, year, month, index as u32 + 1)));
+    let countries = countries().iter().map(|key| t(&format!("country:{key}"))).collect();
+    let signature = div("relative flex items-center")
+        .child(input(window.key("signature"), "field h-[30px]! pr-[28px]!").max_len(100))
+        .child(div("absolute right-[5px]").child(emoji::button(false, Tools::None, window.key("signature"))));
+    let about = textarea(window.key("about"), "text-box h-[51px] leading-[16px] bg-card-background border-profile-line").max_len(200);
+    div("flex-1 min-h-0 px-[19px] pt-[5px] pb-[10px] overflow-x-hidden overflow-y-auto bg-card-background").child(
+        div("grid grid-cols-[190px_190px] gap-x-[20px] gap-y-[18px] leading-[20px] text-text-color-secondary")
+            .child(field("nickname", input(window.key("name"), "field").max_len(32)))
+            .child(field("gender", select("", vec![t("male"), t("female")], window.get("gender") as usize, |app, index| app.win().set("gender", index as i64))))
+            .child(field("country", select("", countries, window.get("country") as usize, |app, index| app.win().set("country", index as i64))))
+            .child(field("birthdate", birthday))
+            .child(field("signature", signature).class("col-span-2"))
+            .child(field("about-me", about).class("col-span-2")),
+    )
 }
 
 fn set_birthday(app: &mut App, year: i32, month: u32, day: u32) {

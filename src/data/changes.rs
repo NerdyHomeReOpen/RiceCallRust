@@ -399,6 +399,10 @@ impl Store {
             channels.filter_map(|channel| Some(json!({ "serverId": live.ids.name(server), "channelId": live.ids.name(channel.id), "update": { "order": place(channel)? } }))).collect()
         });
         if !is_live {
+            let places: Vec<Option<usize>> = self.channels.iter().map(place).collect();
+            for (channel, place) in self.channels.iter_mut().zip(places) {
+                channel.order = place.unwrap_or(0) as u32;
+            }
             self.channels.sort_by_key(|channel| ids.iter().position(|id| *id == channel.id).unwrap_or(usize::MAX));
         }
     }
@@ -411,7 +415,8 @@ impl Store {
         if let Some(parent) = self.channels.iter_mut().find(|channel| Some(channel.id) == category) {
             parent.is_category = true;
         }
-        self.channels.push(Channel { id, name, category, ..Default::default() });
+        let order = self.channels.iter().filter(|channel| channel.category == category && !channel.is_lobby).map(|channel| channel.order + 1).max().unwrap_or(0);
+        self.channels.push(Channel { id, name, category, order, ..Default::default() });
     }
 
     /// Everybody inside goes to the lobby.
@@ -781,6 +786,16 @@ mod tests {
                 ("muteUserInChannel", vec![json!({ "serverId": "s", "channelId": "c1", "userId": "a", "mute": { "isTextMuted": true } })]),
             ]
         );
+    }
+
+    #[test]
+    fn channels_without_a_service_get_their_new_numbers_too() {
+        let mut store = crate::data::sample_store();
+        let numbers = |store: &Store| store.channels.iter().map(|channel| (channel.id, channel.order)).collect::<Vec<_>>();
+        store.order_channels(&[1, 2, 4, 3, 5, 7, 6, 8]);
+        assert_eq!(numbers(&store), [(1, 0), (2, 0), (4, 1), (3, 2), (5, 3), (7, 0), (6, 1), (8, 4)]);
+        store.create_channel("new".into(), Some(5));
+        assert_eq!(store.channels.last().unwrap().order, 2);
     }
 
     #[test]

@@ -137,6 +137,29 @@ const OF_APP: &[(&str, &str)] = &[
     ("memberApplicationSetting", "server@popup:memberApplicationSetting:3"),
     ("membersOnlyServer", "server@popup:membersOnlyServer:4"),
     ("rtcDisconnect", "server@popup:rtcDisconnect"),
+    ("aboutUs", "server@popup:aboutUs"),
+    ("changeTheme", "server@popup:changeTheme"),
+    ("changeTheme-palette", "server@popup:changeTheme,front-window:palette:1"),
+    ("channelEvent", "server@events:5"),
+    ("channelEvent-all", "server@events:5,front-window:all:1"),
+    ("channelEvent-empty", "server@events:0"),
+    ("editChannelOrder", "server@popup:editChannelOrder"),
+    ("chatHistory", "server@history:15"),
+    ("createServer", "server@popup:createServer"),
+    ("createServer-2", "server@popup:createServer,click:239:217,move:-1:-1"),
+    ("directMessage-friend", "server@talk:0"),
+    ("directMessage-stranger", "server@talk:1"),
+    ("directMessage-offline", "server@talk:2"),
+    ("friendVerification", "server@requests:2,popup:friendVerification"),
+    ("friendVerification-empty", "server@requests:0,popup:friendVerification"),
+    ("imageCropper", "server@popup:imageCropper"),
+    ("memberInvitation", "server@requests:2,popup:memberInvitation"),
+    ("memberInvitation-empty", "server@requests:0,popup:memberInvitation"),
+    ("userInfo", "server@profile:0"),
+    ("userInfo-edit", "server@profile:0,click:389:275,move:-1:-1"),
+    ("userInfo-hidden", "server@profile:2,front-window:tab:1"),
+    ("userInfo-other", "server@profile:3"),
+    ("userInfo-servers", "server@profile:1,front-window:tab:1"),
     ("sys-basic", "server@popup:systemSetting,front-window:tab:0"),
     ("sys-audio", "server@popup:systemSetting,front-window:tab:1"),
     ("sys-voice", "server@set:isVoiceActivated:0,popup:systemSetting,front-window:tab:2"),
@@ -411,6 +434,90 @@ impl Shooter {
                 }
             }
             "no-friends" => self.app.store.friends.clear(),
+            // What happened in the voice group; without a number nothing did.
+            "events" => {
+                use crate::data::{ChannelEvent, EventKind, Gender, Id};
+                const PEOPLE: [(&str, u8, Gender); 4] =
+                    [("組員馬力歐測試", 4, Gender::Male), ("監察天使測試", 5, Gender::Female), ("名字非常長的一位成員名字非常長的一位成員", 3, Gender::Male), ("Leo", 1, Gender::Male)];
+                let store = &mut self.app.store;
+                let (lobby, here) = (1, store.channel);
+                for (index, (name, permission, gender)) in PEOPLE.into_iter().enumerate() {
+                    let mut member = store.members[0].clone();
+                    (member.user.id, member.user.name, member.user.gender) = (6000 + index as Id, name.into(), gender);
+                    (member.permission, member.nickname, member.channel) = (permission, None, None);
+                    store.members.push(member);
+                }
+                let event = |kind, member: Id, seconds: i64, from: Option<Id>, to: Option<Id>| ChannelEvent { kind, member: 6000 + member, from, to, at: crate::data::sample::AT - seconds };
+                store.channel_events = vec![
+                    event(EventKind::Move, 0, 1, Some(lobby), Some(here)),
+                    event(EventKind::Move, 1, 8, Some(here), Some(lobby)),
+                    event(EventKind::Move, 2, 60, Some(lobby), Some(here)),
+                    event(EventKind::Leave, 3, 90, Some(here), None),
+                    event(EventKind::Join, 0, 130, None, Some(here)),
+                ];
+                store.channel_events.truncate(number(1) as usize);
+                self.app.open(Popup::ChannelEvent);
+            }
+            // The first of five pages of old messages with a user.
+            "history" => {
+                let sender = Some(crate::data::Sender { name: "群主".into(), ..self.app.store.messages.iter().find_map(|message| message.sender.clone()).unwrap() });
+                let at = crate::data::time::now() + 70 * 60;
+                let messages = (0..12).map(|i| crate::data::Message { sender: sender.clone(), at, content: format!("Message {i}"), ..self.app.store.messages[0].clone() }).collect();
+                self.app.store.history = Some(crate::data::History { messages, total: 50, page_size: 10, ..Default::default() });
+                self.app.open(Popup::ChatHistory(number(1) as crate::data::Id));
+            }
+            // A conversation with 0 a friend, 1 a stranger or 2 a friend who is away.
+            "talk" => {
+                use crate::data::{Friend, Relation, Status, User, sample};
+                const OTHER: crate::data::Id = 5000;
+                let status = if number(1) == 2.0 { Status::Offline } else { Status::Online };
+                let user = User { name: "測試好友".into(), signature: "簽名 signature 只在這裡測試".into(), vip: 0, status, ..sample::person(OTHER) };
+                let store = &mut self.app.store;
+                if number(1) == 1.0 {
+                    store.others.push(user);
+                } else {
+                    let server = store.servers.iter().find(|server| server.name == "公告測試群").map(|server| server.id);
+                    let known = store.friends[0].clone();
+                    store.friends.push(Friend { user, relation: Relation::Friend, is_blocked: false, server, ..known });
+                }
+                self.app.open(Popup::DirectMessage(OTHER));
+            }
+            // The times and the groups of the pictures.
+            "requests" => {
+                let store = &mut self.app.store;
+                let times = [crate::data::time::now() + 22 * 60 + 30, crate::data::time::now() - 77 * 60];
+                store.invitations.truncate(number(1) as usize);
+                store.friend_applications.truncate(number(1) as usize);
+                for ((application, invitation), at) in store.friend_applications.iter_mut().zip(&mut store.invitations).zip(times) {
+                    (application.at, invitation.at) = (at, at);
+                }
+                for (invitation, server) in store.invitations.iter_mut().zip(crate::data::sample::shared(2).joined.unwrap_or_default()) {
+                    invitation.server = server.id;
+                    store.servers.push(server);
+                }
+            }
+            // 0 is the user, 1 a stranger with many voice groups, 2 one who shows none, and 3 one without any.
+            "profile" => {
+                use crate::data::{SharedServers, User, sample};
+                const STRANGER: crate::data::Id = 5000;
+                let badges = |count: usize| vec![sample::badge("測試徽章"); count];
+                let kind = number(1) as u32;
+                let user = match kind {
+                    0 => User { badges: badges(13), ..sample::person(self.app.store.user.id) },
+                    1 => sample::person(STRANGER),
+                    2 => User { about: String::new(), badges: badges(30), ..sample::person(STRANGER) },
+                    _ => User { about: String::new(), signature: String::new(), vip: 0, ..sample::person(STRANGER) },
+                };
+                let shared = if kind == 2 { SharedServers::default() } else { sample::shared(if kind == 1 { 12 } else { 0 }) };
+                let id = user.id;
+                if kind == 0 {
+                    self.app.store.user = user;
+                } else {
+                    self.app.store.shared.insert(id, shared);
+                    self.app.store.others.push(user);
+                }
+                self.app.open(Popup::UserInfo(id));
+            }
             "crowd" => self.app.store.members = crate::data::sample::crowd(number(1) == 1.0),
             "pending" => {
                 if let Some(user) = self.app.store.user_by_id(number(1) as crate::data::Id).cloned() {

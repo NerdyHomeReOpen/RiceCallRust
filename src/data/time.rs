@@ -68,6 +68,13 @@ pub fn clock(at: i64) -> String {
     duration((at + OFFSET).rem_euclid(DAY))
 }
 
+/// The hour and the minute.
+pub fn minute(at: i64) -> String {
+    let mut clock = clock(at);
+    clock.truncate("00:00".len());
+    clock
+}
+
 pub fn date_and_clock(at: i64) -> String {
     format!("{} {}", date(at), clock(at))
 }

@@ -1,8 +1,6 @@
 //! Old messages with one contact or in the current channel, with a search.
 
-use std::collections::BTreeMap;
-
-use super::{Popup, forms::FIELD};
+use super::Popup;
 use crate::{
     app::{App, Window},
     data::{Friend, FriendGroup, Id, Message, Relation, time},
@@ -12,8 +10,6 @@ use crate::{
 };
 
 const DAY: i64 = 24 * 60 * 60;
-/// Messages of one sender within five minutes stand under one name.
-const GROUP_SECONDS: i64 = 5 * 60;
 /// Main Service gives this many messages in one page, the newest ones first.
 const PAGE_SIZE: usize = 100;
 const RANGES: [(i64, &str); 3] = [(7, "chat-history-last-week"), (30, "chat-history-last-month"), (90, "chat-history-last-three-months")];
@@ -64,50 +60,62 @@ pub fn view(app: &App, window: &Window) -> El {
     };
 
     let range = window.get("range") as usize;
-    let since = time::now() - RANGES[range].0 * DAY;
+    let wanted = window.get("page").max(1) as usize;
+    // The service searches and divides by itself.
+    let (shown, page, pages) = match &app.store.history {
+        Some(history) => (history.messages.iter().collect(), wanted, history.total.div_ceil(history.page_size.max(1)).max(1)),
+        None if app.store.is_live() => (Vec::new(), 1, 1),
+        None => own_page(app, window, wanted),
+    };
+    let missing = div("button disabled shrink-0 gap-[5px] min-w-0 h-[22px] px-[3px]")
+        .child(div("w-[16px] h-[16px] bg-[url('/Delete_ico.png')]"))
+        .child(div("").text(t("chat-history-delete")));
+    div("popup-wrapper").child(
+        div("flex flex-1 flex-col min-h-0 pb-[2px] frame-[dialog_body_bg2.png,5_fill]").child(filters(window, is_channel, range)).child(
+            div("flex flex-1 min-h-0")
+                .child(contacts(app, (!is_channel).then_some(target)).w(sidebar_width(window)))
+                // Lies on the border of the list.
+                .child(div("resize-handle min-w-px -ml-px").drag(|app, event| app.win().set("sidebar", event.pos.x.clamp(200.0, 400.0).round() as i64)))
+                .child(
+                    div("flex flex-1 flex-col min-w-0")
+                        .child(
+                            div("flex shrink-0 gap-[10px] items-start justify-between h-[29px] pt-[3px] px-[10px] bg-history-title border-b border-b-history-content-line")
+                                .child(div("min-w-0 truncate leading-[22px]").text(title))
+                                .child(missing),
+                        )
+                        .child(messages(&shown).key(("messages", is_channel, target, page)))
+                        .child(
+                            div("flex shrink-0 gap-[5px] items-start h-[33px] pt-[8px] px-[5px] bg-popup-box-title border-t border-t-history-content-line")
+                                .child(div("leading-[20px]").text(format!("{page}/{pages}")))
+                                .child(div("flex flex-1 justify-center min-w-0").child(page_buttons(page, pages))),
+                        ),
+                ),
+        ),
+    )
+}
+
+fn sidebar_width(window: &Window) -> f32 {
+    match window.get("sidebar") {
+        0 => 252.0,
+        width => width as f32,
+    }
+}
+
+/// What the window shows of the messages that the program has itself: they, the page and the number of pages.
+fn own_page<'a>(app: &'a App, window: &Window, page: usize) -> (Vec<&'a Message>, usize, usize) {
+    let target = window.get("target") as Id;
+    let since = time::now() - RANGES[window.get("range") as usize].0 * DAY;
     let keyword = app.inputs.get(&window.key("keyword")).to_lowercase();
-    let all: Vec<&Message> = if is_channel {
+    let all: Vec<&Message> = if window.is("channel") {
         if app.store.server.is_some() { app.store.messages.iter().collect() } else { Vec::new() }
     } else {
         app.store.direct_messages.iter().filter(|(with, _)| *with == target).map(|(_, message)| message).collect()
     };
     let found: Vec<&Message> = all.into_iter().filter(|message| message.at >= since && message.content.to_lowercase().contains(&keyword)).collect();
     let pages = found.len().div_ceil(PAGE_SIZE).max(1);
-    let page = (window.get("page") as usize).clamp(1, pages);
+    let page = page.min(pages);
     let end = found.len() - (page - 1) * PAGE_SIZE;
-    let shown = &found[end.saturating_sub(PAGE_SIZE)..end];
-    // The service searches and divides by itself.
-    let read: Vec<&Message> = app.store.history.iter().flat_map(|history| &history.messages).collect();
-    let (shown, page, pages) = if app.store.is_live() {
-        let pages = app.store.history.as_ref().map_or(1, |history| history.total.div_ceil(PAGE_SIZE).max(1));
-        (&read[..], window.get("page").max(1) as usize, pages)
-    } else {
-        (shown, page, pages)
-    };
-
-    div("popup-wrapper").child(
-        div("popup-body").child(
-            div("popup-content col").child(filters(window, is_channel, range)).child(
-                div("flex flex-1 w-full min-h-0 bg-background border border-border")
-                    .child(contacts(app, (!is_channel).then_some(target)))
-                    .child(
-                        div("flex flex-1 flex-col min-w-0 h-full")
-                            .child(
-                                div("flex items-center justify-between shrink-0 w-full h-[33px] bg-background-secondary border-b border-border")
-                                    .child(div("ml-[10px]").text(title))
-                                    .child(
-                                        div("flex items-center justify-between w-[80px] h-[22px] p-[2px] mr-[7px] cursor-not-allowed opacity-50 border border-border-secondary hover:bg-hover")
-                                            .title(t("soon"))
-                                            .child(div("w-[16px] h-[16px] bg-[url('/Delete_ico.png')] bg-auto"))
-                                            .child(div("").text(t("chat-history-delete"))),
-                                    ),
-                            )
-                            .child(messages(shown).key(("messages", is_channel, target, page)))
-                            .child(turn_page(page, pages)),
-                    ),
-            ),
-        ),
-    )
+    (found[end.saturating_sub(PAGE_SIZE)..end].to_vec(), page, pages)
 }
 
 fn filters(window: &Window, is_channel: bool, range: usize) -> El {
@@ -117,28 +125,23 @@ fn filters(window: &Window, is_channel: bool, range: usize) -> El {
         app.inputs.set(applied, keyword);
         app.win().set("page", 1);
     };
-    let sources = vec![t("chat-history-current-contact"), t("chat-history-server-messages")];
-    div("flex gap-[13px] items-center shrink-0 w-full h-[50px] py-[10px]")
+    let choice = |options: Vec<String>, selected: usize, name: &'static str| {
+        select("w-[130px]! tall", options, selected, move |app, index| {
+            app.win().set(name, index as i64);
+            app.win().set("page", 1);
+        })
+    };
+    div("flex shrink-0 gap-[10px] h-[41px] pt-[10px] px-[5px] border-b border-b-history-line")
+        .child(choice(vec![t("chat-history-current-contact"), t("chat-history-server-messages")], usize::from(is_channel), "channel"))
+        .child(choice(RANGES.map(|(_, key)| t(key)).to_vec(), range, "range"))
+        .child(div("pr-[6px] ml-[20px] leading-[25px] whitespace-nowrap").text(t("chat-history-keyword")))
         .child(
-            div("flex flex-row gap-[13px]")
-                .child(select("w-[100px] min-w-0!", sources, usize::from(is_channel), |app, index| {
-                    app.win().set("channel", index as i64);
-                    app.win().set("page", 1);
-                }))
-                .child(select("w-[100px] min-w-0!", RANGES.map(|(_, key)| t(key)).to_vec(), range, |app, index| {
-                    app.win().set("range", index as i64);
-                    app.win().set("page", 1);
-                })),
-        )
-        .child(
-            div("flex flex-row gap-[5px] items-center").child(div("whitespace-nowrap").text(t("chat-history-keyword"))).child(
-                div("group relative input-box col")
-                    .child(input(window.key("typed"), FIELD).class("w-[169px] pr-[26px]").enter(move |app, _| search(app)))
-                    .child(
-                        div("absolute right-[5px] top-1/2 -translate-y-1/2 w-[17px] h-[17px] cursor-pointer bg-[url('/channel/channel_search.png')] bg-cover bg-position-[0_0] group-hover:bg-position-[-17px_0]")
-                            .click(move |app, _| search(app)),
-                    ),
-            ),
+            div("field flex shrink-0 gap-[4px] items-center w-[160px] h-[24px] pl-[4px]")
+                .child(input(window.key("typed"), "flex-1 min-w-0 h-full").enter(move |app, _| search(app)))
+                .child(
+                    div("flex shrink-0 items-center justify-center w-[24px] h-[22px] cursor-pointer before:w-[16px] before:h-[16px] before:bg-[url('/icon_search.png')] before:bg-position-[0_0] hover:before:bg-position-[-16px_0]")
+                        .click(move |app, _| search(app)),
+                ),
         )
 }
 
@@ -149,78 +152,93 @@ fn contacts(app: &App, selected: Option<Id>) -> El {
     let mut groups = vec![contact_group(app, "history-friends".into(), t("my-friends"), friends().filter(own(None)).collect(), selected)];
     groups.extend(app.store.friend_groups.iter().map(|FriendGroup { id, name }| contact_group(app, format!("history-{id}"), name.clone(), friends().filter(own(Some(*id))).collect(), selected)));
     groups.push(contact_group(app, "history-blocked".into(), t("blacklist"), friends().filter(|friend| friend.is_blocked).collect(), selected));
-    div("shrink-0 w-[182px] h-full overflow-auto border-r border-border").child(div("flex flex-col p-[10px]").children(groups))
+    div("shrink-0 pt-[5px] overflow-y-auto bg-popup-page border-r border-r-history-line").children(groups)
 }
 
 fn contact_group(app: &App, key: String, name: String, friends: Vec<&Friend>, selected: Option<Id>) -> El {
     let is_expanded = !app.collapsed.contains(&key);
-    let head = div("flex gap-[2px] items-center h-[25px] p-[5px] cursor-pointer rounded-[3px] hover:bg-hover")
-        .child(div("min-w-[14px] min-h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat bg-auto").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
-        .child(div("truncate").text(name))
+    let head = div("friend-item flex gap-[2px] items-center h-[25px] px-[5px] cursor-pointer")
+        .child(div("shrink-0 w-[14px] h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
+        .child(div("min-w-0 truncate").text(name))
         .child(div("").text(format!("({})", friends.len())))
         .click(move |app, _| app.toggle_collapsed(&key));
     let rows = friends.into_iter().map(|friend| {
         let id = friend.user.id;
-        div("relative flex gap-[5px] items-center justify-start p-[5px] rounded-[3px]")
-            .class(if selected == Some(id) { "bg-selected" } else { "hover:bg-hover" })
-            .child(
-                div("relative flex shrink-0")
-                    .child(image(friend.user.avatar.clone(), "w-[30px] h-[30px]"))
-                    .child(div("absolute top-0 left-0 z-1 w-[30px] h-[30px] bg-[url('/win_border.png')] bg-no-repeat bg-center bg-cover")),
-            )
-            .child(div("truncate").text(if friend.note.is_empty() { friend.user.name.clone() } else { friend.note.clone() }))
+        div("friend-item flex gap-[4px] items-center h-[32px] pr-[5px] pl-[43px] cursor-pointer")
+            .class_if(selected == Some(id), "selected")
+            .child(image(friend.user.avatar.clone(), "shrink-0 w-[22px] h-[22px]"))
+            .child(div("min-w-0 truncate").text(if friend.note.is_empty() { friend.user.name.clone() } else { friend.note.clone() }))
             .click(move |app, _| {
                 app.win().set("channel", 0);
                 app.win().set("target", i64::from(id));
                 app.win().set("page", 1);
             })
     });
-    div("flex flex-col").child(head).when(is_expanded, |el| el.child(div("ml-[20px]").children(rows)))
+    div("flex shrink-0 flex-col").child(head).when(is_expanded, |el| el.children(rows))
 }
 
 fn messages(messages: &[&Message]) -> El {
     // A date heading starts each day.
-    let mut days: BTreeMap<String, Vec<Vec<&Message>>> = BTreeMap::new();
-    for message in messages {
-        let groups = days.entry(time::date(message.at)).or_default();
-        let sender = |message: &Message| message.sender.as_ref().map(|sender| sender.id);
-        match groups.last_mut() {
-            Some(group) if sender(group[0]) == sender(message) && message.at - group[0].at <= GROUP_SECONDS => group.push(message),
-            _ => groups.push(vec![message]),
-        }
-    }
-    let line = || div("flex-1 h-0 border-t border-border");
-    div("flex flex-1 flex-col items-center min-h-0 pt-[9px] overflow-y-auto")
-        .when(days.is_empty(), |el| el.child(div("p-[13px] text-text-color-quinary").text(t("chat-history-empty"))))
-        .children(days.into_iter().flat_map(|(date, groups)| {
-            [
-                div("flex shrink-0 gap-[10px] items-center w-[95%] h-[40px] text-text-color-quinary").child(line()).child(div("").text(date)).child(line()),
-                div("flex shrink-0 flex-col gap-[5px] w-[95%] py-[10px]").children(groups.into_iter().map(group)),
-            ]
-        }))
+    let days = messages.chunk_by(|a, b| time::date(a.at) == time::date(b.at)).flat_map(|day| {
+        let date = tf("chat-history-date", &[&time::date(day[0].at).replace('-', "/")]);
+        [
+            div("flex shrink-0 items-end h-[39px] pb-[3px] pl-[7px] mb-[3px] font-bold leading-[20px] text-text-popup-name border-b border-b-history-line").text(date),
+            div("flex shrink-0 flex-col gap-[5px]").children(day.iter().map(|message| message_item(message))),
+        ]
+    });
+    div("flex flex-1 flex-col min-h-0 px-[10px] pb-[10px] overflow-x-hidden overflow-y-scroll bg-popup-page")
+        .when(messages.is_empty(), |el| el.child(div("p-[13px] text-text-color-quinary text-center").text(t("chat-history-empty"))))
+        .children(days)
 }
 
-fn group(messages: Vec<&Message>) -> El {
-    let first = messages[0];
-    let head = div("flex flex-row gap-[3px] items-center overflow-hidden")
-        .children(first.sender.as_ref().map(|sender| {
-            let id = sender.id;
-            div("truncate cursor-pointer hover:underline text-text-username").text(sender.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id)))
-        }))
-        .child(div("min-w-fit ml-[5px] text-text-color-quinary").text(time::date_and_clock(first.at)));
-    div("flex flex-col gap-[3px] items-start justify-start min-w-0").child(head).children(messages.into_iter().map(|message| markdown::view(&message.content)))
+fn message_item(message: &Message) -> El {
+    let name = message.sender.as_ref().map(|sender| {
+        let id = sender.id;
+        div("min-w-0 truncate text-text-color-quaternary cursor-pointer hover:underline").text(sender.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id)))
+    });
+    div("flex flex-col gap-[6px] pt-[4px] pr-[10px] pb-[7px] pl-[12px] hover:bg-history-message-hover")
+        .child(div("flex gap-[10px] leading-[16px]").children(name).child(div("shrink-0 text-text-message-time").text(time::minute(message.at))))
+        .child(markdown::view(&message.content))
 }
 
-fn turn_page(page: usize, pages: usize) -> El {
-    // Column of the enabled and the disabled arrow in the picture.
-    let arrow = |column: f32, is_enabled: bool, to: usize| {
-        let picture = div("w-[11px] h-[11px] m-[7px] bg-[url('/btn_turn_page.png')] bg-no-repeat bg-auto").bg_pos(-11.0 * (column + if is_enabled { 0.0 } else { 4.0 }), 0.0);
-        picture.when(is_enabled, |el| el.class("cursor-pointer").click(move |app, _| app.win().set("page", to as i64)))
+/// The numbers beside the page that is shown, and arrows to the pages before and after it.
+fn page_buttons(page: usize, pages: usize) -> El {
+    // The arrows of the picture stand side by side, and after them the same ones in grey.
+    let arrow = |place: f32, is_enabled: bool, to: usize| {
+        let picture = div("w-[11px] h-[11px] bg-[url('/btn_turn_page.png')]").bg_pos(-11.0 * (place + if is_enabled { 0.0 } else { 4.0 }), 0.0);
+        let button = div("flex shrink-0 items-center justify-center w-[20px] h-[20px]").child(picture);
+        button.when(is_enabled, |el| el.class("cursor-pointer").click(move |app, _| app.win().set("page", to as i64)))
     };
-    div("flex shrink-0 gap-[5px] items-center justify-center h-[40px] py-[5px] px-[10px] bg-background-secondary border-t border-border")
+    let numbers = numbers(page, pages).map(|number| {
+        div("w-[40px] min-w-fit h-[20px] leading-[20px] text-center cursor-pointer")
+            .class(if number == page { "text-title-color bg-main-color" } else { "text-text-color hover:bg-history-page-hover" })
+            .text(number.to_string())
+            .click(move |app, _| app.win().set("page", number as i64))
+    });
+    div("flex gap-[5px] items-center min-w-0")
         .child(arrow(0.0, page > 1, 1))
         .child(arrow(1.0, page > 1, page.saturating_sub(1)))
-        .child(div("flex items-center justify-center w-[60px] h-[26px] bg-background border border-border").text(format!("{page}/{pages}")))
+        .children(numbers)
         .child(arrow(2.0, page < pages, page + 1))
         .child(arrow(3.0, page < pages, pages))
+}
+
+/// The pages that have a button: up to five, with the shown one in the middle where that is possible.
+fn numbers(page: usize, pages: usize) -> std::ops::RangeInclusive<usize> {
+    const MOST: usize = 5;
+    let first = page.saturating_sub(MOST / 2).min((pages + 1).saturating_sub(MOST)).max(1);
+    first..=(first + MOST - 1).min(pages)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn five_pages_around_the_shown_one_have_a_button() {
+        let pages = |page, pages| super::numbers(page, pages).collect::<Vec<_>>();
+        assert_eq!(pages(1, 1), [1]);
+        assert_eq!(pages(2, 3), [1, 2, 3]);
+        assert_eq!(pages(1, 9), [1, 2, 3, 4, 5]);
+        assert_eq!(pages(6, 9), [4, 5, 6, 7, 8]);
+        assert_eq!(pages(9, 9), [5, 6, 7, 8, 9]);
+    }
 }

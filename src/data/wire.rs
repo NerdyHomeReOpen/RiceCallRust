@@ -240,6 +240,7 @@ pub fn channel(ids: &mut Ids, value: &Value) -> Channel {
         announcement: text(&value["announcement"]),
         is_category: value["type"] == "category",
         category: ids.maybe(&value["categoryId"]),
+        order: number(&value["order"]),
         is_lobby: is(&value["isLobby"]),
         is_reception: false,
         visibility: match value["visibility"].as_str() {

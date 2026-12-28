@@ -237,15 +237,20 @@ impl Shaped {
     }
 }
 
+/// Whether a line may end between these two characters.
+fn may_break(before: char, after: char) -> bool {
+    let is_open = "（「『【《([{".contains(before);
+    let is_closing = "，。、！？：；）」』】》,.!?:;)]}%".contains(after);
+    before == ' ' || (!is_open && !is_closing && (is_wide(before) || is_wide(after)))
+}
+
 /// Splits text at the places where a line may break.
 fn words(text: &str) -> Vec<&str> {
     let (mut words, mut start) = (Vec::new(), 0);
     let mut chars = text.char_indices().peekable();
     while let Some((index, c)) = chars.next() {
         let end = index + c.len_utf8();
-        let next = chars.peek().map(|(_, c)| *c);
-        let no_break_before = next.is_some_and(|n| "，。、！？：；）」』】》,.!?:;)]}%".contains(n));
-        if next.is_none() || c == ' ' || (!no_break_before && (is_wide(c) || next.is_some_and(is_wide))) {
+        if chars.peek().is_none_or(|(_, next)| may_break(c, *next)) {
             words.push(&text[start..end]);
             start = end;
         }
@@ -292,51 +297,72 @@ pub fn flow(ctx: &Context, runs: &[Run], base: &TextStyle, width: f32) -> Flow {
         run: usize,
         text: Option<(String, TextStyle)>,
         size: Vec2,
+        /// A line may not end before it.
+        is_glued: bool,
     }
-    let mut lines: Vec<Vec<Item>> = vec![Vec::new()];
-    let mut x = 0.0;
+    let mut paragraphs: Vec<Vec<Item>> = vec![Vec::new()];
     for (index, run) in runs.iter().enumerate() {
         match run {
-            Run::Break => {
-                lines.push(Vec::new());
-                x = 0.0;
-            }
+            Run::Break => paragraphs.push(Vec::new()),
             Run::Image { size, stand, .. } => {
                 let room = match stand {
                     Stand::Letters => 0.0,
                     Stand::Top(shift) => shift.x,
                     Stand::Mark { after, .. } => *after,
                 };
-                if x > 0.0 && x + size.x > width {
-                    lines.push(Vec::new());
-                    x = 0.0;
-                }
-                x += size.x + room;
-                lines.last_mut().unwrap().push(Item { run: index, text: None, size: *size + vec2(room, 0.0) });
+                paragraphs.last_mut().unwrap().push(Item { run: index, text: None, size: *size + vec2(room, 0.0), is_glued: false });
             }
             Run::Text { text, classes, .. } => {
                 let (style, _) = run_style(classes, base);
                 for (number, line) in text.split('\n').enumerate() {
                     if number > 0 {
-                        lines.push(Vec::new());
-                        x = 0.0;
+                        paragraphs.push(Vec::new());
                     }
+                    let paragraph = paragraphs.last_mut().unwrap();
                     for word in words(line) {
-                        let word_width = shape(ctx, word, &style, &Limits::NONE).size.x;
-                        if x > 0.0 && x + word_width > width + 0.05 && !style.nowrap {
-                            lines.push(Vec::new());
-                            x = 0.0;
-                        }
-                        x += word_width;
-                        let line = lines.last_mut().unwrap();
-                        match line.last_mut() {
-                            Some(Item { run, text: Some((joined, _)), size }) if *run == index => {
-                                joined.push_str(word);
-                                size.x += word_width;
-                            }
-                            _ => line.push(Item { run: index, text: Some((word.to_owned(), style.clone())), size: vec2(word_width, 0.0) }),
-                        }
+                        let before = paragraph.last().and_then(|item| item.text.as_ref()).and_then(|(text, _)| text.chars().last());
+                        let is_glued = before.zip(word.chars().next()).is_some_and(|(before, after)| !may_break(before, after));
+                        let width = shape(ctx, word, &style, &Limits::NONE).size.x;
+                        paragraph.push(Item { run: index, text: Some((word.to_owned(), style.clone())), size: vec2(width, 0.0), is_glued });
                     }
+                }
+            }
+        }
+    }
+
+    // Spaces at the end of a line take no room.
+    let room_for = |item: &Item| match &item.text {
+        Some((text, style)) if text.ends_with(' ') => shape(ctx, text.trim_end_matches(' '), style, &Limits::NONE).size.x,
+        _ => item.size.x,
+    };
+    let is_full = |x: f32, items: &[Item]| {
+        let (last, others) = items.split_last().unwrap();
+        let can_wrap = !items[0].text.as_ref().is_some_and(|(_, style)| style.nowrap);
+        x > 0.0 && can_wrap && x + others.iter().map(|item| item.size.x).sum::<f32>() + room_for(last) > width + 0.05
+    };
+    let mut lines: Vec<Vec<Item>> = Vec::new();
+    for mut rest in paragraphs {
+        lines.push(Vec::new());
+        let mut x = 0.0;
+        while !rest.is_empty() {
+            let end = rest.iter().skip(1).position(|item| !item.is_glued).map_or(rest.len(), |place| place + 1);
+            let after = rest.split_off(end);
+            let mut starts_line = is_full(x, &rest);
+            for item in std::mem::replace(&mut rest, after) {
+                // What stays together but is wider than a whole line breaks after all.
+                if starts_line || is_full(x, std::slice::from_ref(&item)) {
+                    lines.push(Vec::new());
+                    x = 0.0;
+                }
+                starts_line = false;
+                x += item.size.x;
+                let line = lines.last_mut().unwrap();
+                match (line.last_mut(), item) {
+                    (Some(Item { run, text: Some((joined, _)), size, .. }), Item { run: same, text: Some((word, _)), size: more, .. }) if *run == same => {
+                        joined.push_str(&word);
+                        size.x += more.x;
+                    }
+                    (_, item) => line.push(item),
                 }
             }
         }
@@ -463,6 +489,38 @@ mod tests {
         // In Chrome 12 px * 4 / 3 are a little less than 16 px, and so there is no whole pixel above the letters.
         let style = run_style("leading-[calc(4/3)]", &TextStyle { size: 12.0, ..Default::default() }).0;
         assert_eq!((baseline("a", &style), line_height("a", &style).round()), (11.0, 16.0));
+    }
+
+    #[test]
+    fn brackets_stay_with_what_they_enclose() {
+        assert_eq!(words("甲（乙丙）。丁"), ["甲", "（乙", "丙）。", "丁"]);
+    }
+
+    #[test]
+    fn a_line_does_not_break_between_letters_of_different_looks() {
+        let ctx = Context::default();
+        let base = TextStyle { size: 12.0, ..Default::default() };
+        let wrapped = |parts: [&str; 3], room_for: &str| {
+            let runs = [Run::text(parts[0], ""), Run::text(parts[1], "italic"), Run::text(parts[2], "")];
+            let mut lines = Vec::<(f32, String)>::new();
+            ctx.run_ui(Default::default(), |ui| {
+                let width = shape(ui.ctx(), room_for, &base, &Limits::NONE).size.x + 1.0;
+                for piece in flow(ui.ctx(), &runs, &base, width).pieces {
+                    let text = piece.text.unwrap().0;
+                    match lines.last_mut() {
+                        Some((bottom, line)) if *bottom == piece.rect.bottom() => line.push_str(&text),
+                        _ => lines.push((piece.rect.bottom(), text)),
+                    }
+                }
+            })
+            .textures_delta
+            .clear();
+            lines.into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+        };
+        assert_eq!(wrapped(["my own ", "risk", ") ok"], "my own risk"), ["my own ", "risk) ok"]);
+        assert_eq!(wrapped(["my own ", "risk", " ok"], "my own risk "), ["my own risk ", "ok"]);
+        // A word that is wider than the whole line breaks where the look changes.
+        assert_eq!(wrapped(["aaaaaa", "bbbbbb", ""], "aaaaaa"), ["aaaaaa", "bbbbbb"]);
     }
 
     #[test]

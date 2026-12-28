@@ -109,28 +109,26 @@ pub fn view(app: &App, window: &Window) -> El {
     let has_report = run.as_ref().is_some_and(|(run, _)| run.has_service);
 
     let tab = |key: &str, index: i64, has_dot: bool| {
-        let is_open = is_report == (index == 2);
-        div("flex gap-[6px] items-center py-[8px] px-[18px] -mb-px text-[11px] cursor-pointer border-b-2 hover:text-text-color-secondary")
-            .class(if is_open { "font-semibold text-text-link border-b-text-link" } else { "text-text-color-quaternary border-b-transparent" })
+        div("popup-tab gap-[6px]")
+            .class_if(is_report == (index == 2), "selected")
             .text(t(key))
             .when(has_dot, |el| el.child(div("shrink-0 w-[6px] h-[6px] bg-status-success rounded-[3px]")))
             .click(move |app, _| app.win().set("tab", index))
     };
     let content = if is_report { report(run.as_ref().map(|(run, _)| run)) } else { log(run.as_ref()) };
-    let off = "pointer-events-none opacity-50";
     div("popup-wrapper")
         .child(
             div("popup-body").child(
                 div("flex flex-col gap-[14px] w-full h-full min-h-0 py-[16px] px-[20px] overflow-hidden")
                     .child(div("mb-[2px] text-[14px] font-semibold text-text-color").text(t("network-diagnosis")))
                     .child(steps(run.as_ref().map(|(run, _)| run)))
-                    .child(div("flex shrink-0 mb-[10px] border-b border-border").child(tab("diagnosis-logs", 1, false)).child(tab("diagnosis-reports", 2, has_report)))
+                    .child(div("popup-tabs h-[28px] shrink-0 mb-[10px]").child(tab("diagnosis-logs", 1, false)).child(tab("diagnosis-reports", 2, has_report)))
                     .child(div("flex flex-1 flex-col min-h-0 overflow-hidden").child(content)),
             ),
         )
         .child(
             div("popup-footer")
-                .child(button("export-report", |app, _| export(app)).class("mr-auto").class_if(run.is_none() || is_testing, off))
+                .child(button("export-report", |app, _| export(app)).class("mr-auto").class_if(run.is_none() || is_testing, "disabled"))
                 .child(
                     button(if is_testing { "testing" } else { "start-test" }, |app, _| {
                         let now = app.now;
@@ -139,7 +137,7 @@ pub fn view(app: &App, window: &Window) -> El {
                         window.set("started-at", time::now());
                         window.set("tab", 0);
                     })
-                    .class_if(is_testing, off),
+                    .class_if(is_testing, "disabled"),
                 )
                 .child(button("close", close)),
         )

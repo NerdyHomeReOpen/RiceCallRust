@@ -206,9 +206,3 @@ impl Table {
             )
     }
 }
-
-pub const LOCKED: &str = "field read-only";
-
-pub fn search(window: &Window, name: &str) -> El {
-    input(window.key(name), "field").placeholder(t("search-placeholder"))
-}

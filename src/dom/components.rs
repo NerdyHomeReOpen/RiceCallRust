@@ -7,6 +7,9 @@
 
 pub static COMPONENTS: &[(&str, &str)] = &[
     // `@layer base`
+    ("line", "text-text-color"),
+    ("area", "text-text-color"),
+    ("select", "text-text-color"),
     ("check", "w-[18px] min-w-[18px] h-[18px] shrink-0 cursor-pointer bg-[url('/ctrl/checkbox_icon.png')] hover:bg-x-[-18px] active:bg-x-[-36px]"),
     ("radio", "w-[18px] min-w-[18px] h-[18px] shrink-0 cursor-pointer bg-[url('/ctrl/radiobox_icon.png')] hover:bg-x-[-18px] active:bg-x-[-36px]"),
     ("disabled check", "bg-x-[-54px]!"),
@@ -15,8 +18,8 @@ pub static COMPONENTS: &[(&str, &str)] = &[
     ("radio.checked", "bg-y-[-18px]"),
     ("disabled", "pointer-events-none! grayscale! text-text-color-senary!"),
     // `@layer components`
-    ("resize-handle", "relative z-1 h-full"),
-    ("resize-handle-vertical", "relative w-full"),
+    ("resize-handle", "relative z-1 h-full cursor-ew-resize before:absolute before:inset-y-0 before:left-0 before:w-[5px]"),
+    ("resize-handle-vertical", "relative w-full cursor-ns-resize before:absolute before:inset-x-0 before:-top-px before:h-[5px]"),
     ("tooltip", "px-[4px] py-[2px] leading-[calc(1em+3px)] text-text-tooltip border border-transparent frame-[ctrl/tooltips_bd.png,5_fill]"),
     ("input-box", "flex w-full"),
     ("input-box.row", "gap-0"),
@@ -69,7 +72,18 @@ pub static COMPONENTS: &[(&str, &str)] = &[
     ("popup-footer.large button", "min-w-[70px] h-[26px]"),
     ("popup-footer.setting", "h-[38px]"),
     ("popup-footer.setting button", "min-w-[79px] h-[26px]"),
+    (
+        "select-box",
+        "relative flex w-[100px] min-w-max max-w-full after:absolute after:top-[5px] after:right-0 after:z-1 after:w-[26px] after:h-[12px] after:pointer-events-none \
+         after:bg-[url('/ctrl/combobox_triangle.png')] hover:after:bg-position-[-26px_0] active:after:bg-position-[-52px_0]",
+    ),
     ("select-box select", "relative flex items-center w-full h-[23px] py-0 pr-[24px] pl-[4px]"),
+    // A drop-down list that is only a line of text.
+    (
+        "select-box.plain",
+        "w-auto min-w-0 after:top-[5px] after:w-[7px] after:h-[8px] after:bg-[url('/card/icon_arrow_down.png')] hover:after:bg-position-[0_0] active:after:bg-position-[0_0]",
+    ),
+    ("select-box.plain select", "h-[18px] pr-[14px] pl-0 text-text-color-secondary border-0 frame-none"),
     ("select-box.tall select", "h-[24px]!"),
     ("setting-tabs", "flex shrink-0 flex-col w-[160px] pt-[15px] frame-[setting_left_bg.png,5_1_130_5_fill]"),
     ("setting-tab", "flex shrink-0 items-center justify-center min-h-[30px] px-[10px] py-[7px] leading-[15px] text-center cursor-pointer"),
@@ -183,7 +197,7 @@ pub static COMPONENTS: &[(&str, &str)] = &[
          after:bg-position-[0_-5px]",
     ),
     ("event-list", "flex flex-1 flex-col min-h-0 overflow-y-auto bg-card-background"),
-    ("event-row", "flex shrink-0 gap-[5px] items-center h-[29px] px-[18px] text-text-color-quaternary border-b border-b-event-line"),
+    ("event-row", "grid shrink-0 gap-x-[5px] items-center h-[29px] px-[18px] text-text-color-quaternary border-b border-b-event-line"),
     ("emoji-grid", "grid grid-cols-[repeat(10,28px)] auto-rows-[28px] w-[281px] h-[169px] overflow-y-auto border-t border-l border-border-subtle [&::-webkit-scrollbar]:hidden"),
     ("emoji-tab", "w-[42px] h-[32px] mt-[-1px] cursor-pointer hover:bg-x-[-42px]"),
     ("emoji-tab.selected", "bg-position-[0_-32px] hover:bg-position-[0_-32px]"),
@@ -297,11 +311,6 @@ pub static COMPONENTS: &[(&str, &str)] = &[
     (
         "expand-button",
         "flex shrink-0 gap-[5px] items-center justify-center w-max min-w-[92px] h-[30px] px-[7px] text-text-color-secondary cursor-pointer bg-expand-button border border-expand-button-border",
-    ),
-    (
-        "select-box",
-        "relative flex w-[100px] min-w-max max-w-full after:absolute after:top-[5px] after:right-0 after:z-1 after:w-[26px] after:h-[12px] after:pointer-events-none \
-         after:bg-[url('/ctrl/combobox_triangle.png')] hover:after:bg-position-[-26px_0] active:after:bg-position-[-52px_0]",
     ),
     (
         "select",

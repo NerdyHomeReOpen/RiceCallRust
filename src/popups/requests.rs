@@ -41,64 +41,80 @@ pub fn invitations(app: &App) -> El {
 }
 
 fn list(count: usize, reject_all: fn(&mut App), items: impl Iterator<Item = El>) -> El {
-    div("popup-wrapper").child(
-        div("popup-body flex-col")
-            .child(
-                div("z-1 flex justify-between shrink-0 w-full p-[10px]")
-                    .child(div("").text(format!("{}({count})", t("unprocessed"))))
-                    .child(div("cursor-pointer hover:text-text-color-quaternary active:text-text-color-senary").text(t("reject-all")).click(move |app, _| reject_all(app))),
-            )
-            .child(div("flex flex-1 flex-col gap-[5px] items-center justify-start w-full min-h-0 p-[15px] overflow-y-scroll").children(items)),
-    )
+    let head = div("flex shrink-0 items-center justify-between h-[33px] mx-[9px] pt-[3px] pr-[2px] pl-[5px] pb-[4px] text-text-color-quaternary border-b border-b-request-line")
+        .child(div("").text(format!("{}({count})", t("unprocessed"))))
+        .child(div("cursor-pointer hover:underline").text(t("reject-all")).click(move |app, _| reject_all(app)));
+    div("popup-wrapper bg-request-background").child(head).child(div("flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]").children(items))
 }
 
-/// `side` is under the text on the right.
-fn row(picture: El, name: &str, at: i64, request: &str, note: &str, side: El) -> El {
-    let line = |text: String| div("text-text-color-quaternary break-all").text(text);
-    div("flex justify-center shrink-0 w-full").child(picture).child(
-        div("flex-1 min-w-0")
-            .child(
-                div("flex items-center justify-between")
-                    .child(div("font-bold").text(name))
-                    .child(div("text-text-color-quaternary").title(time::stamp(at)).text(time::ago(at))),
-            )
-            .child(
-                div("flex flex-row items-start justify-between h-[80px] p-[2px] bg-background-secondary border border-border")
-                    .child(div("col min-w-0 h-full overflow-y-auto").child(line(t(request))).child(line(format!("{}: {note}", t("note")))))
-                    .child(side),
+/// One request: who it comes from, when, what it says, and the buttons to answer it.
+struct Request<'a> {
+    picture: El,
+    name: &'a str,
+    /// Only people have an account to show behind their name.
+    account: Option<&'a str>,
+    at: i64,
+    content: &'static str,
+    note_title: &'static str,
+    note: &'a str,
+}
+
+impl Request<'_> {
+    fn view(self, accept: impl FnOnce(&mut App) + 'static, reject: impl FnOnce(&mut App) + 'static, more: Option<El>) -> El {
+        let head = div("flex gap-[7px] items-center h-[18px] mb-[5px] text-text-color-secondary")
+            .child(div("min-w-0 truncate").text(self.name))
+            .when_some(self.account, |el, account| el.child(div("shrink-0").text(format!("(@{account})"))))
+            .child(div("shrink-0 ml-auto text-request-time").title(time::stamp(self.at)).text(time::ago(self.at)));
+        let options = div("request-options")
+            .child(div("request-button left").text(t("accept")).click(move |app, _| accept(app)))
+            .child(div("request-button right").text(t("reject")).click(move |app, _| reject(app)))
+            .children(more);
+        div("request-item").child(self.picture).child(
+            div("flex-1 min-w-0").child(head).child(
+                div("relative px-[8px] pt-[8px] pb-[24px] leading-[17px] text-text-color-quaternary wrap-anywhere bg-request-box border border-request-box-border rounded-[1px]")
+                    .child(div("").text(t(self.content)))
+                    .child(div("").text(format!("{}: {}", t(self.note_title), self.note)))
+                    .child(options),
             ),
-    )
+        )
+    }
 }
 
-fn answer(key: &str, act: impl FnOnce(&mut App) + 'static) -> El {
-    div("flex items-center justify-center h-[23px] p-[3px] mb-[2px] bg-background border border-border hover:bg-hover active:bg-selected").text(t(key)).click(move |app, _| act(app))
+fn picture(avatar: &str) -> El {
+    div("shrink-0 w-[30px] h-[30px] mt-[2px] p-px border border-request-avatar-border").child(image(avatar, "w-[26px] h-[26px]"))
 }
 
 fn application(application: &Application) -> El {
-    let (id, name) = (application.sender.id, application.sender.name.clone());
-    let picture = div("relative w-[40px] h-[40px] mr-[15px] shrink-0 cursor-pointer")
-        .child(image(application.sender.avatar.clone(), "w-[40px] h-[40px]"))
-        .click(move |app, _| app.open(Popup::UserInfo(id)));
-    let answers = div("flex items-center justify-end min-w-max h-[28px] cursor-pointer")
-        .child(answer("accept", move |app| app.open(Popup::ApproveFriend(id))))
-        .child(answer("reject", move |app| {
-            app.open(Popup::confirm(tf("confirm-reject-friend-application", &[&name]), move |app| app.store.reject_friends(&[id])));
-        }));
-    let chat = div("w-[30px] h-[28px] cursor-pointer")
-        .child(div("w-full h-full bg-[url('/icon_notice_chat.png')] bg-position-[0_0] bg-auto hover:bg-position-[-30px_0] active:bg-position-[-60px_0]"))
-        .click(move |app, _| app.message_to(id));
-    let side = div("row self-end w-auto!").child(answers).child(chat);
-    row(picture, &application.sender.name, application.at, "request-to-add-you-as-a-friend", &application.description, side)
+    let sender = &application.sender;
+    let (id, name) = (sender.id, sender.name.clone());
+    let chat = div("w-[30px] h-[28px] cursor-pointer bg-[url('/icon_notice_chat.png')] bg-position-[0_0] hover:bg-position-[-30px_0] active:bg-position-[-60px_0]");
+    Request {
+        picture: picture(&sender.avatar).class("cursor-pointer").click(move |app, _| app.open(Popup::UserInfo(id))),
+        name: &sender.name,
+        account: Some(&sender.display_id),
+        at: application.at,
+        content: "request-to-add-you-as-a-friend",
+        note_title: "note",
+        note: &application.description,
+    }
+    .view(
+        move |app| app.open(Popup::ApproveFriend(id)),
+        move |app| app.open(Popup::confirm(tf("confirm-reject-friend-application", &[&name]), move |app| app.store.reject_friends(&[id]))),
+        Some(chat.click(move |app, _| app.message_to(id))),
+    )
 }
 
 fn invitation(app: &App, invitation: &Invitation) -> El {
     let id = invitation.server;
     let server = app.store.server_by_id(id);
-    let picture = div("w-[45px] h-[45px] mr-[15px] shrink-0 cursor-pointer bg-[url('/im/SecretaryLogo.png')] bg-center bg-cover border border-border")
-        .children(server.map(|server| image(server.avatar.clone(), "w-[43px] h-[43px]")));
-    let answers = div("flex items-center justify-end min-w-max h-[28px] cursor-pointer")
-        .child(answer("accept", move |app| app.store.answer_invitations(&[id], true)))
-        .child(answer("reject", move |app| app.store.answer_invitations(&[id], false)));
-    let name = server.map_or("", |server| server.name.as_str());
-    row(picture, name, invitation.at, "invite-you-to-be-member", &invitation.description, div("row self-end w-auto!").child(answers))
+    Request {
+        picture: picture(server.map_or("default/serverAvatar.webp", |server| &server.avatar)),
+        name: server.map_or("", |server| &server.name),
+        account: None,
+        at: invitation.at,
+        content: "invite-you-to-be-member",
+        note_title: "member-invitation-description",
+        note: &invitation.description,
+    }
+    .view(move |app| app.store.answer_invitations(&[id], true), move |app| app.store.answer_invitations(&[id], false), None)
 }

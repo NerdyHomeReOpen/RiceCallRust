@@ -2,7 +2,7 @@
 //! it changes nothing itself, only its handlers do.
 
 mod auth;
-mod channel;
+pub mod channel;
 pub mod emoji;
 mod friends;
 mod home;

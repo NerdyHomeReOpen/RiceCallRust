@@ -245,6 +245,8 @@ pub struct Channel {
     pub announcement: String,
     pub is_category: bool,
     pub category: Option<Id>,
+    /// Its number among the channels of the same category, as the service keeps it.
+    pub order: u32,
     pub is_lobby: bool,
     pub is_reception: bool,
     pub visibility: Visibility,
@@ -364,6 +366,7 @@ pub struct History {
     pub question: String,
     pub messages: Vec<Message>,
     pub total: usize,
+    pub page_size: usize,
 }
 
 /// The voice groups on a profile; `None` when the user does not show the list.
@@ -552,9 +555,12 @@ impl Store {
                 favorite: Some(list(&|server| server.is_favorite && server.permission < permission::SERVER_ADMIN)),
             };
         }
+        if let Some(shared) = self.shared.get(&id) {
+            return shared.clone();
+        }
         if self.is_live() {
             // Until the answer is here nothing is said to be hidden.
-            return self.shared.get(&id).cloned().unwrap_or_else(|| SharedServers { recent: Some(Vec::new()), joined: Some(Vec::new()), favorite: Some(Vec::new()) });
+            return SharedServers { recent: Some(Vec::new()), joined: Some(Vec::new()), favorite: Some(Vec::new()) };
         }
         let some = |step: Id| list(&|server| (server.id + id).is_multiple_of(step));
         SharedServers {
