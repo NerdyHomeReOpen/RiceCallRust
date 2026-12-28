@@ -84,6 +84,7 @@ pub fn view(app: &App, window: &Window, old: &str, is_preview: bool, has_video_f
     let mut fonts = FONTS.map(|(name, _)| name.to_owned());
     fonts[0] = t("default-font");
     let first = fonts[0].clone();
+    let current = look.font.map_or(0, usize::from);
     let sizes = (8..=24).map(|size| format!("{size}px")).collect();
     let size = look.size.map_or(12, |size| size as usize).clamp(8, 24);
     let space = |classes: &'static str| div("shrink-99 min-w-[3px]").class(classes);
@@ -91,8 +92,9 @@ pub fn view(app: &App, window: &Window, old: &str, is_preview: bool, has_video_f
         // The box grows for the first name, which is long in some languages, but not for the name of a font.
         .child(
             div("relative shrink-0 w-max min-w-[93px] h-[22px]")
+                .title(fonts[current].clone())
                 .child(div("h-0 pr-[20px] pl-[5px] overflow-hidden whitespace-nowrap").text(first))
-                .child(select("absolute! inset-0 w-full! min-w-0!", fonts.to_vec(), look.font.map_or(0, usize::from), |app, index| {
+                .child(select("absolute! inset-0 w-full! min-w-0!", fonts.to_vec(), current, |app, index| {
                     let key = app.win().key("announcement");
                     app.inputs.change_look(&key, |look| look.font = Some(index as u8));
                 })),
