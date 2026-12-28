@@ -137,6 +137,28 @@ const OF_APP: &[(&str, &str)] = &[
     ("memberApplicationSetting", "server@popup:memberApplicationSetting:3"),
     ("membersOnlyServer", "server@popup:membersOnlyServer:4"),
     ("rtcDisconnect", "server@popup:rtcDisconnect"),
+    ("sys-basic", "server@popup:systemSetting,front-window:tab:0"),
+    ("sys-audio", "server@popup:systemSetting,front-window:tab:1"),
+    ("sys-voice", "server@set:isVoiceActivated:0,popup:systemSetting,front-window:tab:2"),
+    ("sys-privacy", "server@popup:systemSetting,front-window:tab:3"),
+    ("sys-hotkey", "server@popup:systemSetting,front-window:tab:4"),
+    ("sys-file", "server@popup:systemSetting,front-window:tab:5"),
+    ("sys-sound", "server@popup:systemSetting,front-window:tab:6"),
+    ("sys-update", "server@popup:systemSetting,front-window:tab:9"),
+    ("sys-voice-auto", "server@set:isVoiceActivated:1,popup:systemSetting,front-window:tab:2"),
+    ("srv-info", "server@crowd:0,popup:serverSetting:3,front-window:tab:0"),
+    ("srv-announcement", "server@crowd:0,popup:serverSetting:3,front-window:tab:1"),
+    ("srv-members", "server@crowd:0,popup:serverSetting:3,front-window:tab:2"),
+    ("srv-access", "server@crowd:0,popup:serverSetting:3,front-window:tab:3"),
+    ("srv-applications", "server@crowd:0,popup:serverSetting:3,front-window:tab:4"),
+    ("srv-blacklist", "server@crowd:0,popup:serverSetting:3,front-window:tab:5"),
+    ("chn-info", "server@crowd:1,popup:channelSetting:2,front-window:tab:0"),
+    ("chn-announcement", "server@crowd:1,popup:channelSetting:2,front-window:tab:1"),
+    ("chn-access", "server@crowd:1,popup:channelSetting:2,front-window:tab:2"),
+    ("chn-speaking", "server@crowd:1,popup:channelSetting:2,front-window:tab:3"),
+    ("chn-text", "server@crowd:1,popup:channelSetting:2,front-window:tab:4"),
+    ("chn-moderators", "server@crowd:1,popup:channelSetting:2,front-window:tab:5"),
+    ("chn-blacklist", "server@crowd:1,popup:channelSetting:2,front-window:tab:6"),
     ("searchUser", "server@popup:searchUser"),
     ("searchUser-error", "server@popup:searchUser,click:100:90,type:no_such_user_9,click:100:180,move:-1:-1,front-window:error:1"),
     ("serverApp", "server@popup:serverApp"),
@@ -255,6 +277,9 @@ impl Shooter {
         self.app.set_locale(ctx, "zh-TW");
         self.app.apply_settings(ctx, Default::default());
         self.app.videos.is_test = true;
+        if of_app.is_some() {
+            self.app.settings.set_text("recordSavePath", "");
+        }
         self.is_main = false;
         self.main_size = app::MAIN_SIZE;
         if let Some(server) = self.server.clone().filter(|_| name == "live") {
@@ -386,6 +411,7 @@ impl Shooter {
                 }
             }
             "no-friends" => self.app.store.friends.clear(),
+            "crowd" => self.app.store.members = crate::data::sample::crowd(number(1) == 1.0),
             "pending" => {
                 if let Some(user) = self.app.store.user_by_id(number(1) as crate::data::Id).cloned() {
                     self.app.store.friends.push(crate::data::Friend { user, note: String::new(), relation: crate::data::Relation::Pending, is_blocked: false, group: None, server: None });

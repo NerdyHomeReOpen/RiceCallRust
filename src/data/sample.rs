@@ -45,7 +45,7 @@ fn servers() -> Vec<Server> {
     const TOGETHER: &str = "歡迎大家一起來聊天";
     let recent = |server: Server| Server { is_recent: true, ..server };
     let mut servers = vec![
-        recent(Server { is_owned: true, permission: SERVER_OWNER, contribution: 1200, ..server(3, "公告測試群", "一起聊天") }),
+        recent(Server { is_owned: true, permission: SERVER_OWNER, contribution: 1200, kind: ServerKind::Game, level: 1, wealth: 2, founded_at: 1_798_118_714, ..server(3, "公告測試群", "一起聊天") }),
         recent(server(10, "QA測試群10", TOGETHER)),
         recent(server(21, "QA測試群21", "")),
         recent(Server { is_favorite: true, ..server(1, "QA主測試群", "測試標語") }),
@@ -74,7 +74,7 @@ fn servers() -> Vec<Server> {
 }
 
 fn channels() -> Vec<Channel> {
-    let channel = |id: Id, name: &str, category: Option<Id>| Channel { id, name: name.into(), category, bitrate: 64_000, queue_seconds: 180, guest_text_max: 100, ..Default::default() };
+    let channel = |id: Id, name: &str, category: Option<Id>| Channel { id, name: name.into(), category, bitrate: 64_000, queue_seconds: 300, guest_text_max: 2000, ..Default::default() };
     vec![
         Channel { is_lobby: true, is_reception: true, ..channel(1, "大廳", None) },
         channel(4, "Test channel with a long name 頻道一", None),
@@ -112,6 +112,73 @@ fn message(member: &Member, content: &str) -> Message {
         content: content.into(),
         at: AT,
     }
+}
+
+/// The members in the pictures of the settings: the shown name, whether that is a nickname, whether they are male, the permission, the contribution, and
+/// the day they joined.
+const CROWD: [(&str, bool, bool, u8, u32, i64); 31] = [
+    ("群主", false, false, SERVER_OWNER, 2, 20814),
+    ("成員12", true, true, CHANNEL_MOD, 120, 20814),
+    ("Very long display name 長名字的使用者", false, false, CHANNEL_MOD, 191, 20376),
+    ("成員13", true, false, CHANNEL_MOD, 18, 19784),
+    ("成員14", true, true, MEMBER, 140, 20814),
+    ("成員23", true, false, MEMBER, 1166, 20450),
+    ("QA使用者59", false, false, MEMBER, 334, 20413),
+    ("QA使用者57", false, false, MEMBER, 154, 20339),
+    ("成員27", true, false, MEMBER, 142, 20302),
+    ("QA使用者55", false, false, MEMBER, 68, 20265),
+    ("A very long nickname that never ends 很長很長的群名片一二三四", true, false, MEMBER, 2739, 20228),
+    ("QA使用者60", false, true, MEMBER, 1162, 20191),
+    ("成員25", true, false, MEMBER, 15, 20154),
+    ("成員20", true, false, MEMBER, 9, 20117),
+    ("成員29", true, false, MEMBER, 10, 20080),
+    ("成員18", true, false, MEMBER, 11, 20043),
+    ("QA使用者06", false, false, MEMBER, 11, 20043),
+    ("成員22", true, false, MEMBER, 12, 20006),
+    ("QA使用者09", false, false, MEMBER, 12, 20006),
+    ("A very long nickname that never ends 很長很長的群名片一二三四", true, false, MEMBER, 13, 19969),
+    ("成員16", true, false, MEMBER, 13, 19969),
+    ("成員19", true, false, MEMBER, 14, 19932),
+    ("QA一般", false, false, MEMBER, 14, 19932),
+    ("成員26", true, false, MEMBER, 15, 19895),
+    ("成員21", true, false, MEMBER, 15, 19895),
+    ("成員28", true, false, MEMBER, 16, 19858),
+    ("QA使用者40", false, false, MEMBER, 16, 19858),
+    ("QA使用者30", false, false, MEMBER, 17, 19821),
+    ("QA使用者36", false, false, MEMBER, 18, 19784),
+    ("成員15", true, false, MEMBER, 19, 19747),
+    ("成員24", true, false, MEMBER, 19, 19747),
+];
+
+/// The members of the voice group, or those of a channel, where others have a permission.
+pub fn crowd(is_channel: bool) -> Vec<Member> {
+    let members = CROWD.iter().zip(100..).map(|((shown, has_nickname, is_male, level, contribution, day), id)| {
+        let permission = match (is_channel, *shown, *contribution) {
+            (false, ..) | (_, "群主", _) => *level,
+            (_, "QA使用者60", _) => CHANNEL_ADMIN,
+            (_, "成員25", _) | (.., 2739) => CHANNEL_MOD,
+            _ => MEMBER,
+        };
+        let until = match *shown {
+            "QA使用者57" => Some(-1),
+            "QA使用者55" => Some(4_105_900_800),
+            "成員27" => Some(4_102_444_800),
+            _ => None,
+        };
+        // Lists are in the order of the names, not of the nicknames.
+        let name = shown.replace("成員", "QA使用者");
+        let user = User { gender: if *is_male { Gender::Male } else { Gender::Female }, ..user(id, &name, 1) };
+        Member {
+            nickname: has_nickname.then(|| (*shown).to_owned()),
+            contribution: *contribution,
+            joined_at: day * 24 * HOUR + 4 * HOUR,
+            channel: None,
+            blocked_until: until,
+            channel_block: until.map(|until| (2, until)),
+            ..member(user, permission)
+        }
+    });
+    members.collect()
 }
 
 pub fn store() -> Store {

@@ -28,6 +28,8 @@ use crate::{
 };
 use menu::{Items, Menu, item, submenu};
 
+pub const WEBSITE: &str = "https://ricecall.com";
+
 /// How messages look until the user chooses something else.
 pub const MESSAGE_LOOK: Look =
     Look { size: Some(12.0), color: Some(Color32::BLACK), font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
@@ -144,7 +146,7 @@ fn header(app: &App) -> El {
 }
 
 fn main_menu() -> Vec<menu::Item> {
-    let web = |key: &str, path: &'static str| item(key, move |_, event| open_url(&event.ctx, &format!("https://ricecall.com{path}")));
+    let web = |key: &str, path: &'static str| item(key, move |_, event| open_url(&event.ctx, &format!("{WEBSITE}{path}")));
     let help = vec![
         web("faq", "/#faq"),
         web("agreement", "/terms"),

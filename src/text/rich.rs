@@ -12,7 +12,7 @@ use super::{
     Emoji,
     html::{self, Node, escape},
 };
-use crate::theme;
+use crate::{theme, video::Video};
 
 /// Fonts an editor offers, with the names a browser gets.
 pub const FONTS: [(&str, &str); 18] = [
@@ -81,12 +81,17 @@ static PICTURES: Mutex<Vec<Picture>> = Mutex::new(Vec::new());
 pub struct Picture {
     pub address: String,
     pub alt: String,
+    /// The picture stands for this video, which plays only where the text is shown.
+    video: Option<Video>,
 }
 
 /// The character for a picture.
 pub fn picture(address: &str, alt: &str) -> char {
+    character(Picture { address: address.to_owned(), alt: alt.to_owned(), video: None })
+}
+
+fn character(wanted: Picture) -> char {
     let mut pictures = PICTURES.lock().unwrap();
-    let wanted = Picture { address: address.to_owned(), alt: alt.to_owned() };
     let index = pictures.iter().position(|picture| *picture == wanted).unwrap_or_else(|| {
         pictures.push(wanted);
         pictures.len() - 1
@@ -105,7 +110,7 @@ pub fn is_in_editor(address: &str) -> bool {
 
 /// Text with emoji written as `:1:` and pictures as their address, for the clipboard and for fields without looks.
 pub fn plain(text: &str) -> String {
-    written(text, |picture| picture.address)
+    written(text, |picture| picture.video.map_or(picture.address, |video| video.address()))
 }
 
 fn written(text: &str, picture: impl Fn(Picture) -> String) -> String {
@@ -120,6 +125,9 @@ fn written(text: &str, picture: impl Fn(Picture) -> String) -> String {
 }
 
 fn picture_tag(picture: Picture) -> String {
+    if let Some(video) = picture.video {
+        return video.tag();
+    }
     let (address, alt) = (escape(&picture.address), escape(&picture.alt));
     format!("<img src=\"{address}\" data-image=\"{address}\" alt=\"{alt}\">")
 }
@@ -251,6 +259,13 @@ impl Reader {
             "img" => {
                 if let Some(address) = element.attribute("src") {
                     self.chars.push((picture(address, element.attribute("alt").unwrap_or_default()), look));
+                }
+            }
+            "yt" | "tw" | "kick" => {
+                if let Some(video) = Video::from_tag(element) {
+                    self.separate(true);
+                    self.chars.push((character(Picture { address: "play_swf.png".to_owned(), alt: String::new(), video: Some(video) }), Look::default()));
+                    self.separate(true);
                 }
             }
             // A link whose text is not its address is written the Markdown way, so that the address is not lost.
@@ -610,6 +625,16 @@ mod tests {
         assert_eq!(html_of("看 [這 裡](https://a.tw)，好"), format!("<p>看 {link}這 裡</a>，好</p>"));
         assert_eq!(html_of("[](https://a.tw) [b"), format!("<p>[]({link}https://a.tw</a>) [b</p>"));
         assert_eq!(to_html(&from_html(&format!("<p>{link}site</a></p>"))), format!("<p>{link}site</a></p>"));
+    }
+
+    #[test]
+    fn a_video_between_the_text_stays_when_the_text_is_edited() {
+        let saved = "<p>a</p><yt data-yt='abc-1' width='400' height='300'></yt><p>b</p>";
+        let mut chars = from_html(saved);
+        chars.push(('!', Look::default()));
+        let edited = edited(saved, &chars);
+        assert!(edited.contains("<yt data-yt='abc-1' width='400' height='300'></yt>"), "{edited}");
+        assert!(edited.contains("b!"), "{edited}");
     }
 
     #[test]

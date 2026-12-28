@@ -38,6 +38,7 @@ thread_local! {
     static OWN: RefCell<HashMap<String, RgbaImage>> = RefCell::default();
     /// Pictures of the service by their address.
     static WEB: RefCell<HashMap<String, Web>> = RefCell::default();
+    static ICONS: RefCell<HashMap<(String, u32), Option<TextureHandle>>> = RefCell::default();
 }
 
 enum Web {
@@ -233,6 +234,17 @@ pub fn texture(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
 /// The same for a picture that is no part of a control, like `<img>` in the App.
 pub fn photo(ctx: &Context, name: &str, gray: bool) -> Option<Texture> {
     find(ctx, name, gray, true)
+}
+
+/// An icon with `side` pixels: larger than that, its lines would lose their sharp edges when they are drawn.
+pub fn icon(ctx: &Context, name: &str, side: u32) -> Option<TextureHandle> {
+    ICONS.with_borrow_mut(|icons| {
+        let icon = icons.entry((name.to_owned(), side)).or_insert_with(|| {
+            let small = image::imageops::thumbnail(&pixels(name)?, side, side);
+            Some(ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([side as usize; 2], small.as_raw()), TextureOptions::LINEAR))
+        });
+        icon.clone()
+    })
 }
 
 fn find(ctx: &Context, name: &str, gray: bool, smooth: bool) -> Option<Texture> {

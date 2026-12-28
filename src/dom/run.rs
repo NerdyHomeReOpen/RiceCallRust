@@ -551,7 +551,7 @@ impl Dom {
                 let mut up = tree.nodes[index].parent;
                 while let Some(i) = up {
                     if tree.nodes[i].style.layout.overflow.y != Overflow::Visible {
-                        min.y = min.y.max(tree.nodes[i].rect.top());
+                        min.y = min.y.max(tree.nodes[i].padding_box.top());
                         break;
                     }
                     up = tree.nodes[i].parent;
@@ -864,11 +864,12 @@ impl Dom {
                 }
             }
             Kind::Icon(name) => {
-                if let Some(texture) = assets::texture(&ctx, name, false) {
-                    let mut mesh = Mesh::with_texture(texture.id);
-                    mesh.add_rect_with_uv(content, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), node.style.text.color.gamma_multiply(node.opacity));
+                let place = snap(content, scale);
+                if let Some(texture) = assets::icon(&ctx, name, (place.width() * scale).round() as u32) {
+                    let mut mesh = Mesh::with_texture(texture.id());
+                    mesh.add_rect_with_uv(place, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), node.style.text.color.gamma_multiply(node.opacity));
                     if node.style.spin {
-                        mesh.rotate(egui::emath::Rot2::from_angle((ctx.input(|i| i.time) % 1.0) as f32 * std::f32::consts::TAU), content.center());
+                        mesh.rotate(egui::emath::Rot2::from_angle((ctx.input(|i| i.time) % 1.0) as f32 * std::f32::consts::TAU), place.center());
                         ctx.request_repaint();
                     }
                     painter.add(mesh);
@@ -1616,6 +1617,24 @@ mod tests {
         let [vertical, horizontal] = bars("w-[200px] h-[160px]", "overflow-auto border border-border");
         assert_eq!(vertical.unwrap().0, area(87.0, 1.0, 12.0, 66.0));
         assert_eq!(horizontal.unwrap().0, area(1.0, 67.0, 86.0, 12.0));
+    }
+
+    #[test]
+    fn a_sticky_header_stays_below_the_border_of_its_list() {
+        let ctx = Context::default();
+        let mut dom = Dom::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let mut tree = Tree { nodes: Vec::new(), taffy: TaffyTree::new(), roots: Vec::new() };
+            let column = div("flex shrink-0 flex-col").child(div("sticky top-0 shrink-0 h-[20px]")).child(div("shrink-0 h-[300px]"));
+            let list = div("flex flex-col w-[100px] h-[80px] overflow-auto border border-border").child(column);
+            dom.add_root(&mut tree, div("").child(list), 0);
+            let list = tree.nodes[1].id;
+            dom.scroll.insert(list, vec2(0.0, 50.0));
+            dom.layout(ui.ctx(), &mut tree, 0, Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0)));
+            let header = tree.nodes.iter().find(|node| node.style.sticky).unwrap();
+            assert_eq!(header.rect.min, pos2(1.0, 1.0));
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

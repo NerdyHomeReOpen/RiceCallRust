@@ -108,6 +108,6 @@ fn sender_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
         .add_if(rights.can_kick_from_server, item("kick-server", move |app, _| app.open(Popup::KickFromServer(id))))
         .add_if(rights.can_kick_from_server, item("block", move |app, _| app.open(Popup::BlockMember(id))))
         .add_if(rights.can_invite, item("invite-to-be-member", move |app, _| app.open(Popup::InviteMember(id))))
-        .add_if(rights.can_manage, server::member_management(app, id))
+        .add_if(rights.can_manage, server::member_management(app, id, true))
         .build()
 }

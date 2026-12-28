@@ -7,7 +7,7 @@ use crate::{
     dom::{El, Event, Run, div, image, input, rich, select, textarea},
     i18n::{t, tf},
     views::{
-        MESSAGE_LOOK, markdown,
+        MESSAGE_LOOK, WEBSITE, markdown,
         widgets::{checkbox, radio, vip_icon},
     },
 };
@@ -95,7 +95,6 @@ pub enum Update {
 
 /// The version in the pictures of the App; this program does not look for updates.
 const NEXT_VERSION: &str = "0.6.0";
-const WEBSITE: &str = "https://ricecall.com";
 
 fn app_update(state: Update) -> El {
     let word = |key: &str| t(key).replace("{{version}}", NEXT_VERSION).replace("{{url}}", WEBSITE);

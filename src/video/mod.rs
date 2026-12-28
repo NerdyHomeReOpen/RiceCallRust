@@ -15,6 +15,7 @@ use crate::{
     views::open_url,
 };
 
+pub mod field;
 #[cfg(all(feature = "video", any(windows, target_os = "macos")))]
 mod page;
 #[cfg(all(feature = "video", target_os = "macos"))]
@@ -50,23 +51,21 @@ pub struct Video {
     pub site: Site,
     /// The video at YouTube, the channel at the others.
     pub id: String,
+    /// Width and height; without them a video is as wide as the text allows.
+    pub size: Option<(u32, u32)>,
 }
 
 impl Video {
     pub fn new(site: Site, id: &str) -> Option<Self> {
         let is_plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-        is_plain.then(|| Self { site, id: id.to_owned() })
+        is_plain.then(|| Self { site, id: id.to_owned(), size: None })
     }
 
     /// Reads `<yt data-yt="…">`, `<tw data-tw="…">` and `<kick data-kick="…">`.
     pub fn from_tag(element: &Element) -> Option<Self> {
-        let (site, attribute) = match element.name.as_str() {
-            "yt" => (Site::YouTube, "data-yt"),
-            "tw" => (Site::Twitch, "data-tw"),
-            "kick" => (Site::Kick, "data-kick"),
-            _ => return None,
-        };
-        Self::new(site, element.attribute(attribute)?)
+        let (_, attribute, site) = field::TAGS.into_iter().find(|(name, ..)| *name == element.name)?;
+        let size = element.attribute("width").zip(element.attribute("height")).and_then(|(width, height)| field::read_size(width, height));
+        Some(Self { size, ..Self::new(site, element.attribute(attribute)?)? })
     }
 
     /// Its page for people.
@@ -219,7 +218,12 @@ pub fn card(video: Video) -> El {
     let button = div("flex items-center justify-center w-[52px] h-[36px] rounded-[8px]").class(color).child(div("w-[14px] h-[16px]").paint(|painter, rect| {
         painter.add(Shape::convex_polygon(vec![rect.left_top(), rect.right_center(), rect.left_bottom()], Color32::WHITE, Stroke::NONE));
     }));
-    let screen = div("flex items-center justify-center w-full aspect-[16/9] bg-[#000000]").video(video.clone());
+    // Without a size it is as wide as the text allows.
+    let (width, shape) = match video.size {
+        Some((width, height)) => (format!("w-[{width}px] max-w-[98%]"), format!("aspect-[{width}/{height}]")),
+        None => ("w-[90%] max-w-[1024px]".to_owned(), "aspect-[16/9]".to_owned()),
+    };
+    let screen = div("flex items-center justify-center w-full rounded-b-[5px] bg-[#000000]").class(&shape).video(video.clone());
     let screen = if is_playing {
         screen
     } else {
@@ -228,7 +232,7 @@ pub fn card(video: Video) -> El {
             if event.ctx.viewport_id() == ViewportId::ROOT { app.videos.play(video, event.rect) } else { open_url(&event.ctx, &video.address()) }
         })
     };
-    div("flex flex-col w-[90%] max-w-[1024px] m-[5px] rounded-[5px] overflow-hidden bg-[#18181b]").child(head).child(screen)
+    div("flex flex-col m-[5px] rounded-[5px] overflow-hidden bg-[#18181b]").class(&width).child(head).child(screen)
 }
 
 #[cfg(test)]

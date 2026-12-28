@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Draw the Font Awesome icons the App takes from react-icons as white PNG files in assets/img/icon.
+"""Draw the Font Awesome icons the App takes from react-icons, and the Bootstrap icons in its announcement editor, as white PNG files in assets/img/icon.
 
-Usage: python3 tools/convert_icons.py ../RiceCall/node_modules/react-icons/fa/index.mjs
+Usage: python3 tools/convert_icons.py ../RiceCall/node_modules/react-icons/fa/index.mjs reference/src/components/features/announcement-editor/index.tsx
 """
 import math
 import pathlib
@@ -12,6 +12,7 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ICONS = "FaCheckCircle FaArrowRight FaSpinner FaNetworkWired FaServer FaCloud FaGithub FaDiscord".split()
+TOOLS = "bold italic underline align-left align-center align-right smile".split()
 SIZE, SAMPLES = 64, 4
 TOKEN = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 COUNT = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "T": 2, "A": 7, "Z": 0}
@@ -139,21 +140,27 @@ def draw(path, width, height):
     return b"".join(b"\0" + b"".join(bytes((255, 255, 255, value * 255 // SAMPLES**2)) for value in row) for row in cover)
 
 
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def save(name, path, width, height):
+    raw = draw(path, width, height)
+    (ROOT / "assets/img/icon" / f"{name}.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    )
+
+
 def main():
+    (ROOT / "assets/img/icon").mkdir(parents=True, exist_ok=True)
     source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-    folder = ROOT / "assets/img/icon"
-    folder.mkdir(parents=True, exist_ok=True)
     for name in ICONS:
         text = re.search(rf"function {name} ?\(props\) \{{\s*return GenIcon\((.*?)\)\(props\)", source, re.S).group(1)
         width, height = map(float, re.search(r'viewBox":"0 0 ([0-9.]+) ([0-9.]+)"', text).groups())
-        raw = draw(re.search(r'"d":"([^"]*)"', text).group(1), width, height)
-
-        def chunk(kind, data):
-            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-        (folder / f"{name}.png").write_bytes(
-            b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-        )
+        save(name, re.search(r'"d":"([^"]*)"', text).group(1), width, height)
+    pictures = re.findall(r"<svg.*?</svg>", pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"), re.S)
+    for name, picture in zip(TOOLS, pictures, strict=True):
+        save(name, " ".join(re.findall(r'\bd="([^"]*)"', picture)), 16, 16)
 
 
 main()

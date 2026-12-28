@@ -69,6 +69,8 @@ pub static COMPONENTS: &[(&str, &str)] = &[
     ("popup-footer.large button", "min-w-[70px] h-[26px]"),
     ("popup-footer.setting", "h-[38px]"),
     ("popup-footer.setting button", "min-w-[79px] h-[26px]"),
+    ("select-box select", "relative flex items-center w-full h-[23px] py-0 pr-[24px] pl-[4px]"),
+    ("select-box.tall select", "h-[24px]!"),
     ("setting-tabs", "flex shrink-0 flex-col w-[160px] pt-[15px] frame-[setting_left_bg.png,5_1_130_5_fill]"),
     ("setting-tab", "flex shrink-0 items-center justify-center min-h-[30px] px-[10px] py-[7px] leading-[15px] text-center cursor-pointer"),
     ("setting-tab.selected", "bg-popup-background frame-[ctrl/cells/setting-tab-selected.png,1_0]"),
@@ -80,13 +82,15 @@ pub static COMPONENTS: &[(&str, &str)] = &[
     ("setting-group", "flex shrink-0 flex-col pt-[5px] pl-[10px]"),
     ("setting-row", "flex shrink-0 gap-[5px] items-center min-h-[22px] leading-[15px]"),
     ("setting-row.small", "min-h-[20px]"),
+    ("setting-text", "py-[3px]"),
+    ("setting-row.small setting-text", "py-0"),
     ("setting-row check", "ml-[5px]"),
     ("setting-row radio", "ml-[5px]"),
     ("setting-label", "flex shrink-0 items-center min-h-[22px] px-[3px] py-[3px] leading-[15px]"),
     ("setting-page field", "h-[22px] px-[5px]"),
     ("setting-page select", "h-[22px]"),
     ("setting-page button", "h-[23px]"),
-    ("setting-list", "flex flex-1 flex-col min-h-0 overflow-hidden bg-popup-page border border-setting-table-line"),
+    ("setting-list", "flex flex-1 flex-col min-h-0 overflow-auto bg-popup-page border border-setting-table-line"),
     ("setting-cell", "flex shrink-0 items-center h-[28px] leading-[15px] whitespace-nowrap border-r border-r-setting-table-line"),
     ("setting-cell.last", "border-r-0"),
     ("setting-head", "relative pr-[3px] pl-[7px] text-left bg-setting-table-header cursor-pointer hover:before:absolute hover:before:inset-0 hover:before:bg-hover"),
@@ -299,7 +303,6 @@ pub static COMPONENTS: &[(&str, &str)] = &[
         "relative flex w-[100px] min-w-max max-w-full after:absolute after:top-[5px] after:right-0 after:z-1 after:w-[26px] after:h-[12px] after:pointer-events-none \
          after:bg-[url('/ctrl/combobox_triangle.png')] hover:after:bg-position-[-26px_0] active:after:bg-position-[-52px_0]",
     ),
-    ("select-box select", "relative flex items-center w-full h-[23px] py-0 pr-[24px] pl-[4px]"),
     (
         "select",
         "border border-transparent frame-[ctrl/cells/combobox-normal.png,3_18_2_2_fill] hover:frame-source-[ctrl/cells/combobox-hover.png] \

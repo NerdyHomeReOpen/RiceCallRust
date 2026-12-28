@@ -393,8 +393,8 @@ impl Rights {
     }
 }
 
-/// The submenu with which a member becomes a moderator or administrator, or stops being a member.
-pub fn member_management(app: &App, id: Id) -> menu::Item {
+/// The submenu with which a member becomes a moderator or administrator, or stops being a member; only administrators where no channel is meant.
+pub fn member_management(app: &App, id: Id, is_in_channel: bool) -> menu::Item {
     let own = app.store.current_server().permission;
     let member = app.store.member(id);
     let level = member.map_or(GUEST, |member| member.permission);
@@ -405,8 +405,8 @@ pub fn member_management(app: &App, id: Id) -> menu::Item {
     };
     let items = Items::default()
         .add_if(own >= SERVER_ADMIN && (MEMBER..SERVER_OWNER).contains(&level), item("terminate-member", move |app, _| app.open(Popup::terminate_member(app, id))))
-        .add_if(is_in_category && own >= CHANNEL_ADMIN && level < CHANNEL_ADMIN, change("set-channel-mod", "unset-channel-mod", CHANNEL_MOD))
-        .add_if(own >= SERVER_ADMIN && level < SERVER_ADMIN, change("set-channel-admin", "unset-channel-admin", CHANNEL_ADMIN))
+        .add_if(is_in_channel && is_in_category && own >= CHANNEL_ADMIN && level < CHANNEL_ADMIN, change("set-channel-mod", "unset-channel-mod", CHANNEL_MOD))
+        .add_if(is_in_channel && own >= SERVER_ADMIN && level < SERVER_ADMIN, change("set-channel-admin", "unset-channel-admin", CHANNEL_ADMIN))
         .add_if(own >= SERVER_OWNER && level < SERVER_OWNER, change("set-server-admin", "unset-server-admin", SERVER_ADMIN))
         .build();
     submenu("member-management", items)
@@ -471,7 +471,7 @@ fn person_items(app: &App, id: Id, items: Items, can_move: bool) -> Vec<menu::It
         .add(separator())
         .add_if(rights.is_self && (MEMBER..SERVER_OWNER).contains(&own), item("terminate-self-membership", move |app, _| app.open(Popup::terminate_self(server))))
         .add_if(rights.can_invite, item("invite-to-be-member", move |app, _| app.open(Popup::InviteMember(id))))
-        .add_if(rights.can_manage, member_management(app, id))
+        .add_if(rights.can_manage, member_management(app, id, true))
         .build()
 }
 

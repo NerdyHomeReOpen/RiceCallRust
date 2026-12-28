@@ -266,6 +266,10 @@ impl App {
     }
 
     /// The window whose handler is running.
+    pub fn window(&self) -> &Window {
+        &self.windows[self.current.min(self.windows.len() - 1)].0
+    }
+
     pub fn win(&mut self) -> &mut Window {
         let index = self.current.min(self.windows.len() - 1);
         &mut self.windows[index].0
