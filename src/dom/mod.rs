@@ -13,5 +13,5 @@ pub mod style;
 mod text;
 
 pub use el::{Anchor, El, Event, Run, div, icon, image, input, rich, select, textarea, txt};
-pub use run::{Dom, Inputs};
+pub use run::{Dom, Inputs, TextCommand, TextMenu};
 pub use text::{scale, set_base_size, set_metrics};

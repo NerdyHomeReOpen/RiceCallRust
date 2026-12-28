@@ -47,6 +47,28 @@ pub struct Inputs {
     looks: HashMap<String, Looks>,
     /// A picture that was pasted into a field with looks, and the key of the field.
     pub pasted: Option<(String, std::sync::Arc<egui::ColorImage>)>,
+    /// The menu of a text field that was clicked with the right button.
+    pub menu: Option<(TextMenu, Event)>,
+    /// What a field does in the next frame.
+    command: Option<(String, TextCommand)>,
+}
+
+/// What the menu of a text field can do.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TextMenu {
+    pub key: String,
+    pub has_selection: bool,
+    /// Nothing can be copied from a password.
+    pub can_copy: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum TextCommand {
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
 }
 
 #[derive(Default)]
@@ -80,6 +102,13 @@ impl Inputs {
     #[cfg(test)]
     pub fn wanted_focus(&self) -> Option<&str> {
         self.caret.as_ref().map(|(key, _)| key.as_str())
+    }
+
+    /// Does something with the selection of a field, as its menu says.
+    pub fn edit(&mut self, key: &str, command: TextCommand) {
+        let selection = if command == TextCommand::SelectAll { 0..self.get(key).chars().count() } else { self.selection(key) };
+        self.caret = Some((key.to_owned(), selection));
+        self.command = Some((key.to_owned(), command));
     }
 
     pub fn get(&self, key: &str) -> &str {
@@ -325,7 +354,7 @@ impl Dom {
 
         let order = paint_order(&tree);
         let mut acts = Vec::new();
-        let hit = self.events(&ctx, &mut tree, &order, screen, list, &mut acts);
+        let hit = self.events(&ctx, &mut tree, &order, screen, list, inputs, &mut acts);
 
         let mut focus = HashSet::new();
         for &step in &order {
@@ -647,7 +676,8 @@ impl Dom {
     }
 
     /// Finds what is under the pointer and collects handlers. Returns the hit elements, innermost first.
-    fn events(&mut self, ctx: &Context, tree: &mut Tree, order: &[Step], screen: Rect, list: Option<usize>, acts: &mut Vec<(Act, Event)>) -> Vec<usize> {
+    #[allow(clippy::too_many_arguments)]
+    fn events(&mut self, ctx: &Context, tree: &mut Tree, order: &[Step], screen: Rect, list: Option<usize>, inputs: &mut Inputs, acts: &mut Vec<(Act, Event)>) -> Vec<usize> {
         let (pos, pressed, released, down, double, secondary, wheel) = ctx.input(|i| {
             let p = &i.pointer;
             (
@@ -795,9 +825,15 @@ impl Dom {
                 ctx.request_repaint();
             }
         }
-        if secondary && let Some(&index) = hit.iter().find(|&&i| nodes[i].on.menu.is_some()) {
+        let has_menu = |node: &Node| node.on.menu.is_some() || matches!(&node.kind, Kind::Input(spec) if !spec.read_only);
+        if secondary && let Some(&index) = hit.iter().find(|&&i| has_menu(&nodes[i])) {
             let event = event(&nodes[index]);
-            acts.push((nodes[index].on.menu.take().unwrap(), event));
+            if let Some(menu) = nodes[index].on.menu.take() {
+                acts.push((menu, event));
+            } else if let Kind::Input(spec) = &nodes[index].kind {
+                let has_selection = self.focus.contains(&nodes[index].id) && !inputs.selection(&spec.key).is_empty();
+                inputs.menu = Some((TextMenu { key: spec.key.clone(), has_selection, can_copy: has_selection && !spec.password }, event));
+            }
         }
         for &index in &hit {
             if let Some(act) = nodes[index].on.hover.take() {
@@ -1028,7 +1064,24 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Optio
         state.store(ui.ctx(), id);
         ui.ctx().memory_mut(|memory| memory.request_focus(id));
     }
-    if spec.rich && ui.ctx().memory(|memory| memory.has_focus(id)) {
+    if let Some((_, command)) = inputs.command.take_if(|(key, _)| *key == spec.key) {
+        let event = match command {
+            TextCommand::Cut => Some(egui::Event::Cut),
+            TextCommand::Copy => Some(egui::Event::Copy),
+            TextCommand::Delete => Some(egui::Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
+            TextCommand::Paste => {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                None
+            }
+            TextCommand::SelectAll => None,
+        };
+        ui.input_mut(|i| i.events.extend(event));
+        ui.ctx().request_repaint();
+    }
+    let has_focus = ui.ctx().memory(|memory| memory.has_focus(id));
+    // A right click does not change what is selected, so that its menu can do something with it.
+    let kept = inputs.selections.get(&spec.key).filter(|range| has_focus && !range.is_empty() && ui.input(|i| i.pointer.secondary_pressed())).cloned();
+    if spec.rich && has_focus {
         look_keys(ui, &spec.key, inputs);
     }
     let old_text = if spec.rich { inputs.get(&spec.key).to_owned() } else { String::new() };
@@ -1119,6 +1172,12 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Optio
         result.changed = response.changed();
         result.entered = enter && if spec.multiline { response.has_focus() } else { response.lost_focus() };
     });
+    if let Some(selection) = kept
+        && let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id)
+    {
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))));
+        state.store(ui.ctx(), id);
+    }
     if result.has_focus
         && let Some(range) = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range())
     {
@@ -1647,6 +1706,45 @@ mod tests {
         let [vertical, horizontal] = bars("w-[200px] h-[160px]", "overflow-auto border border-border");
         assert_eq!(vertical.unwrap().0, area(87.0, 1.0, 12.0, 66.0));
         assert_eq!(horizontal.unwrap().0, area(1.0, 67.0, 86.0, 12.0));
+    }
+
+    #[test]
+    fn a_right_click_in_a_text_field_opens_its_menu_and_keeps_the_selection() {
+        let (ctx, mut dom, mut inputs) = (Context::default(), Dom::default(), Inputs::default());
+        inputs.set("a", "hello world");
+        inputs.caret = Some(("a".to_owned(), 0..5));
+        let mut copied = String::new();
+        let mut frame = |inputs: &mut Inputs, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), events, ..Default::default() }, |ui| {
+                dom.show(ui, vec![div("w-[300px]").child(crate::dom::input("a", "w-[200px] h-[20px]"))], inputs);
+            });
+            for command in &output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copied = text.clone();
+                }
+            }
+            output.textures_delta.clear();
+        };
+        let press = |pressed: bool| egui::Event::PointerButton { pos: pos2(100.0, 10.0), button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        frame(&mut inputs, vec![]);
+        frame(&mut inputs, vec![egui::Event::PointerMoved(pos2(100.0, 10.0))]);
+        frame(&mut inputs, vec![press(true)]);
+        let (menu, _) = inputs.menu.take().expect("a menu");
+        assert_eq!(menu, TextMenu { key: "a".to_owned(), has_selection: true, can_copy: true });
+        frame(&mut inputs, vec![press(false)]);
+        assert_eq!(inputs.selection("a"), 0..5);
+
+        inputs.edit("a", TextCommand::Cut);
+        frame(&mut inputs, vec![]);
+        assert_eq!(inputs.get("a"), " world");
+        inputs.edit("a", TextCommand::SelectAll);
+        frame(&mut inputs, vec![]);
+        inputs.edit("a", TextCommand::Delete);
+        frame(&mut inputs, vec![]);
+        assert_eq!(inputs.get("a"), "");
+        frame(&mut inputs, vec![press(true)]);
+        assert!(!inputs.menu.take().expect("a menu").0.has_selection);
+        assert_eq!(copied, "hello");
     }
 
     #[test]

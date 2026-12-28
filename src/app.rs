@@ -613,6 +613,9 @@ impl App {
                 self.send_picture(&key, "image.png".to_owned(), assets::png(&pixels));
             }
         }
+        if let Some((field, event)) = self.inputs.menu.take() {
+            self.windows[index].0.menu = Some(Menu::text_field(&event, field));
+        }
         if let Some(card) = &mut self.windows[index].0.card {
             card.is_hovered = false;
         }

@@ -8,7 +8,7 @@ use super::{emoji, widgets};
 use crate::{
     app::App,
     data::{Id, Member, Status, permission},
-    dom::{Anchor, El, Event, div, image, txt},
+    dom::{Anchor, El, Event, TextCommand, TextMenu, div, image, txt},
     i18n::{t, tf},
     popups::Popup,
 };
@@ -141,6 +141,21 @@ impl Menu {
     /// A context menu at the pointer.
     pub fn at_pointer(event: &Event, items: Vec<Item>) -> Self {
         Self::new(Kind::Items(items), Anchor::At { pos: event.pos, is_right: true, is_down: true })
+    }
+
+    /// The menu of a text field.
+    pub fn text_field(event: &Event, field: TextMenu) -> Self {
+        let edit = |key: &str, command: TextCommand, is_possible: bool| {
+            let field = field.key.clone();
+            item(key, move |app, _| app.inputs.edit(&field, command)).disabled(!is_possible)
+        };
+        let items = Items::default()
+            .add(edit("cut", TextCommand::Cut, field.can_copy))
+            .add(edit("copy", TextCommand::Copy, field.can_copy))
+            .add(edit("paste", TextCommand::Paste, true))
+            .add(edit("delete", TextCommand::Delete, field.has_selection))
+            .add(edit("select-all", TextCommand::SelectAll, true));
+        Self::at_pointer(event, items.build())
     }
 
     pub fn below(event: &Event, items: Vec<Item>) -> Self {

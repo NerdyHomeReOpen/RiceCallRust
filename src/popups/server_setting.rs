@@ -277,7 +277,7 @@ pub fn blocked_table(
             menu: Box::new(move |_| {
                 Items::default()
                     .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
-                    .add(item("unblock", move |app, _| {
+                    .add(item("remove-from-blacklist", move |app, _| {
                         let popup = Popup::unblock_member(app, id, channel);
                         app.open(popup);
                     }))
