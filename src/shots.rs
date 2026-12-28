@@ -97,6 +97,12 @@ const OF_APP: &[(&str, &str)] = &[
     ("float-mic-key", "server@set:isVoiceActivated:0,click:801:594,move:600:200,part:567:402:240:180"),
     ("float-mic-auto", "server@set:isVoiceActivated:1,click:801:594,move:600:200,part:567:402:240:180"),
     ("float-emoji", "server@click:291:505,move:2:300,part:282:236:300:254"),
+    ("float-notice", "server@notice,wait:1.5,part:556:359:334:196"),
+    ("float-notice-page", "server@notice,wait:1.5"),
+    ("float-notice-menu", "server@click:755:22,move:700:300,part:661:37:229:153"),
+    ("float-badge", "server@move:146:457,wait:0.6,part:137:465:275:135"),
+    ("float-tip", "server@favorite,part:322:275:256:70"),
+    ("float-loading", "server@joining:12345678,part:296:256:308:108"),
     ("float-card", "server@move:100:409,wait:0.5,part:254:397:275:190"),
     ("float-card-badges", "server@move:100:457,wait:0.5,part:254:420:275:190"),
     ("float-card-vip", "server@move:100:481,wait:0.5,part:254:420:275:190"),
@@ -301,6 +307,15 @@ impl Shooter {
             // A number that the main window keeps, like which of two pages is shown.
             "window" => self.app.win().set(parts[1].to_owned().leak(), number(2) as i64),
             "part" => self.part = Some(egui::Rect::from_min_size(pos2(number(1), number(2)), vec2(number(3), number(4)))),
+            "notice" => {
+                let content = "維護通知\n第二行\n\n這是一段比較長的通知內容。這是一段比較長的通知內容。這是一段比較長的通知內容。\n\n[連結](https://example.com)";
+                self.app.store.notices = vec![crate::data::Notice { id: 1, content: content.to_owned() }];
+            }
+            "favorite" => self.app.store.favorite_added_at = Some(crate::data::time::now_ms()),
+            "joining" => {
+                self.app.store.servers[0].display_id = parts[1].to_owned();
+                self.app.joining = Some((self.app.store.servers[0].id, now + 60.0));
+            }
             "note" => println!("{now:6.1} s  {}", parts[1..].join(":")),
             "locale" => self.app.set_locale(ctx, parts[1]),
             "set" => {

@@ -138,6 +138,8 @@ pub struct App {
     pub login_done_at: f64,
     /// The voice group that is being entered, and when that ends.
     pub joining: Option<(data::Id, f64)>,
+    /// The window with a notice of the system: which one, and since when it rises or, when closed, sinks.
+    pub notice: Option<(i64, f64)>,
     pub is_maximized: bool,
     pub main_size: Vec2,
     /// Where the main window was after the login, once that is known.
@@ -225,6 +227,7 @@ impl App {
             now: 0.0,
             login_done_at: 0.0,
             joining: None,
+            notice: None,
             is_maximized: false,
             themes: Vec::new(),
             is_disclaimer_hidden: false,

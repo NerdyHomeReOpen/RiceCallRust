@@ -10,7 +10,7 @@ const HOUR: i64 = 60 * 60;
 pub const NOW: i64 = AT - 22 * 60 - 10;
 
 pub fn badge(name: &str) -> Badge {
-    Badge { name: name.into(), description: "這是徽章的說明".into(), icon: "default/userAvatar.webp".into() }
+    Badge { name: name.into(), description: "這是徽章的說明".into(), icon: "default/userAvatar.webp".into(), nickname: String::new(), shown_until: Some(AT + 105 * 24 * HOUR) }
 }
 
 fn user(id: Id, name: &str, level: u32) -> User {

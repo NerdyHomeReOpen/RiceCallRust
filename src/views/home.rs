@@ -117,7 +117,7 @@ fn search_bar(app: &App, window: &Window) -> El {
                 div("floating absolute top-full right-0 left-0 z-10000 w-[220px] max-h-[400px] mt-[4px] p-px overflow-y-auto bg-card-background outline-floating-border rounded-[3px] [&::-webkit-scrollbar]:hidden")
                     .children(exact.map(|server| {
                         div("")
-                            .child(div("mb-[4px] px-[9px] py-[8px] leading-[16px] break-words text-text-color-secondary bg-floating-selected").text(tf("quick-enter-server", &[&text])))
+                            .child(div("mb-[4px] px-[9px] py-[8px] leading-[16px] text-text-color-secondary bg-floating-selected").text(tf("quick-enter-server", &[&text])))
                             .child(search_result(server))
                     }))
                     .child(group("personal-exclusive", rest(true)))

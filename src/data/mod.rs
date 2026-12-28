@@ -84,11 +84,15 @@ impl Gender {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Badge {
     pub name: String,
     pub description: String,
     pub icon: String,
+    /// The name of its owner in the description.
+    pub nickname: String,
+    /// `None` for ever.
+    pub shown_until: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -377,6 +381,11 @@ pub struct Staff {
     pub discord: &'static str,
 }
 
+pub struct Notice {
+    pub id: i64,
+    pub content: String,
+}
+
 #[derive(Default)]
 pub struct Store {
     /// The session with Main Service; `None` with made-up data.
@@ -388,6 +397,11 @@ pub struct Store {
     pub friend_applications: Vec<Application>,
     pub invitations: Vec<Invitation>,
     pub announcements: Vec<Announcement>,
+    /// Notices of the system, the newest last, and those that the user has closed.
+    pub notices: Vec<Notice>,
+    pub closed_notices: std::collections::HashSet<i64>,
+    /// When a voice group became a favourite, in milliseconds, while the user is told so.
+    pub favorite_added_at: Option<u128>,
     pub servers: Vec<Server>,
     /// The voice group and channel the user is in.
     pub server: Option<Id>,
@@ -436,6 +450,11 @@ pub struct Store {
 const MEMBER_TEXT_MAX: usize = 3000;
 
 impl Store {
+    /// The newest notice that the user has not closed.
+    pub fn shown_notice(&self) -> Option<&Notice> {
+        self.notices.iter().rev().find(|notice| !self.closed_notices.contains(&notice.id))
+    }
+
     pub fn server_by_id(&self, id: Id) -> Option<&Server> {
         self.servers.iter().find(|server| server.id == id)
     }

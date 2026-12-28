@@ -245,6 +245,7 @@ impl Store {
             && let Some(server) = self.servers.iter_mut().find(|server| server.id == id)
         {
             server.is_favorite = !server.is_favorite;
+            self.favorite_added_at = server.is_favorite.then(crate::data::time::now_ms);
         }
     }
 

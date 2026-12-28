@@ -409,6 +409,7 @@ impl App {
             (List::FriendApplications, "/friend-applications", vec![("receiverId", me())]),
             (List::Invitations, "/member-invitations", vec![("receiverId", me())]),
             (List::Announcements, "/announcements", region()),
+            (List::Notifications, "/notifications", region()),
         ];
         for (list, path, query) in lists {
             self.read_list(list, path, query);

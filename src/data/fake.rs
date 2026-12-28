@@ -8,7 +8,7 @@ const DAY: i64 = 24 * HOUR;
 
 /// A badge that the App can translate.
 fn badge(name: &str, icon: &str) -> Badge {
-    Badge { name: name.into(), description: format!("{name}-description"), icon: icon.into() }
+    Badge { name: name.into(), description: format!("{name}-description"), icon: icon.into(), ..Badge::default() }
 }
 
 fn user(id: Id, name: &str, gender: Gender, level: u32, vip: u32, status: Status, signature: &str) -> User {

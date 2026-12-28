@@ -269,7 +269,7 @@ fn notification_list(app: &App) -> El {
         return menu.child(div("flex items-center h-[46px] px-[9px]").text(t("no-unread-notify")));
     }
     let group = |key: &str, pictures: Vec<&str>, open: Popup| {
-        div("group notice-item cursor-pointer")
+        div("group cursor-pointer")
             .child(
                 div("notice-title friend")
                     .child(div("flex-1 min-w-0 truncate").text(format!("{} ({})", t(key), pictures.len())))
@@ -337,7 +337,7 @@ impl Card {
             CardKind::Member(id) => (member_card(app.store.member(id)?), self.anchor.right_top()),
             CardKind::Badge(id, index) => {
                 let badge = app.store.user_by_id(id)?.badges.get(index)?.clone();
-                (badge_card(&badge.icon, &badge.name, &badge.description), self.anchor.left_bottom())
+                (badge_card(&badge), self.anchor.left_bottom())
             }
         };
         Some(card.anchor(Anchor::At { pos, is_right: true, is_down: true }).hover(show_card(kind)))
@@ -442,22 +442,24 @@ fn vip_card(member: &Member, role: &str) -> El {
         .child(div("flex items-center justify-start w-full h-[26px] px-[5px]").child(widgets::badge_list(user, 13)))
 }
 
-fn badge_card(icon: &str, name: &str, description: &str) -> El {
+fn badge_card(badge: &crate::data::Badge) -> El {
+    let description = t(&format!("badge:{}", badge.description)).replace("{{nickname}}", &badge.nickname);
+    let until = badge.shown_until.map_or_else(|| t("permanent"), crate::data::time::local_date);
     div("fixed z-10000 flex flex-col gap-[3px] w-[275px] min-h-[135px] px-[10px] pt-[5px] leading-[16px] bg-user-card-background border border-tinted-user-card-border rounded-[3px]")
         .child(
             div("flex shrink-0 gap-[10px] min-h-[100px]")
                 .child(
                     div("flex shrink-0 flex-col gap-[4px] items-center w-[64px] pt-[5px]")
-                        .child(image(icon, "w-[64px] h-[64px]"))
+                        .child(image(badge.icon.clone(), "w-[64px] h-[64px]"))
                         .child(div("leading-[20px] whitespace-nowrap text-text-vip-name").text(format!("[{}]", t("rare")))),
                 )
                 .child(
                     div("flex-1 min-w-0 pt-[3px]")
-                        .child(div("mb-[2px] truncate text-[14px] font-bold leading-[20px] text-badge-card-title").text(t(&format!("badge:{name}"))))
-                        .child(div("break-words text-user-card-note").text(t(&format!("badge:{description}")))),
+                        .child(div("mb-[2px] truncate text-[14px] font-bold leading-[20px] text-badge-card-title").text(t(&format!("badge:{}", badge.name))))
+                        .child(div("text-user-card-note").text(description)),
                 ),
         )
-        .child(div("h-[20px] leading-[20px] truncate text-user-card-note").text(tf("show-to", &[&t("permanent")])))
+        .child(div("h-[20px] leading-[20px] truncate text-user-card-note").text(tf("show-to", &[&until])))
 }
 
 /// Which entry of a menu shows its submenu.

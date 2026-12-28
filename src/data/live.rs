@@ -24,6 +24,7 @@ pub enum List {
     OtherServers,
     Invitations,
     Announcements,
+    Notifications,
     // About the voice group the user is in
     Channels,
     Members,
@@ -50,6 +51,7 @@ impl List {
             Servers | OtherServers => "/serverId",
             Invitations => "/server/serverId",
             Announcements => "/announcementId",
+            Notifications => "/notificationId",
             Channels => "/channelId",
         }
     }
@@ -230,6 +232,7 @@ impl Store {
             match list {
                 Members => self.note_event(live, &id, action, payload),
                 Friends => note_signature(live, &id, &payload["update"]),
+                Servers if payload["update"]["properties"]["isFavorite"] == true => self.favorite_added_at = Some(time::now_ms()),
                 _ => {}
             }
             match action {
@@ -311,6 +314,7 @@ impl Store {
                 self.activities.sort_by_key(|activity| std::cmp::Reverse(activity.at));
             }
             Announcements => self.announcements = entries.iter().map(wire::announcement).collect(),
+            Notifications => self.notices = entries.iter().map(wire::system_notice).collect(),
             Invitations => {
                 self.invitations = entries.iter().map(|entry| wire::invitation(ids, entry)).collect();
                 let servers: Vec<Value> = entries.iter().map(|entry| entry["server"].clone()).collect();
@@ -446,6 +450,27 @@ pub mod tests {
         store.receive("userUpdate", &[json!({ "update": { "currentServerId": null, "currentChannelId": null } })]);
         store.clear_server();
         assert_eq!((store.server, store.channels.len(), store.members.len(), store.servers.len()), (None, 0, 0, 1));
+    }
+
+    #[test]
+    fn notices_of_the_system_come_as_a_list() {
+        let mut store = session();
+        store.set_list(Notifications, json!([{ "notificationId": 1, "content": "old" }, { "notificationId": 2, "content": "new" }]));
+        assert_eq!(store.shown_notice().map(|notice| notice.content.as_str()), Some("new"));
+        store.closed_notices.insert(2);
+        assert_eq!(store.shown_notice().map(|notice| notice.content.as_str()), Some("old"));
+        store.closed_notices.insert(1);
+        assert!(store.shown_notice().is_none());
+    }
+
+    #[test]
+    fn a_new_favorite_is_told_to_the_user() {
+        let mut store = session();
+        let update = |is_favorite: bool| json!({ "serverId": "s", "update": { "properties": { "isFavorite": is_favorite } } });
+        store.receive("serverUpdate", &[update(false)]);
+        assert_eq!(store.favorite_added_at, None);
+        store.receive("serverUpdate", &[update(true)]);
+        assert!(store.favorite_added_at.is_some());
     }
 
     #[test]

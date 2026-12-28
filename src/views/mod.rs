@@ -85,6 +85,8 @@ pub fn root(app: &App, window: &Window) -> El {
             _ => home::view(app, window),
         })
         .when(app.joining.is_some(), |el| el.child(joining(app)))
+        .when(app.store.favorite_added_at.is_some(), |el| el.child(favorite_tip(app)))
+        .when_some(app.notice, |el, (id, since)| el.child(notice_window(app, id, since)))
         .when(!app.is_maximized, |el| el.child(div("window-frame")))
 }
 
@@ -204,11 +206,74 @@ fn joining(app: &App) -> El {
         div("floating relative flex flex-col items-center w-[300px] h-[100px] pt-[25px] bg-card-background rounded-[2px] outline-list-border")
             .child(div("max-w-full px-[24px] truncate leading-[20px]").text(crate::i18n::tf("connecting-server", &[&id])))
             .child(div("shrink-0 w-[256px] h-[12px] mt-[15px] bg-[url('/icon_loading.gif')]"))
-            .child(
-                div("absolute top-[5px] right-[6px] w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-position-[0_0] hover:bg-position-[-18px_0] active:bg-position-[-36px_0]")
-                    .click(|app, _| app.joining = None),
-            ),
+            .child(close_picture().class("absolute top-[5px] right-[6px]").click(|app, _| app.joining = None)),
     )
+}
+
+/// Tells for a while that a voice group is a favourite now.
+fn favorite_tip(app: &App) -> El {
+    let (width, height) = (256.0, 70.0);
+    div("fixed z-10000 flex gap-[5px] items-center px-[10px] py-[12px] leading-[15px] bg-card-background rounded-[3px] frame-[toolwindow_bg.png,3_fill]")
+        .w(width)
+        .h(height)
+        .left((app.main_size.x - width) / 2.0)
+        .top((app.main_size.y - height) / 2.0)
+        .child(div("shrink-0 w-[16px] h-[16px] bg-[url('/pic_ok.png')] bg-contain"))
+        .child(div("flex-1 min-w-0").text(t("favorite-success")))
+}
+
+/// How many seconds that tip stays.
+const FAVORITE_TIP: f64 = 3.0;
+
+/// How long a notice of the system rises or sinks, and when the next one comes after it was closed.
+const NOTICE_MOVES: f64 = 1.0;
+const NEXT_NOTICE: f64 = 2.0;
+
+/// A notice of the system. It rises from below the window and stands above the row with the microphone, at the same place on every page.
+fn notice_window(app: &App, id: i64, since: f64) -> El {
+    let (height, below) = (196.0, 65.0);
+    let moved = ((app.now - since) / NOTICE_MOVES).clamp(0.0, 1.0) as f32;
+    let shown = if app.store.closed_notices.contains(&id) { 1.0 - moved } else { moved };
+    let content = app.store.notices.iter().find(|notice| notice.id == id).map(|notice| notice.content.as_str()).unwrap_or_default();
+    div("fixed z-10000 flex flex-col w-[334px] h-[196px] p-[3px] bg-[url('/notify_bg.png')]")
+        .left(app.main_size.x - 334.0 - 10.0)
+        .top(app.main_size.y - (height + below) * shown)
+        .child(
+            div("flex shrink-0 items-center h-[25px] px-[5px] py-px before:shrink-0 before:w-[20px] before:h-[20px] before:bg-[url('/rc_logo_small.png')] before:bg-no-repeat before:bg-center")
+                .child(div("flex-1 min-w-0 px-[3px] truncate").text(t("system-notify")))
+                .child(close_picture().click(move |app, _| {
+                    if app.store.closed_notices.insert(id) {
+                        app.notice = Some((id, app.now));
+                    }
+                })),
+        )
+        .child(div("flex-1 min-h-0 mt-[15px] mb-[5px] px-[15px] overflow-y-auto").key("notice").child(markdown::view(content)))
+}
+
+/// Which notice of the system is shown.
+fn follow_notices(app: &mut App, ctx: &Context) {
+    let newest = app.store.shown_notice().map(|notice| notice.id);
+    if let Some((id, since)) = app.notice {
+        if !app.store.closed_notices.contains(&id) {
+            // A newer one takes its place at once.
+            app.notice = newest.map(|newest| (newest, since));
+        } else if app.now - since >= NEXT_NOTICE {
+            app.notice = None;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(NEXT_NOTICE - (app.now - since)));
+        }
+    }
+    if app.notice.is_none() {
+        app.notice = newest.map(|id| (id, app.now));
+    }
+    if app.notice.is_some_and(|(_, since)| app.now - since < NOTICE_MOVES) {
+        ctx.request_repaint();
+    }
+}
+
+/// The cross in the corner of small windows inside the main one.
+fn close_picture() -> El {
+    div("shrink-0 w-[18px] h-[18px] cursor-pointer bg-[url('/loading_close.png')] bg-position-[0_0] hover:bg-position-[-18px_0] active:bg-position-[-36px_0]")
 }
 
 /// Things that happen after a while: the made-up waiting times and the hover cards.
@@ -238,12 +303,18 @@ pub fn tick(app: &mut App, ctx: &Context) {
             app.enter_server(id);
         }
     }
+    if app.store.favorite_added_at.is_some_and(|at| wait(now + FAVORITE_TIP - crate::data::time::now_ms().saturating_sub(at) as f64 / 1000.0)) {
+        app.store.favorite_added_at = None;
+    }
     if app.search_at.is_some_and(wait) {
         app.search_servers_now(false);
     }
     if app.store.action_ends_at.is_some_and(|at| wait(now + (at - crate::data::time::now()) as f64)) {
         app.store.action_ends_at = None;
         app.store.action_message = None;
+    }
+    if !app.screen.is_auth() {
+        follow_notices(app, ctx);
     }
 }
 

@@ -117,7 +117,14 @@ pub fn user(ids: &mut Ids, value: &Value) -> User {
 fn badge(value: &Value) -> Badge {
     // The pictures are on the web; the App's own ones are in this program under the same name.
     let file = value["iconUrl"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default();
-    Badge { name: text(&value["name"]), description: text(&value["description"]), icon: file.to_owned() }
+    let own = &value["properties"];
+    Badge {
+        name: text(&value["name"]),
+        description: text(&value["description"]),
+        icon: file.to_owned(),
+        nickname: text(&own["displayNickname"]),
+        shown_until: Some(seconds(&own["showEndsAt"])).filter(|at| *at > 0),
+    }
 }
 
 fn status(value: &Value) -> Status {
@@ -180,6 +187,10 @@ pub fn announcement(value: &Value) -> Announcement {
         category: text(&value["category"]),
         at: seconds(&value["publishedAt"]),
     }
+}
+
+pub fn system_notice(value: &Value) -> Notice {
+    Notice { id: value["notificationId"].as_i64().unwrap_or_default(), content: text(&value["content"]) }
 }
 
 pub fn server(ids: &mut Ids, value: &Value) -> Server {
@@ -332,6 +343,13 @@ mod tests {
         let mut entity = json!({ "name": "a", "badges": [1, 2], "properties": { "note": "x", "isBlocked": false } });
         merge(&mut entity, &json!({ "badges": [3], "properties": { "isBlocked": true } }));
         assert_eq!(entity, json!({ "name": "a", "badges": [3], "properties": { "note": "x", "isBlocked": true } }));
+    }
+
+    #[test]
+    fn a_badge_says_for_whom_and_until_when() {
+        let of = |ends: i64| badge(&json!({ "name": "a", "iconUrl": "https://x/a.png", "properties": { "displayNickname": "Rice", "showEndsAt": ends } }));
+        assert_eq!((of(1_798_229_119_545).shown_until, of(0).shown_until, of(-1).shown_until), (Some(1_798_229_119), None, None));
+        assert_eq!(of(0).nickname, "Rice");
     }
 
     #[test]
