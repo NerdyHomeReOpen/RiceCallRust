@@ -1,45 +1,45 @@
-# 在 Windows 上編譯與檢查
+# Windows 版
 
-在 **Windows 電腦上編譯**。GitHub 的免費分鐘數已經用完，所以不用 GitHub Actions（`.github/workflows/windows.yml` 留著，沒有跑過）。
-也不在這台 Mac 上做：磁碟不夠，而且做出來還是要在 Windows 上試。
+Windows 版由 GitHub Actions 編，也可以在 Windows 電腦上自己編。
 
-**還沒有在 Windows 上編譯完成過，也沒有執行過。** 目前只在 Mac 上做過 Windows 的型別檢查，見「[已經檢查過的](#已經檢查過的)」。
+**還沒有在 Windows 上執行過。** 哪些部分要特別看，見「[要在 Windows 上看的](#要在-windows-上看的)」。
 
-## 要裝什麼
+## 由 Actions 編
+
+每次推到 `main` 都會自動測試和編譯，也可以手動執行：Actions → Windows → Run workflow。
+
+1. 打開那一次執行的頁面，最下面的 Artifacts 有 `ricecall-rust-windows-<commit 前 7 碼>`，保留 14 天。下載要先登入 GitHub。
+2. 解壓縮後是一個檔案 `ricecall-rust-<commit 前 7 碼>.exe`，直接打開就能用。檔案大小和 SHA-256 寫在同一頁的摘要裡。
+
+測試和編譯是兩個分開的工作，測試失敗時還是會有程式可以下載，所以下載前先看測試有沒有通過。
+
+## 自己編
 
 | 工具 | 說明 |
 | --- | --- |
-| Rust | 從 <https://rustup.rs> 安裝，選預設的 MSVC 版。需要 1.92 以上，這台 Mac 用的是 1.101.0 |
+| Rust | 從 <https://rustup.rs> 安裝，選預設的 MSVC 版。需要 1.92 以上，Actions 用的是 1.101.0 |
 | Microsoft C++ Build Tools | 2022 或更新的版本，勾「使用 C++ 的桌面開發」，會包含編譯器和 Windows SDK。已經裝 Visual Studio 並選了這一項就不用再裝 |
-| WebView2 | 只有播影片需要。Windows 11 內建；Windows 10 通常也有 |
 
 - 空間約 8–10 GB，這是估計：Build Tools 4–6 GB，Rust 和編譯暫存約 4 GB。
 - 第一次編譯要能連上 crates.io 和 GitHub。語音元件（LiveKit 的 WebRTC，Windows 版壓縮檔 109 MB）會自動下載。
 - Build Tools 的條款寫明，要有 Visual Studio Community、Professional 或 Enterprise 其中一種授權才能用。Rust 的說明寫 Community 版對個人、學術和開放原始碼免費。這是讀條款的理解，不是法律意見。
 
-## 步驟
+放在路徑很短的資料夾。編譯會產生很長的路徑，放太深可能超過 Windows 的 260 字限制。
 
-1. 在 Mac 上把專案包成一個檔案（約 4 MB，含 commit 記錄，不含 `target`、`reference`、`shots`）：
+```powershell
+git clone https://github.com/NerdyHomeReOpen/RiceCallRust.git C:\RiceCallRust
+cd C:\RiceCallRust
+cargo test --locked
+cargo build --release --locked
+```
 
-   ```sh
-   git bundle create RiceCallRust.bundle main
-   ```
+記憶體只有 8 GB 時再加 `-j 2`。程式是 `target\release\ricecall-rust.exe`，只有這一個檔案，複製到別的地方也能開。
 
-2. 把檔案拿到 Windows 電腦，放在路徑很短的資料夾。編譯會產生很長的路徑，放太深可能超過 Windows 的 260 字限制。
+## 打開程式
 
-   ```powershell
-   git clone C:\RiceCallRust.bundle C:\RiceCallRust
-   cd C:\RiceCallRust
-   ```
+直接打開是假資料，隨便輸入帳號密碼就能登入。加 `--server` 會連到測試服務，只接受同一台電腦的 `localhost`。
 
-3. 編譯並測試。一次只做一種，記憶體只有 8 GB 時再加 `-j 2`。
-
-   ```powershell
-   cargo test --locked
-   cargo build --release --locked
-   ```
-
-4. 程式是 `target\release\ricecall-rust.exe`，只有這一個檔案，複製到別的地方也能開。直接打開是假資料；要連測試服務就加 `--server`，只接受同一台電腦的 `localhost`。
+播影片需要 WebView2。Windows 11 內建；Windows 10 通常也有，沒有的話要另外安裝。
 
 程式沒有簽章，在別台電腦打開時，Windows 可能會顯示「Windows 已保護您的電腦」。
 
@@ -76,9 +76,9 @@
 2026-12-29 在 Mac 上：
 
 - `cargo check --target x86_64-pc-windows-msvc`，含語音與影片：通過，沒有警告。不含語音也通過。
-- 這只檢查 Rust 的部分。C 和 C++ 的部分（加密元件 `ring`、語音元件 `webrtc-sys`）用一個不做事的假編譯器代替，也沒有連結，所以第一次真的編譯時，問題最可能出在這兩個元件或連結。
+- 這只檢查 Rust 的部分。C 和 C++ 的部分（加密元件 `ring`、語音元件 `webrtc-sys`）用一個不做事的假編譯器代替，也沒有連結，所以真的編譯時，問題最可能出在這兩個元件或連結。
 
 ## 數字從哪裡來
 
 - 要裝的元件與 Community 授權：[rustup 的說明](https://rust-lang.github.io/rustup/installation/windows-msvc.html)；Build Tools 條款：[Microsoft](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/)。
-- Build Tools 的 4–6 GB 是 [Rust 論壇使用者的回報](https://users.rust-lang.org/t/installing-microsoft-c-build-tools/133170)，不是官方數字；編譯暫存照這台 Mac 的用量估計。
+- Build Tools 的 4–6 GB 是 [Rust 論壇使用者的回報](https://users.rust-lang.org/t/installing-microsoft-c-build-tools/133170)，不是官方數字；編譯暫存照 Mac 上的用量估計。

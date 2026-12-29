@@ -1,23 +1,82 @@
-# Builds the program for Windows. Has not run yet: this project has no repository on GitHub.
-# It only starts by hand: Actions → Windows → Run workflow. The program is then at the bottom of the page of the run.
+# Tests and builds the program for Windows, after every push to main and by hand (Actions → Windows → Run workflow).
+# The program is at the bottom of the page of the run.
 name: Windows
 
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  # Only our own crate could use it, and it makes the cache larger.
+  CARGO_INCREMENTAL: 0
+  RUSTUP_TOOLCHAIN: 1.101.0
+
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - uses: actions/cache/restore@v6
+        with:
+          path: &cached |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-test-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-test-${{ hashFiles('Cargo.lock') }}-
+            windows-test-
+      - run: cargo test --locked
+      # Also after a failure, so that the next run does not start from the beginning.
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: *cached
+          key: windows-test-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
   build:
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - uses: actions/cache/restore@v6
         with:
-          name: ricecall-rust-windows
-          path: target/release/ricecall-rust.exe
-          retention-days: 5
+          path: *cached
+          key: windows-build-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-build-${{ hashFiles('Cargo.lock') }}-
+            windows-build-
+      - run: cargo build --release --locked
+      - name: Name the program after the commit
+        id: program
+        run: |
+          $commit = $env:GITHUB_SHA.Substring(0, 7)
+          $file = "ricecall-rust-$commit.exe"
+          Copy-Item target/release/ricecall-rust.exe $file
+          $size = (Get-Item $file).Length
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+          "$file, $size bytes, SHA-256 $hash" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ricecall-rust-windows-${{ steps.program.outputs.commit }}
+          path: ricecall-rust-*.exe
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: *cached
+          key: windows-build-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}

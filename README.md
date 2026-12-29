@@ -1,5 +1,7 @@
 # RiceCall Rust
 
+**這是試作，還不能連到正式的 RiceCall。** 要使用 RiceCall，請下載[正式的 RiceCall App](https://github.com/NerdyHomeReOpen/RiceCall)。
+
 RiceCall 桌面 App 的試作版：整個畫面都用 Rust 畫，不含瀏覽器核心。預設用寫死的假資料，不連線；加上 `--server` 才會登入這台電腦上的 Main Service。做到哪裡看 [PROGRESS.md](PROGRESS.md)。
 
 ## 執行
@@ -11,7 +13,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 
 `--server` 後面可以接別的網址，但只接受這台電腦（`localhost`、`127.0.0.1`）。`https` 網址會走加密連線，憑證由系統檢查。
 
-在 Windows 上怎麼編譯，看 [docs/windows.md](docs/windows.md)。
+怎麼得到 Windows 版，看 [docs/windows.md](docs/windows.md)。
 
 需要 Rust 1.92 以上和 C++ 編譯器（macOS 是 Xcode，Windows 是 Visual Studio）。Linux 還需要 `libxkbcommon` 與 OpenGL。
 
@@ -32,7 +34,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `RICECALL_LOGINS=… cargo test closed_and_opened -- --ignored --nocapture` | 關掉再開，確認自動登入 |
 | `RICECALL_LOGINS=… cargo test seldom_said -- --ignored --nocapture` | 頻道位元率、換發憑證、附圖的公告 |
 | `RICECALL_LOGINS=<三個帳號> cargo test three_people -- --ignored --nocapture` | 排麥順序、兩人同時說話、拒絕申請 |
-| `tools/make_app.sh` | 把 release 版包成 `target/RiceCall Rust.app`，讓 macOS 用這個名字詢問麥克風與系統聲音的權限；沒有簽章，只給這台 Mac 試 |
+| `tools/make_app.sh` | 把 release 版包成 `target/RiceCall Rust.app`，讓 macOS 用這個名字詢問麥克風與系統聲音的權限；沒有簽章，只能在自己的 Mac 上試 |
 | `cargo run --example compare -- <App 截圖> <這一版> <輸出>` | 把 App 和這一版的截圖並排，並標出差別 |
 | `cargo run --example sheet -- <out.png> <欄數> <圖…>` | 把多張截圖併成一張方便比較 |
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖放進 `assets/img`：SVG 轉成 PNG，PNG、JPG、WebP、GIF 直接複製，用不到的刪掉 |
