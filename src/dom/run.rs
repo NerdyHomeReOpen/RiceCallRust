@@ -22,7 +22,7 @@ use super::{
     text::{self, Limits},
 };
 use crate::{
-    assets,
+    assets, clipboard,
     text::rich::{self, Look, Side},
     theme,
     video::{Place, Video},
@@ -1101,10 +1101,11 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Optio
             TextCommand::Cut => Some(egui::Event::Cut),
             TextCommand::Copy => Some(egui::Event::Copy),
             TextCommand::Delete => Some(egui::Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
-            TextCommand::Paste => {
+            TextCommand::Paste => clipboard::read().or_else(|| {
+                // egui knows some more places to look at, but eframe answers this only in the main window.
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 None
-            }
+            }),
             TextCommand::SelectAll => None,
         };
         ui.input_mut(|i| i.events.extend(event));
@@ -1431,9 +1432,11 @@ fn places(tree: &Tree, order: &[Step]) -> Vec<Place> {
     places
 }
 
+/// Whether something behind the box cannot be seen. A frame without its middle is only a line around the box.
 fn is_seen(node: &Node) -> bool {
     let style = &node.style;
-    !style.invisible && style.layout.display != Display::None && node.opacity > 0.0 && (!matches!(node.kind, Kind::Box) || style.bg.a() > 0 || style.gradient.is_some() || style.image.is_some() || style.frame.is_some())
+    let has_frame = style.frame.as_ref().is_some_and(|frame| frame.is_filled);
+    !style.invisible && style.layout.display != Display::None && node.opacity > 0.0 && (!matches!(node.kind, Kind::Box) || style.bg.a() > 0 || style.gradient.is_some() || style.image.is_some() || has_frame)
 }
 
 fn is_inside(tree: &Tree, node: &Node, index: usize) -> bool {
@@ -1779,6 +1782,26 @@ mod tests {
         assert_eq!(copied, "hello");
     }
 
+    /// Not on other systems, where a person may have copied something.
+    #[test]
+    #[cfg(windows)]
+    fn the_menu_of_a_text_field_pastes_what_was_copied() {
+        let (ctx, mut dom, mut inputs) = (Context::default(), Dom::default(), Inputs::default());
+        arboard::Clipboard::new().unwrap().set_text("two\r\nlines").unwrap();
+        inputs.set("a", "> ");
+        inputs.focus("a");
+        let mut frame = |inputs: &mut Inputs| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+                dom.show(ui, vec![div("w-[300px]").child(crate::dom::textarea("a", "w-[200px] h-[60px]"))], inputs);
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut inputs);
+        inputs.edit("a", TextCommand::Paste);
+        frame(&mut inputs);
+        assert_eq!(inputs.get("a"), "> two\nlines");
+    }
+
     #[test]
     fn what_is_in_a_hidden_box_is_hidden_unless_it_says_otherwise() {
         let ctx = Context::default();
@@ -1887,6 +1910,8 @@ mod tests {
             // The entry lies on the menu, and the second box beside the video.
             let menu = div("absolute left-[80px] top-[40px] w-[100px] h-[30px] rounded-[5px] bg-[#ffffff]").child(div("w-[50px] h-[20px] bg-[#000000]"));
             roots.extend(has_menu.then(|| div("absolute").child(menu).child(div("absolute left-[100px] top-0 w-[10px] h-[10px] bg-[#000000]"))));
+            // Only the line of this frame is drawn, not what it surrounds.
+            roots.push(div("absolute inset-0 frame-[win_border.png,5_15]"));
             let (mut dom, mut roots) = (Dom::default(), Some(roots));
             let mut output = Context::default().run_ui(Default::default(), |ui| {
                 if let Some(roots) = roots.take() {

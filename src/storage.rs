@@ -17,7 +17,8 @@ thread_local! {
     pub static TEST_FOLDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-fn folder() -> Option<PathBuf> {
+/// The folder of the program, which may not be there yet.
+pub fn folder() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(folder) = TEST_FOLDER.with_borrow(Clone::clone) {
         return Some(folder);

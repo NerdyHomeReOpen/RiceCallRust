@@ -203,6 +203,9 @@ pub fn send_button(can_send: bool) -> El {
 /// The small triangle that shows that there is a menu.
 const ARROW: &str = "w-[9px] h-[7px] bg-[url('/channel/triangle.png')]";
 
+/// In a window that is not wider than this the controls stand closer together.
+const NARROW: f32 = 850.0;
+
 fn toolbar(app: &App, window: &Window) -> El {
     let is_moderator = app.store.current_server().permission >= CHANNEL_MOD;
     let is_mixing = app.mixing_in.is_some();
@@ -212,6 +215,8 @@ fn toolbar(app: &App, window: &Window) -> El {
     } else {
         "after:bg-position-[0_0]"
     };
+    // The time of a recording needs the space between the buttons in a narrow window.
+    let is_tight = recording.is_some() && app.main_size.x <= NARROW;
     // Its empty space on the left gives way first in a narrow window, then the microphone button.
     div("flex shrink-0 items-center w-full h-[55px] pt-[5px] pr-[5px] pb-[2px] pl-[8px] frame-[channel/chn_toolbar_bg.png,0_10_0_0_fill]")
         .child(div("flex flex-[1_1000_120px] min-w-min").when(is_moderator, |el| el.child(voice_mode_button(app, window))))
@@ -225,7 +230,7 @@ fn toolbar(app: &App, window: &Window) -> El {
                         .title(t(if is_mixing { "mixing-on" } else { "mixing-off" }))
                         .click(|app, _| app.toggle_mixing()),
                 )
-                .child(div("w-[2px] h-[20px] mr-[9px] ml-px bg-[url('/channel/icon_v_split.png')] bg-no-repeat"))
+                .child(div("w-[2px] h-[20px] mr-[9px] ml-px bg-[url('/channel/icon_v_split.png')] bg-no-repeat").class_if(is_tight, "mr-[4px]"))
                 .child(
                     div("relative flex items-center")
                         .child(volume(app, "micVolume", MICROPHONE, "bottom-0"))
@@ -239,9 +244,10 @@ fn toolbar(app: &App, window: &Window) -> El {
                                 .when(window.is("mic-mode"), |el| el.child(mic_mode_menu(app))),
                         ),
                 )
-                .child(div("ml-[11px]").child(volume(app, "speakerVolume", SPEAKER, "-bottom-[2px]")))
+                .child(div("ml-[11px]").class_if(is_tight, "ml-[4px]").child(volume(app, "speakerVolume", SPEAKER, "-bottom-[2px]")))
                 .child(
                     div("flex items-center mr-[12px] ml-[15px]")
+                        .class_if(is_tight, "mr-[3px] ml-[3px]")
                         .child(
                             div("relative w-[30px] h-[28px] cursor-pointer before:absolute before:top-0 before:left-px before:w-[28px] before:h-[28px] after:absolute after:top-[5px] after:left-[6px] after:w-[18px] after:h-[18px] after:bg-[url('/channel/recorder.png')]")
                                 .class(recorder)
@@ -340,10 +346,13 @@ fn mic_button(app: &App) -> El {
         None if label.chars().count() > 24 => "text-[13px] leading-[15px] font-bold text-status-mic-idle",
         None => "text-[18px] leading-[20px] font-bold text-status-mic-idle",
     };
+    // A long text, as in Russian, needs the space beside it in a narrow window.
+    let is_narrow = app.main_size.x <= NARROW;
     div("mic-button font-choice-1")
+        .class_if(is_narrow, "gap-[2px]")
         .class_if(has_menu || place.is_some(), kind)
         .child(icon)
-        .child(div("flex-1 min-w-[94px] text-center").child(div(look).text(label)).when(!hint.is_empty(), |el| el.child(div("text-[12px] text-text-muted").text(hint))))
+        .child(div("flex-1 min-w-[94px] text-center").class_if(is_narrow, "min-w-[110px]").child(div(look).text(label)).when(!hint.is_empty(), |el| el.child(div("text-[12px] text-text-muted").text(hint))))
         // It keeps its place when it is not shown, so that the text stays where it is in every mode.
         .child(div("shrink-0 w-[11px] h-[7px]").class(arrow).class_if(has_menu, "bg-[url('/channel/icon_mic_triangle.png')]"))
         .click(move |app, event| {
@@ -438,4 +447,34 @@ fn mic_mode_menu(app: &App) -> El {
         .child(line())
         .child(div("flex shrink-0 items-center self-end h-[33px] pr-[14px] pl-[10px] disabled").text(t("voice-test")))
         .outside(|app, _| app.win().set("mic-mode", 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Context, Pos2, RawInput, Rect, Shape, vec2};
+
+    use super::*;
+
+    /// How far the time of a recording is from the right edge of a window as wide as this.
+    fn beside_the_time(width: f32) -> f32 {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.enter_server(1);
+        app.recording_since = Some(0.0);
+        app.main_size = vec2(width, 640.0);
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, app.main_size)), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.show(ui, 0));
+        output.textures_delta.clear();
+        let ends = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            Shape::Text(text) if text.pos.y > 640.0 - 55.0 => Some(text.pos.x + text.galley.rect.right()),
+            _ => None,
+        });
+        width - ends.fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn the_time_of_a_recording_gets_more_room_in_a_narrow_window() {
+        // The toolbar itself has 5 pixels at its end.
+        assert_eq!([851.0, 850.0].map(|width| beside_the_time(width).round()), [17.0, 8.0]);
+    }
 }

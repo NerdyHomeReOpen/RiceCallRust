@@ -82,6 +82,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | image | 讀 PNG、JPEG、WebP、GIF | MIT 或 Apache-2.0 |
 | pulldown-cmark | 解析 Markdown | MIT |
 | rfd | 系統的選檔、存檔視窗 | MIT |
+| arboard | 輸入框選單的「貼上」讀剪貼簿；egui 也用同一個 | MIT 或 Apache-2.0 |
 | serde_json | 讀寫設定、讀語言檔 | MIT 或 Apache-2.0 |
 | cpal | 麥克風與喇叭 | Apache-2.0 |
 | libwebrtc（可選） | 語音連線、Opus、抖動緩衝、回音消除、降噪 | Apache-2.0；內含的 WebRTC 是 BSD-3-Clause |
@@ -89,7 +90,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | nanomp3 | 解開 MP3 音效 | MIT 或 Apache-2.0 |
 | wry（可選） | 播影片用的系統網頁元件（macOS、Windows） | MIT 或 Apache-2.0 |
 | objc2 系列（可選，macOS） | 把網頁元件放進視窗、裁切與挖洞 | MIT；其中部分是 Zlib、Apache-2.0 或 MIT |
-| windows（Windows） | 影片元件的裁切與挖洞、加密記住的密碼 | MIT 或 Apache-2.0 |
+| windows（Windows） | 影片元件的裁切與挖洞、加密記住的密碼、開機自動啟動、讓自動隱藏的工作列叫得出來 | MIT 或 Apache-2.0 |
 | tray-icon（含 muda） | 系統匣圖示與選單（macOS、Windows） | MIT 或 Apache-2.0 |
 | sys-locale | 系統語言 | MIT 或 Apache-2.0 |
 | ureq | HTTP | MIT 或 Apache-2.0 |

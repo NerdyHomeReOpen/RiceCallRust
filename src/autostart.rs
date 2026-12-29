@@ -148,7 +148,7 @@ fn windows_command(line: &Line) -> String {
 }
 
 /// The line as the rules of desktop entries want it: signs with a meaning are escaped once for the line and once for the file.
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 fn desktop_command(line: &Line) -> String {
     let quoted = |part: &String| {
         let escaped: String = part

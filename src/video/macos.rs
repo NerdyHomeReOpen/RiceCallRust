@@ -10,7 +10,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGMutablePath;
 use objc2_quartz_core::{CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
 use wry::{
-    WebView, WebViewExtMacOS,
+    WebView, WebViewBuilder, WebViewExtMacOS,
     raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle},
 };
 
@@ -74,7 +74,7 @@ impl View {
         frame.setClipsToBounds(true);
         parent.addSubview(&frame);
 
-        let mut builder = page::web_view(video, tell)?;
+        let mut builder = page::show(WebViewBuilder::new(), video, tell)?;
         if is_test {
             builder = builder.with_initialization_script_for_main_only(REPORT, false);
         }

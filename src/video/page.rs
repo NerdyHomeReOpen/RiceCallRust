@@ -30,10 +30,10 @@ if (window === top) {
     }, { passive: true });
 }";
 
-/// A web view for `video` that may do nothing but play it.
-pub fn web_view(video: &Video, tell: Tell) -> Result<WebViewBuilder<'static>, String> {
+/// Lets a new web view show `video` and nothing else.
+pub fn show<'a>(new: WebViewBuilder<'a>, video: &Video, tell: Tell) -> Result<WebViewBuilder<'a>, String> {
     let ctx = tell.ctx.clone();
-    let builder = WebViewBuilder::new()
+    let builder = new
         .with_url(address(video)?)
         .with_autoplay(true)
         .with_background_color((0, 0, 0, 255))

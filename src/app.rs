@@ -18,7 +18,7 @@ use crate::{
     net::{Incoming, http::Address},
     place::{self, Place},
     popups::{DialogKind, Popup},
-    storage, theme,
+    storage, taskbar, theme,
     tray::{Request, Tray},
     views::{
         self,
@@ -49,6 +49,12 @@ impl Screen {
         matches!(self, Self::Login | Self::LoggingIn | Self::Register | Self::ChangeEnvironment)
     }
 }
+
+/// For so many seconds after a window appeared it is drawn again and again. On some computers with Windows the first pictures of a new
+/// window are lost, and it would stay empty until the mouse moves.
+const APPEARS: f64 = 1.0;
+/// So many seconds after the main window the others may appear. At the same moment both stayed empty.
+const ALONE: f64 = 0.5;
 
 /// Changes in a settings window that are not saved yet.
 #[derive(Default)]
@@ -86,6 +92,8 @@ pub struct Window {
     pub tables: HashMap<&'static str, TableState>,
     values: HashMap<&'static str, i64>,
     was_shown: bool,
+    /// When it was drawn for the first time.
+    since: Option<f64>,
     pub is_maximized: bool,
     /// It does not take the keyboard when it opens.
     is_quiet: bool,
@@ -449,6 +457,7 @@ impl App {
         self.has_devices = true;
         self.autostart = Autostart::of_system();
         self.tray = Tray::new(ctx);
+        taskbar::keep_in_reach();
     }
 
     pub fn has_tray(&self) -> bool {
@@ -599,6 +608,10 @@ impl App {
             // Editors keep the drawn characters, a picture that was missing among them.
             fonts::install(ui.ctx());
         }
+        let since = *self.windows[index].0.since.get_or_insert(self.now);
+        if self.now - since < APPEARS {
+            ui.ctx().request_repaint();
+        }
         let roots = self.view(index);
         let id = self.windows[index].0.id;
         let mut dom = std::mem::take(&mut self.windows[index].0.dom);
@@ -694,7 +707,8 @@ impl App {
             let viewport = ViewportId::from_hash_of(("popup", id));
             let mut builder = window_builder(size, popup.is_resizable()).with_title(popup.title(self));
             let window = &mut self.windows[index].0;
-            if !window.was_shown {
+            let is_new = !window.was_shown;
+            if is_new {
                 window.was_shown = true;
                 builder = builder.with_active(!window.is_quiet);
                 if let Some(main) = ctx.input(|i| i.viewport().outer_rect) {
@@ -712,6 +726,9 @@ impl App {
                 }
                 ui.ctx().input(|i| i.viewport().close_requested())
             });
+            if is_new {
+                taskbar::keep_in_reach();
+            }
             if is_closed {
                 self.close_window(id);
             }
@@ -779,7 +796,9 @@ impl eframe::App for App {
         if !self.screen.is_auth() && !self.is_maximized {
             resize_edges(ui, ui.max_rect());
         }
-        self.show_popups(&ctx);
+        if self.windows[0].0.since.is_some_and(|since| self.now - since >= ALONE) {
+            self.show_popups(&ctx);
+        }
         views::tick(self, &ctx);
         self.watch_idle(&ctx);
         self.tell_voice();
@@ -815,6 +834,48 @@ pub fn close(app: &mut App, _: &Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws the main window at this moment and says whether egui wants to draw it again at once.
+    fn draw(app: &mut App, ctx: &Context, now: f64) -> bool {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, MAIN_SIZE)), time: Some(now), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
+        output.textures_delta.clear();
+        output.viewport_output[&ViewportId::ROOT].repaint_delay.is_zero()
+    }
+
+    #[test]
+    fn a_second_window_waits_until_the_main_one_is_there() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.open(Popup::AboutUs);
+        // The first frame comes late when the computer is slow.
+        let mut is_shown = |now: f64| {
+            draw(&mut app, &ctx, now);
+            app.windows[1].0.was_shown
+        };
+        assert_eq!([7.0, 7.2, 7.4, 7.6].map(&mut is_shown), [false, false, false, true]);
+    }
+
+    #[test]
+    fn a_new_window_is_drawn_more_than_once_without_anything_happening() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.go(&ctx, Screen::Home);
+        assert!((0..9).all(|step| draw(&mut app, &ctx, 7.0 + f64::from(step) / 10.0)));
+    }
+
+    #[test]
+    fn the_frame_of_the_main_window_does_not_cover_a_video() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.enter_server(1);
+        app.close_popups();
+        app.store.channel = app.store.channels.iter().find(|channel| channel.announcement.contains("<yt")).unwrap().id;
+        draw(&mut app, &ctx, 7.0);
+        let place = &app.windows[0].0.dom.places[0];
+        assert!(place.visible.is_positive() && !app.is_maximized);
+        assert!(place.covers.is_empty(), "{:?}", place.covers);
+    }
 
     #[test]
     fn what_was_changed_is_there_after_a_restart() {
