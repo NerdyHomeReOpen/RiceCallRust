@@ -102,3 +102,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | miniz_oxide | 壓縮內嵌的語言檔 | MIT、Zlib 或 Apache-2.0 |
 
 圖片、音效與文字來自 RiceCall App 和 RiceCallStaticJson。`assets/img/icon` 的符號用 `tools/convert_icons.py` 從 App 轉出：公告編輯器的按鈕是 Bootstrap Icons（MIT），其他是 Font Awesome 5 Free（CC BY 4.0）。
+
+## 授權
+
+程式碼採用 [MIT 授權](LICENSE)。

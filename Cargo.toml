@@ -2,6 +2,7 @@
 name = "ricecall-rust"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 description = "RiceCall desktop client UI prototype in pure Rust (mock data only)"
 
