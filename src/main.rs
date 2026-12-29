@@ -20,6 +20,7 @@ mod place;
 mod popups;
 mod shots;
 mod storage;
+mod strikes;
 mod taskbar;
 mod text;
 mod theme;

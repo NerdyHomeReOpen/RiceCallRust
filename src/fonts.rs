@@ -15,7 +15,7 @@ use fontique::{
 use skrifa::MetadataProvider as _;
 
 use crate::{
-    assets,
+    assets, strikes,
     text::rich::{FONTS, emoji_code, picture_of},
 };
 
@@ -108,6 +108,14 @@ impl SystemFonts {
         })
     }
 
+    /// Draws a Chinese character with the picture in its font, if that has one for this size.
+    fn draw_strike(&self, cluster: &str, family: &FontFamily, size: f32, chosen: &str) -> Option<RasterizedGlyph> {
+        let mut chars = cluster.chars();
+        let c = chars.next().filter(|c| chars.next().is_none() && strikes::is_chinese(*c))?;
+        let (font, _) = self.query(c, family, CHINESE, chosen)?;
+        strikes::draw(font.blob.as_ref(), font.index, c, size, font.synthesis.embolden())
+    }
+
     /// The heights of the fonts for Latin and for Chinese texts.
     fn heights(&self, chosen: &str) -> [Metrics; 2] {
         [('a', LATIN, ARIAL), ('語', CHINESE, PINGFANG)].map(|(c, names, usual)| {
@@ -133,10 +141,17 @@ impl FontProvider for SystemFonts {
 }
 
 pub fn install(ctx: &Context) {
-    let fonts = SystemFonts::new();
+    let fonts = Arc::new(SystemFonts::new());
     crate::dom::set_metrics(fonts.heights(&CHOSEN.lock().unwrap()));
-    ctx.set_font_providers(vec![Arc::new(fonts)]);
-    ctx.set_glyph_rasterizers(vec![GlyphRasterizer::new("ricecall::emoji", |request| draw_emoji(request.cluster).or_else(|| draw_picture(request.cluster))).with_priority(FontPriority::Highest)]);
+    ctx.set_font_providers(vec![fonts.clone()]);
+    let mut rasterizers = vec![GlyphRasterizer::new("ricecall::emoji", |request| draw_emoji(request.cluster).or_else(|| draw_picture(request.cluster)))];
+    if cfg!(windows) {
+        rasterizers.push(GlyphRasterizer::new("ricecall::strikes", move |request| {
+            let chosen = CHOSEN.lock().unwrap().clone();
+            fonts.draw_strike(request.cluster, request.family, request.font_size_px, &chosen)
+        }));
+    }
+    ctx.set_glyph_rasterizers(rasterizers.into_iter().map(|rasterizer| rasterizer.with_priority(FontPriority::Highest)).collect());
 }
 
 /// The App's emoji as characters of an editor, see [`crate::text::rich::emoji`].
@@ -226,6 +241,34 @@ mod tests {
     fn chinese_has_a_font_of_its_own_on_windows() {
         assert_eq!(["zh-TW", "zh-CN", "en-US"].map(|locale| default_font(locale, true)), ["PMingLiU", "SimSun", ""]);
         assert_eq!(default_font("zh-TW", false), "");
+    }
+
+    /// With the fonts of Windows that this computer has. The size is 12 or 15 pixels, for a scale of 100% and 125%.
+    #[test]
+    fn chinese_in_the_fonts_of_windows_has_no_gray_and_its_old_width() {
+        let fonts = SystemFonts::new();
+        for name in ["PMingLiU", "MingLiU", "SimSun"] {
+            for (size, is_bold) in [(12.0, false), (12.0, true), (15.0, false), (15.0, true)] {
+                let family = family(false, None, is_bold);
+                let is_here = fonts.query('語', &family, &[], name).is_some_and(|(_, found)| found.starts_with(&format!("{name}:")));
+                if !is_here {
+                    println!("{name} is not here");
+                    continue;
+                }
+                let mut count = 0;
+                for c in ('\u{4e00}'..='\u{9fff}').step_by(7) {
+                    let Some(glyph) = fonts.draw_strike(&c.to_string(), &family, size, name) else { continue };
+                    count += 1;
+                    assert!(glyph.bitmap.image.pixels().iter().all(|pixel| [0, 255].contains(&pixel.a())), "{name} {size} {c}");
+                    assert_eq!(glyph.advance_px, size, "{name} {c}");
+                }
+                println!("{name} {size} {is_bold}: {count} characters");
+                assert!(count > 2900, "{name} {size}: only {count}");
+                assert!(fonts.draw_strike("語", &family, 18.0, name).is_none());
+                assert!(fonts.draw_strike("a", &family, size, name).is_none());
+                assert!(fonts.draw_strike("語\u{fe00}", &family, size, name).is_none());
+            }
+        }
     }
 
     /// Lines with Chinese are as high as the font they are drawn with needs.
