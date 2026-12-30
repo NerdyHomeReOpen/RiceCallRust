@@ -310,8 +310,10 @@ mod tests {
                 } else {
                     assert_eq!(name, "SimSun", "{size}: only {}", letters.len());
                 }
-                // For this size there is no picture. The usual outlines are left to egui.
-                assert_eq!(fonts.draw("語", &family, 18.0, name).is_some(), is_bold || is_slanted);
+                // There are no pictures for this size, but the widths are the same kind. Large characters are left to egui.
+                let widths: Vec<f32> = "語RiceCall 09".chars().map(|c| fonts.draw(&c.to_string(), &family, 18.0, name).expect("an outline").advance_px).collect();
+                assert!(widths[0] == 18.0 + f32::from(is_bold) && widths.iter().all(|width| width.fract() == 0.0), "{name} {widths:?}");
+                assert_eq!(fonts.draw("語", &family, 60.0, name).is_some(), is_bold || is_slanted);
             }
         }
     }

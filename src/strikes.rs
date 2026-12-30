@@ -14,6 +14,8 @@ use skrifa::{
     bitmap::{BitmapData, BitmapStrike},
     instance::{LocationRef, Size},
     outline::{DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, Target},
+    raw::{TableProvider as _, tables::gasp::GaspRangeBehavior},
+    string::StringId,
 };
 use vello_cpu::{
     Pixmap, RenderContext, RenderSettings, Resources,
@@ -57,9 +59,12 @@ impl Picture {
     }
 }
 
+/// Chrome does not use the pictures in these fonts.
+const WITHOUT_PICTURES: [&str; 2] = ["Calibri", "Courier New"];
+
 /// Draws a character with the picture that the font has for exactly this size in pixels.
-/// Windows never slants the pictures. For the sizes with pictures it draws the outlines without gray, too, and as wide as whole pixels.
-/// At other sizes a character is drawn only when something is missing: egui draws the usual ones.
+/// Windows never slants the pictures. For the sizes with pictures it draws the outlines without gray, too.
+/// At other sizes a character is drawn only when something is missing or its width has to change: egui draws the usual ones.
 pub fn draw(font: &[u8], index: u32, c: char, size: f32, missing: Missing) -> Option<RasterizedGlyph> {
     let font = FontRef::from_index(font, index).ok()?;
     let (glyph, strikes) = (font.charmap().map(c)?, font.bitmap_strikes());
@@ -67,12 +72,17 @@ pub fn draw(font: &[u8], index: u32, c: char, size: f32, missing: Missing) -> Op
     if is_colored || font.color_glyphs().get(glyph).is_some() {
         return None;
     }
-    let strike = strikes.iter().find(|strike| (strike.ppem() - size).abs() < 0.01);
-    let found = strike.as_ref().filter(|_| !missing.slant).and_then(|strike| self::picture(strike, glyph));
+    let is_whole = has_whole_widths(&font, size);
+    let strike = strikes.iter().find(|strike| is_whole && (strike.ppem() - size).abs() < 0.01);
+    let found = strike.as_ref().and_then(|strike| self::picture(strike, glyph));
     let (mut picture, mut advance_px) = match found {
-        Some(found) => found,
-        None if strike.is_some() || missing.bold || missing.slant => outline(&font, glyph, size, missing, strike.is_some())?,
-        None => return None,
+        Some(found) if !missing.slant => found,
+        _ if is_whole || missing.bold || missing.slant => {
+            let (picture, advance) = outline(&font, glyph, size, missing, strike.is_some())?;
+            let whole = found.map_or(advance.round(), |(_, advance)| advance);
+            (picture, if is_whole { whole } else { advance })
+        }
+        _ => return None,
     };
     if missing.bold && !strikes.is_empty() {
         picture = picture.bold();
@@ -85,6 +95,31 @@ pub fn draw(font: &[u8], index: u32, c: char, size: f32, missing: Missing) -> Op
         is_color: false,
     };
     Some(RasterizedGlyph { bitmap, advance_px })
+}
+
+/// Whether Chrome wants characters as wide as whole pixels at this size. It does so in the whole range of sizes for which a font asks for steps
+/// without gray, if the font has pictures for one of them.
+fn has_whole_widths(font: &FontRef, size: f32) -> bool {
+    let name = font.localized_strings(StringId::FAMILY_NAME).english_or_first().map(|name| name.to_string());
+    if name.is_some_and(|name| WITHOUT_PICTURES.contains(&name.as_str())) {
+        return false;
+    }
+    let size = size as u16;
+    let mut sizes = size..=size;
+    if let Ok(gasp) = font.gasp() {
+        let mut first = 0;
+        for range in gasp.gasp_ranges() {
+            let last = range.range_max_ppem();
+            if (first..=last).contains(&size) {
+                if range.range_gasp_behavior() == GaspRangeBehavior::GASP_GRIDFIT {
+                    sizes = first..=last;
+                }
+                break;
+            }
+            first = last.saturating_add(1);
+        }
+    }
+    font.bitmap_strikes().iter().any(|strike| sizes.contains(&(strike.ppem() as u16)))
 }
 
 /// The picture of the font, and how wide the character is.
@@ -143,7 +178,7 @@ fn outline(font: &FontRef, glyph: GlyphId, size: f32, missing: Missing, is_black
     // From 1/24 of the size for small characters to 1/32 for those of 36 pixels.
     let part = ((size - 9.0) / 27.0).clamp(0.0, 1.0);
     let line = if missing.bold && is_for_chrome { f64::from(size * (1.0 / 24.0 - part * (1.0 / 24.0 - 1.0 / 32.0))) } else { 0.0 };
-    Some(if is_black { (black(&path), advance.round()) } else { (gray(&path, line), advance) })
+    Some((if is_black { black(&path) } else { gray(&path, line) }, advance))
 }
 
 /// Draws an outline like egui does it, with a line of this width around it.
@@ -244,10 +279,10 @@ mod tests {
 
     /// A font with 米, a, a space, 飯 and 國. The first three have pictures for the size 12, 米 one of 3 x 2 pixels. 飯 has only an outline, and 國 nothing.
     fn font() -> Vec<u8> {
-        make_font(true)
+        make_font(true, "Rice")
     }
 
-    fn make_font(has_pictures: bool) -> Vec<u8> {
+    fn make_font(has_pictures: bool, name: &str) -> Vec<u8> {
         let words = |words: &[u16]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>();
         let longs = |longs: &[u32]| longs.iter().flat_map(|long| long.to_be_bytes()).collect::<Vec<u8>>();
         // 1000 units are as high as a line. The first glyph stands for all characters that are missing.
@@ -259,8 +294,8 @@ mod tests {
         hhea[..4].copy_from_slice(&[0, 1, 0, 0]);
         hhea[34..].copy_from_slice(&words(&[6]));
         let maxp = [longs(&[0x1_0000]), words(&[6, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])].concat();
-        // The outlines of a and of the space are a little narrower than their pictures.
-        let hmtx = words(&[1000, 0, 1000, 0, 460, 0, 240, 0, 1000, 250, 960, 0]);
+        // The outline of a is wider than its picture, and that of the space narrower.
+        let hmtx = words(&[1000, 0, 1000, 0, 560, 0, 240, 0, 1000, 250, 960, 0]);
         // An upright bar, from 250 to 500 units and 750 high.
         let bar = [words(&[1, 250, 0, 500, 750, 3, 0]), vec![1; 4], words(&[250, 250, 0, 0u16.wrapping_sub(250)]), words(&[0, 0, 750, 0])].concat();
         // Places in pairs of bytes: only the fifth glyph has an outline.
@@ -277,8 +312,23 @@ mod tests {
         let a = vec![2, 2, 0, 5, 6, 0b0100_0000, 0b1100_0000];
         let ebdt = [longs(&[0x2_0000]), rice, a, vec![0, 0, 0, 0, 3]].concat();
 
-        let mut tables: Vec<(&[u8; 4], Vec<u8>)> =
-            vec![(b"EBDT", ebdt), (b"EBLC", eblc), (b"cmap", cmap), (b"glyf", bar), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
+        // Up to 8 pixels gray without steps, up to 24 steps without gray, and then both.
+        let gasp = words(&[0, 3, 8, 2, 24, 1, 0xffff, 3]);
+        let letters: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let names = [words(&[0, 1, 18, 3, 1, 0x409, 1, letters.len() as u16, 0]), letters].concat();
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+            (b"EBDT", ebdt),
+            (b"EBLC", eblc),
+            (b"cmap", cmap),
+            (b"gasp", gasp),
+            (b"glyf", bar),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+            (b"name", names),
+        ];
         if !has_pictures {
             tables.drain(..2);
         }
@@ -355,6 +405,31 @@ mod tests {
     }
 
     #[test]
+    fn a_slanted_character_is_as_wide_as_the_usual_one() {
+        // The outlines alone would be 6.7 and 2.9 pixels wide.
+        assert_eq!(draw(&font(), 0, 'a', 12.0, SLANT).expect("its room").advance_px, 6.0);
+        assert_eq!(draw(&font(), 0, ' ', 12.0, Missing { bold: true, slant: true }).expect("its room").advance_px, 4.0);
+    }
+
+    #[test]
+    fn near_the_sizes_with_pictures_all_widths_are_whole() {
+        // 9.6 pixels, and the bar has gray edges.
+        let glyph = draw(&font(), 0, '國', 10.0, NONE).expect("its room");
+        assert_eq!(glyph.advance_px, 10.0);
+        let bar = draw(&font(), 0, '飯', 10.0, NONE).expect("an outline");
+        assert!(rows(&bar).iter().any(|row| row.contains('?')), "{:?}", rows(&bar));
+        assert_eq!((bar.advance_px, draw(&font(), 0, '國', 10.0, BOLD).expect("its room").advance_px), (10.0, 11.0));
+    }
+
+    #[test]
+    fn two_fonts_never_use_their_pictures() {
+        for name in ["Calibri", "Courier New"] {
+            assert!(draw(&make_font(true, name), 0, '米', 12.0, NONE).is_none());
+        }
+        assert!(draw(&make_font(true, "Calibri Light"), 0, '米', 12.0, NONE).is_some());
+    }
+
+    #[test]
     fn thin_lines_do_not_vanish_between_the_pixels() {
         let line = |x0: f64, y0: f64, x1: f64, y1: f64| {
             let picture = black(&Rect::new(x0, y0, x1, y1).to_path(0.1));
@@ -383,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_font_without_any_pictures_gets_the_looks_of_chrome() {
-        let font = make_font(false);
+        let font = make_font(false, "Rice");
         assert!(draw(&font, 0, '飯', 8.0, NONE).is_none());
         // The outline grows by a sixth of a pixel to all sides, and the character stays as wide as it was.
         let bold = draw(&font, 0, '飯', 8.0, BOLD).expect("an outline");
@@ -398,8 +473,8 @@ mod tests {
     fn what_is_not_missing_is_left_to_others() {
         let font = font();
         assert!(draw(&font, 0, '米', 12.0, NONE).is_some());
-        // Another size, one between two sizes, not in the font, and no font.
-        assert!([18.0, 12.4].iter().all(|size| draw(&font, 0, '米', *size, NONE).is_none()));
+        // A small and a large size, not in the font, and no font.
+        assert!([8.0, 25.0].iter().all(|size| draw(&font, 0, '米', *size, NONE).is_none()));
         assert!([NONE, BOLD, SLANT].iter().all(|missing| draw(&font, 0, '家', 12.0, *missing).is_none()));
         assert!(draw(&font[..40], 0, '米', 12.0, NONE).is_none());
     }
