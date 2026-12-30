@@ -7,6 +7,7 @@ use eframe::egui::{Context, Rect, Vec2};
 use super::{emoji, widgets};
 use crate::{
     app::App,
+    clipboard,
     data::{Id, Member, Status, permission},
     dom::{Anchor, El, Event, TextCommand, TextMenu, div, image, txt},
     i18n::{t, tf},
@@ -170,7 +171,7 @@ impl Menu {
         let items = Items::default()
             .add(edit("cut", TextCommand::Cut, field.can_copy))
             .add(edit("copy", TextCommand::Copy, field.can_copy))
-            .add(edit("paste", TextCommand::Paste, true))
+            .add(edit("paste", TextCommand::Paste, clipboard::has_text()))
             .add(edit("delete", TextCommand::Delete, field.has_selection))
             .add(edit("select-all", TextCommand::SelectAll, true));
         Self::at_pointer(event, items.build())

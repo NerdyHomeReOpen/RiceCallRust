@@ -18,7 +18,7 @@
 | 畫面 | 狀態 | 已知差異 |
 | --- | --- | --- |
 | 右鍵選單、個人名片、表情選擇器 | 完成 | App 的第二頁表情從網路載入，這裡用系統字型的表情 |
-| 輸入框的剪下、複製、貼上選單 | 完成 | 訊息的文字不能選取，所以那裡沒有複製選單 |
+| 輸入框的剪下、複製、貼上選單，選取並複製訊息的文字 | 完成 | |
 | 往上捲時的「n 則新訊息」 | 完成 | 語音群和私訊都有；按 Esc 回到最新的訊息 |
 | 對話框 | 完成 | |
 | 小型表單彈窗（22 種） | 完成 | |
@@ -86,7 +86,7 @@
 | 排麥順序上移、下移，拒絕好友或會員申請 | 試過（三個帳號） |
 | 記住帳號、重開後自動登入、登出後不再自動登入 | 試過，見下面 |
 | 憑證過期時換一張新的，再重送原本的請求 | 自動測試（假的服務） |
-| 忘記密碼、檢舉 | 沒做，兩個都在官網 |
+| 忘記密碼、檢舉 | 和 App 一樣用瀏覽器打開官網的網頁 |
 
 已知差異：系統通知在收到時就翻成當時的語言，之後切換語言不會再翻一次。
 
@@ -190,55 +190,148 @@ release 版：YouTube 播放前 128 MB、播放中 289 MB、關閉後 184 MB；T
 
 已知差異：彈窗裡（私訊、聊天紀錄）的影片卡片會用瀏覽器開啟，因為元件只放在主視窗。視窗完全被遮住或螢幕鎖定時按播放，要等看得到視窗才會開始。
 
-## 畫面同步到 App 0.5.2
+## 和 App 0.5.3 逐項對照
 
-照 App commit `8348ac79`（0.5.2）重做每個畫面。比較的方法：`--shots <資料夾> app` 用和 App 截圖相同的內容畫出 100% 大小的圖，
-再用 `cargo run --example compare -- <App 截圖> <這一版> <輸出>` 並排，並標出差別。
+基準是 App commit `adafb92d`（0.5.3）。上一次照 `8348ac79`（0.5.2）用截圖比，這一次逐一讀 App 每個元件的程式碼，截圖只用來確認。
 
-| 部分 | 狀態 |
-| --- | --- |
-| 元素層：九宮格切圖、跟著主題變色的圖、字型、說明小窗、捲軸 | 完成 |
-| 視窗大小與位置、標題列、視窗外框、右鍵選單、滑過名片 | 完成 |
-| 登入、註冊、切換環境 | 完成，差別約 1% |
-| 首頁、個人專屬 | 完成，差別 0.8–0.9% |
-| 好友頁 | 完成，差別 1.1% |
-| 語音群頁：頻道樹、麥序、公告、訊息、送出按鈕、拿麥按鈕、發言方式與麥克風面板、音量、三欄 | 完成，差別 0.9–1.0% |
-| 收藏提示、系統通知、載入視窗、通知選單、徽章名片、搜尋結果 | 完成，差別 0.2–1.5% |
-| 小表單與對話框（申請、邀請、封鎖、踢出、改名、密碼、廣播、更新、訪問受限、邀請好友，共 41 張） | 完成，差別 0.1–0.9%（全是文字的群公告 7%，位置相同） |
-| 系統設定 8 頁、群設定 6 頁、頻道設定 7 頁，含清單、公告編輯器與影片欄位 | 完成，差別 0.3–1.1% |
-| 語音群的選單、表情選單、會員名片 | 完成，差別 0.1–1.6%（表情是動畫，畫的是不同的一格） |
-| 個人資料、好友驗證、會員邀請、建立語音群 | 完成，差別 0.03–0.5% |
-| 私訊、訊息記錄、頻道事件、編輯頻道順序 | 完成，差別 0.1–0.9%（訊息記錄的示範好友順序不同） |
-| 關於、更換主題、圖片裁剪 | 完成，差別 0.06–0.1%；「關於」1.4%（版本號不同） |
-| 連線診斷 | 完成，但 App 截圖是網頁版，只有一行「此功能僅應用程式可用」，所以是照 App 的程式碼核對 |
+- 相同：讀過程式碼，沒有要改的。
+- 已改：找到不同，這次改成和 App 一樣。
+- 不同：知道不同而且留著，原因寫在旁邊。
 
-剩下的百分比是文字邊緣的畫法，和 App 截圖（在瀏覽器裡拍的）沒有視窗外框。
+App 自己的錯誤不修，只有這三個 App 已經開 issue 的照修好的樣子做：RiceCall#534（字體大小）、#535（數字欄邊打邊改）、#536（Esc）。
 
-120 張 App 截圖比對了 119 張，並排圖在 `shots/compare/`（不進 git）：左邊是 App，中間是這一版，右邊標出差別。少的一張是連線診斷，原因在上表。
+### 主視窗
 
-### 已知差異
+| App 元件 | 結果 | 說明 |
+| --- | --- | --- |
+| `layout/header`、`MainTabItem` | 已改 | 群的資料到了才出現群的分頁；切換狀態會告訴服務，閒置一段時間自動改成閒置 |
+| `layout/auth-header`、`layout/popup-header`、`layout/window-frame` | 相同 | |
+| `features/maximized-popup`、`providers/InAppPopup` | 不需要 | 只有網頁版用到 |
+| `features/status-dropdown`、`StatusItem`、`features/notification-menu`、`NotificationMenuItem` | 相同 | |
+| `features/notification-toaster` | 相同 | |
+| `features/loading-overlay`、`ui/loading-spinner`、`providers/Loading` | 相同 | |
+| `features/favorite-tip` | 相同 | |
+| `pages/login` | 相同 | |
+| `pages/register`、`RegisterField` | 已改 | 等待時顯示「註冊中」；成功後要按確定才回登入頁 |
+| `pages/change-environment`、`EnvironmentOption` | 不同 | 按鈕和詢問相同，但不會真的換服務：這一版只連這台電腦 |
+| `pages/home`：`HomePageHeader`、`HomePageContent`、`HomePageNotAvailable` | 已改 | 公告、推薦、系統通知每 10 分鐘重讀；公告照發布時間排；箭頭換頁有滑動。滑過公告圖不會放大 1%（不同，沒做） |
+| `ServerSearchBar`、`SearchResultItem` | 已改 | 邊打邊搜尋的間隔、完全相同的群、自己的群、Enter 與選擇後的行為 |
+| `HomePagePersonalExclusive`、`ServerList`、`ServerCard`、`RecommendServerCard` | 已改 | 最近的群照上次進入的時間排；推薦照服務給的順序；卡片選單照卡片的種類 |
+| `pages/friend`：`FriendPageHeader`、`FriendPageSidebar`、`FriendPageContent`、`FriendGroupTab`、`FriendTab`、`RecentTab`、`FriendActivity` | 已改 | 撤回好友申請前先問；動態的文字可以選取；點好友所在的群也會選取那一列 |
+| `pages/server`：`ServerPageSidebar`、`ChannelTab`、`CategoryTab`、`UserTab`、`QueueMemberTab` | 已改 | 權限改成照每個頻道；延遲未知時顯示「-」；成員照進頻道的時間排；拖曳時有半透明的列跟著游標；移動、踢出、清空麥序前先問 |
+| `ServerPageContent`、`MessageInputBox` | 已改 | 小工具列有滑動動畫；輸入框隨內容長高；換到訊息最下面是直接跳到，App 是滑過去（不同） |
+| `MicButton`、`MicModeMenu`、`MicVolumeSlider`、`SpeakerVolumeSlider`、`features/mic-context-menu`、`MicContextMenuItem` | 已改 | 音量圖示上可以用滾輪調整，一格 4；混音圖示會動 |
+| `VoiceModeButton`、`VoiceModeMenu` | 已改 | 等服務回覆時有遮罩和轉圈圖 |
+| `ShowFrame` | 不同 | 秀場不做 |
+
+### 共用元件
+
+| App 元件 | 結果 | 說明 |
+| --- | --- | --- |
+| `features/message-content`、`ChannelMessage`、`DirectMessage`、`PromptMessage`、`features/unread-message-alert` | 已改 | 訊息的文字可以選取、按右鍵複製；提示訊息裡的人有選單 |
+| `features/markdown-content` | 已改 | 程式碼區塊有顏色、不換行。顏色是自己的小程式分的，少見的寫法會和 App 不同 |
+| `features/action-link` | 已改 | 進群邀請的連結顯示成卡片，按「進入語音群」就進去 |
+| `features/announcement-content` | 不同 | 影片是卡片，按播放才載入 |
+| `features/announcement-editor`、`VideoField` | 已改 | 工具列的欄位寬度跟著字體大小；標題、清單、引用在框裡是 Markdown 記號（不同） |
+| `features/announcement-setting-page`、`ui/setting-list` | 相同 | |
+| `features/user-info-card`、`features/level-icon` | 相同 | |
+| `features/badge-item`、`features/badge-list`、`features/badge-info-card` | 已改 | 展示期限過了的徽章不再顯示 |
+| `features/request-list`、`RequestItem` | 相同 | |
+| `ui/context-menu`、`ContextMenuItem`、`providers/ContextMenu`、`providers/TextFieldMenu` | 相同 | |
+| `ui/color-picker`、`ui/tooltip`、`ui/send-button`、`ui/image-viewer`、`providers/ImageViewer` | 相同 | |
+| `ui/emoji-picker`、`EmojiItem` | 不同 | 第二頁用系統字型的表情，而且比較少；App 從網路載入圖片 |
+
+### 右鍵選單
+
+`context-menu.ts` 與 `hooks/context-menus` 的 22 個檔案都對過項目、順序、顯示和停用的條件。
+
+| App 選單 | 結果 | 說明 |
+| --- | --- | --- |
+| `useChannelContextMenu`、`useChannelListContextMenu`、`useMemberContextMenu`、`useMemberManagementContextMenu`、`useQueueMemberContextMenu` | 已改 | 照該頻道的權限決定；補上官方人員的「踢出該頻道所有使用者」「踢出該群所有使用者」 |
+| `useMessageContextMenu`、`useMessageAreaContextMenu`、`useDirectMessageAreaContextMenu`、`useAnnouncementAreaContextMenu`、`usePromptMessageContextMenu` | 已改 | 有選取文字時可以複製 |
+| `useServerCardContextMenu`、`useRecommendServerContextMenu`、`useServerSettingContextMenu`、`useServerSettingMemberContextMenu`、`useServerSettingBlockedMemberContextMenu`、`useChannelSettingBlockedMemberContextMenu`、`useChannelSettingModeratorContextMenu` | 已改 | 從首頁打開別的群的設定時，用那個群的權限；檢舉連結帶群 ID |
+| `useHeaderContextMenu`、`useFriendGroupContextMenu`、`useFriendTabContextMenu`、`useChannelEventContextMenu`、`useTextFieldContextMenu` | 相同 | |
+
+### 彈窗
+
+每一種彈窗只有一個視窗（私訊和個人資料是每個人一個）；再打開一次會換成新的，不搶鍵盤焦點，只有頻道密碼例外。這些這次都改成和 App 一樣。
+
+| App 彈窗 | 結果 | 說明 |
+| --- | --- | --- |
+| `about`、`StaffCard` | 已改 | 團隊成員的 ID 可以選取 |
+| `app-update` | 不同 | 畫面相同；不會真的檢查更新 |
+| `apply-friend`、`apply-member`、`invite-member`（各含 `SendSection`、`SentSection`、`EditSection`） | 已改 | 會帶出上次送出的內容，可以修改 |
+| `approve-friend`、`search-user`、`create-friend-group`、`edit-friend-group-name`、`edit-friend-note`、`edit-nickname` | 相同 | |
+| `block-member`、`kick-member-from-channel`、`kick-member-from-server` | 已改 | 換時間單位時，選好的數字會留著 |
+| `change-theme` | 已改 | 自訂主題超過 7 個時，刪掉一個會補上更早的 |
+| `channel-event` | 已改 | 離開的人仍然看得到 |
+| `channel-password`、`create-channel`、`edit-channel-name` | 相同 | |
+| `channel-setting`：`ChannelInfoPage`、`AccessPermissionPage`、`SpeakingPermissionPage`、`TextPermissionPage`、`ModeratorManagementPage`、`BlacklistPage` | 已改 | 照該頻道的權限；數字欄有上下按鈕，也能用上下鍵 |
+| `chat-history`、`PageButtons` | 已改 | 顯示群名片；文字可以選取；好友分組每次打開都是展開的 |
+| `create-server` | 相同 | |
+| `dialog` | 已改 | 內容裡的影片不顯示 |
+| `direct-message`、`PersonHeader`、`PersonAvatar`、`WindowButtons` | 已改 | 關掉後再打開是空的；可以複製文字；檢舉連結帶使用者 ID |
+| `edit-channel-order`、它的 `ChannelTab` 與 `CategoryTab` | 不同 | 視窗開著時新增或刪除的頻道會馬上出現；App 要關掉重開才看得到 |
+| `friend-verification`、`member-invitation`、`MemberInvitationItem` | 相同 | |
+| `image-cropper` | 已改 | 游標離開圖片後要重新按住才能移動 |
+| `invite-friend`、`FriendGroup`、`FriendRow` | 已改 | 顯示「備註 (名稱)」；送出的是和 App 一樣的邀請卡片 |
+| `member-application-setting` | 已改 | 說明最多 200 字 |
+| `members-only-server` | 已改 | 可以用 Esc 關閉 |
+| `network-diagnosis` | 不同 | 過程是演出來的，沒有真的連線；紀錄可以選取（已改） |
+| `rtc-disconnect` | 已改 | 自己的聲音傳送中斷時會跳出來 |
+| `server-announcement`、`server-app`、`server-broadcast` | 相同 | |
+| `server-setting`：`ServerInfoPage`、`AccessPermissionPage`、`MemberManagementPage`、`MemberApplicationPage`、`BlacklistPage` | 已改 | 「已複製」兩秒後變回「複製」；日期照電腦的地區寫 |
+| `system-setting`：`BasicSettingPage`、`AudioSettingPage`、`VoiceSettingPage`、`PrivacySettingPage`、`HotKeySettingPage`、`HotKeyField`、`FileSettingPage`、`SoundSettingPage`、`UpdateSettingPage` | 已改 | 選過的字型不在電腦上時仍顯示它的名稱。字型清單的每一項不用自己的字型畫（不同，全部載入太占記憶體）；MP3 錄音、檢查更新沒有作用（不同） |
+| `user-info`、`BadgeRow`、`ServerCard` | 已改 | 沒有國家時不會自動選第一個；最近的群照上次進入的時間排；文字可以選取；點帳號複製的內容和 App 一樣。生日的清單不列還沒到的月份與日期，App 列成灰色（不同） |
+
+### 畫面以外
+
+| App 的部分 | 結果 | 說明 |
+| --- | --- | --- |
+| `SocketManager`、`main/socket`、`shared/main-service-socket` | 已改 | 照 0.5.3：重新連線後補上中間錯過的改變；進群等待、逾時和拒絕的處理 |
+| `useSFUTransport`、`WebRTC`、`useSpeakerAudio` | 已改 | 照 0.5.3：短暫斷線時留著好的連線，只補變動的人；麥克風會一直重試。聽別人的連線建不起來時最多重試 3 次（不同，App 等下一次進頻道） |
+| `useMicAudio`、`detect-speaking`、`previous-volume`、`useAudioContext`、`useSharedRefs`、`useMixAudio` | 相同 | |
+| `useRecording`、`main/record` | 不同 | 只能存成 WAV；檔名已改成和 App 一樣 |
+| `SoundPlayer`、`ActionScanner`、`LocateMe`、`StoreSyncer`、`I18n` | 已改 | 進群後捲到自己所在的位置；關掉某人的聲音重開後還記得 |
+| `utils/language` 的日期和時間 | 已改 | 照電腦的時區與地區，以前固定是台灣。波斯曆沒做（不同） |
+| `main/tray`、視窗標題 | 已改 | 顯示使用者名稱 |
+| `main/instance` | 已改 | 再開一次程式會是另一個帳號，有自己的設定；也可以用 `--profile=<名稱>` |
+| `main/accounts`、`main/auth`、`main/api`、`main/window`、`main/text-field`、`main/custom-themes`、`main/i18n`、`main/system-settings` | 相同 | |
+| `main/app-update`、`main/network`、`main/env` | 不同 | 不做真的檢查更新、真的連線診斷、連到別的服務 |
+| `main/discord` | 不同 | 沒做 Discord 的遊戲狀態 |
+| `ricecall://` 連結 | 不同 | 沒做 |
+
+### 還有的差別
 
 看得出來的：
 
 | 地方 | 差別 | 原因 |
 | --- | --- | --- |
-| 所有文字 | 筆畫邊緣和 Chrome 不同，深色底的白字略細 | 畫字的程式不同 |
-| 語音群的小工具列 | 直接展開，沒有滑動的動畫 | 沒做 |
-| 發言方式選單 | 按下後到服務回覆前，沒有半透明遮罩和轉圈圖 | 沒做 |
+| 文字 | 筆畫左右的邊是灰色，App 在 Windows 上是彩色的 ClearType。哪些大小會這樣，看 [docs/windows.md](docs/windows.md#英文和數字清不清楚) | 要自己的 shader |
 | 公告裡的影片 | 是卡片，按播放才載入；App 直接放網頁播放器 | 沒有瀏覽器核心，播放時才疊上系統的網頁元件 |
-| 公告與訊息的程式碼區塊 | 沒有語法顏色 | 沒做 |
-| 第二頁表情 | 用系統字型的表情 | App 從網路載入圖片 |
+| 表情的第二頁 | 用系統字型的表情，數量比較少 | App 從網路載入圖片 |
+| 程式碼區塊 | 少見的寫法顏色不同 | 用自己的小程式分顏色 |
+| 首頁的公告圖 | 滑過時不會放大 1% | 沒做 |
+| 訊息最下面 | 直接跳到，沒有滑過去 | 沒做 |
+| 設定的字型清單 | 每一項都用一般的字型 | 載入電腦上所有字型太占記憶體 |
+| 數字欄的上下按鈕 | 樣子只是接近 | App 用瀏覽器內建的按鈕 |
 
 操作時才會發現的：
 
-- 訊息的文字不能選取和複製。
-- 在音量圖示上滾動滾輪不會調整音量。
-- 首頁的公告、系統通知、推薦的語音群只在登入時讀一次；App 會定時重讀。
+- 錄音選 MP3 時仍存成 WAV。
 - 「檢查更新」沒有作用，更新視窗不會自己跳出來。
 - 秀場的入口沒有功能。
-- 頻道選單少了兩個只有官方人員看得到的項目：「踢出該頻道所有使用者」「踢出該群所有使用者」。
-- 檢舉連結沒有帶使用者 ID。
 - 連線診斷的過程是演出來的，沒有真的連線。
+- 沒有 Discord 的遊戲狀態，也不能用 `ricecall://` 連結打開。
+- 只連這台電腦上的服務。
+
+語音與重連照 0.5.3 改過的部分只有自動測試；還沒有用兩個帳號對測試服務實際跑過。
+
+### 截圖比對
+
+比較的方法：`--shots <資料夾> app` 用和 App 截圖相同的內容畫出 100% 大小的圖，再用 `cargo run --example compare -- <App 截圖> <這一版> <輸出>` 並排，並標出差別。
+
+照 0.5.2 比過 120 張中的 119 張，差別多半在 0.1–1.6%，剩下的是文字邊緣的畫法。少的一張是連線診斷：App 的截圖是網頁版，只有一行字。0.5.3 的畫面沒有改變，所以沒有重拍；這次改完後，同樣的 119 張和改之前的只差在會動的圖。
 
 ## 大小、記憶體與 CPU
 

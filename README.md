@@ -40,7 +40,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `python3 tools/convert_assets.py <App 的 public/>` | 把原始碼用到的圖放進 `assets/img`：SVG 轉成 PNG，PNG、JPG、WebP、GIF 直接複製，用不到的刪掉 |
 | `python3 tools/copy_locales.py <RiceCallStaticJson 的 docs/locales>` | 更新 8 種語言的文字 |
 
-設定存在系統的設定資料夾（macOS 是 `~/Library/Application Support/RiceCallRust/settings.json`）。想用另一份設定試，就設環境變數 `RICECALL_RUST_DATA=<資料夾>`。
+設定存在系統的設定資料夾（macOS 是 `~/Library/Application Support/RiceCallRust/settings.json`）。再開一次程式會是第二個帳號，設定放在 `RiceCallRust-2`；`--profile=<名稱>` 可以指定名稱。想用另一份設定試，就設環境變數 `RICECALL_RUST_DATA=<資料夾>`。
 
 ## 程式怎麼分
 
