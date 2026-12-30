@@ -818,9 +818,16 @@ impl Dom {
                 }
             }
         }
-        if pressed || secondary {
+        // Escape closes what a press beside it closes.
+        let is_open = self.open_select.is_some() || nodes.iter().any(|node| node.on.outside.is_some());
+        let is_escape = is_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if is_escape {
+            self.open_select = None;
+            ctx.request_repaint();
+        }
+        if pressed || secondary || is_escape {
             for (index, node) in nodes.iter_mut().enumerate() {
-                if node.on.outside.is_some() && !hit.contains(&index) {
+                if node.on.outside.is_some() && (is_escape || !hit.contains(&index)) {
                     let event = event(node);
                     acts.push((node.on.outside.take().unwrap(), event));
                 }
@@ -1792,6 +1799,21 @@ mod tests {
         frame(&mut inputs, vec![press(true)]);
         assert!(!inputs.menu.take().expect("a menu").0.has_selection);
         assert_eq!(copied, "hello");
+    }
+
+    #[test]
+    fn escape_closes_an_open_list() {
+        let (ctx, mut dom) = (Context::default(), Dom::default());
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), events, ..Default::default() };
+            let list = || crate::dom::select("w-[100px] h-[20px]", vec!["one".to_owned(), "two".to_owned()], 0, |_, _| {});
+            let output = &mut ctx.run_ui(input, |ui| drop(dom.show(ui, vec![div("w-[300px]").child(list())], &mut Inputs::default())));
+            output.textures_delta.clear();
+            dom.open_select.is_some()
+        };
+        let press = |pressed| egui::Event::PointerButton { pos: pos2(50.0, 10.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        assert!(frame(vec![egui::Event::PointerMoved(pos2(50.0, 10.0)), press(true), press(false)]));
+        assert!(!frame(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]));
     }
 
     /// Not on other systems, where a person may have copied something.

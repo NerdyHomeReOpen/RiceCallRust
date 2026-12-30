@@ -612,6 +612,9 @@ impl App {
         if self.now - since < APPEARS {
             ui.ctx().request_repaint();
         }
+        self.current = index;
+        // A field that waits for a key gets it before anything else.
+        crate::popups::listen(self, ui.ctx());
         let roots = self.view(index);
         let id = self.windows[index].0.id;
         let mut dom = std::mem::take(&mut self.windows[index].0.dom);
@@ -626,7 +629,6 @@ impl App {
             dom.show(ui, roots, &mut self.inputs)
         };
         self.windows[index].0.dom = dom;
-        self.current = index;
         if let Some((key, picture)) = self.inputs.pasted.take() {
             let [width, height] = picture.resolution().map(|side| side as u32);
             if let Some(pixels) = image::RgbaImage::from_raw(width, height, picture.pixels().iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect()) {
@@ -640,7 +642,6 @@ impl App {
             card.is_hovered = false;
         }
         views::messages::follow(self, ui.ctx());
-        crate::popups::listen(self, ui.ctx());
         if index == 0 {
             actions::hot_keys(self, ui.ctx());
         }
@@ -906,6 +907,42 @@ mod tests {
         events.extend(click(save, egui::PointerButton::Primary));
         frame(&mut app, &ctx, 1, events);
         assert_eq!((app.windows.len(), app.settings.get("fontSize")), (1, 12));
+    }
+
+    #[test]
+    fn escape_closes_a_menu_and_does_nothing_else_then() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.enter_server(1);
+        app.close_popups();
+        // What is left of the key leads to the newest message.
+        let is_left = |app: &mut App| {
+            frame(app, &ctx, 0, vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+            ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        };
+        assert!(is_left(&mut app));
+        frame(&mut app, &ctx, 0, click(egui::pos2(500.0, 400.0), egui::PointerButton::Secondary).to_vec());
+        assert!(app.win().menu.is_some());
+        assert!(!is_left(&mut app));
+        assert!(app.win().menu.is_none());
+        app.win().set("widgets", 1);
+        assert!(!is_left(&mut app));
+        assert!(!app.win().is("widgets"));
+        assert!(is_left(&mut app));
+    }
+
+    #[test]
+    fn escape_gives_a_hot_key_its_usual_key() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.settings.set_text("hotKeyOpenMainWindow", "x");
+        app.open_at(Popup::SystemSetting, 4);
+        app.windows[1].0.set("listening", 2);
+        frame(&mut app, &ctx, 1, vec![]);
+        frame(&mut app, &ctx, 1, vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        let Draft::Settings(settings) = &app.windows[1].0.draft else { panic!("no settings") };
+        assert_eq!(settings.text("hotKeyOpenMainWindow"), "F1");
+        assert!(!app.windows[1].0.is("listening"));
     }
 
     #[test]
