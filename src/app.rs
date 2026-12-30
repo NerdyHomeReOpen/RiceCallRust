@@ -220,11 +220,14 @@ pub struct App {
     pub awaited: Vec<&'static str>,
     /// Voice groups that the service was asked to let the user into, and when it is too late for an answer. The oldest is the first.
     pub unanswered: Vec<(data::Id, f64)>,
+    /// The channel whose mode the user is changing, and its mode until then.
+    pub switching: Option<(data::Id, data::VoiceMode)>,
     /// The voice group that is shown and its announcement.
     pub entered: Option<(data::Id, String)>,
     /// When to read the announcements and recommendations for everybody again.
     pub news_at: f64,
-    /// When to look for voice groups with the typed text.
+    /// When voice groups may be looked for again, and what the last search was for.
+    pub searched: String,
     pub search_at: Option<f64>,
 }
 
@@ -290,9 +293,11 @@ impl App {
             offline_since: None,
             awaited: Vec::new(),
             unanswered: Vec::new(),
+            switching: None,
             entered: None,
             news_at: 0.0,
             search_at: None,
+            searched: String::new(),
             main_size: MAIN_SIZE,
             place: None,
             screens: Vec::new(),

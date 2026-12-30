@@ -225,7 +225,7 @@ impl Store {
     pub fn shake(&mut self, id: Id) {
         if !self.send("shakeWindow", |live| vec![json!({ "targetId": live.ids.name(id) })]) {
             let content = crate::i18n::t("message:send-shake-window");
-            self.direct_messages.push((id, Message { kind: MessageKind::Event, sender: None, content, at: time::now() }));
+            self.direct_messages.push((id, Message { kind: MessageKind::Event, sender: None, content, at: time::now(), about: None }));
         }
     }
 
@@ -234,7 +234,7 @@ impl Store {
         if content.is_empty() || self.send("sendDirectMessage", |live| vec![json!({ "targetId": live.ids.name(to), "preset": { "type": "dm", "content": content } })]) {
             return;
         }
-        let message = Message { kind: MessageKind::General, sender: Some(self.sender()), content: content.to_owned(), at: time::now() };
+        let message = Message { kind: MessageKind::General, sender: Some(self.sender()), content: content.to_owned(), at: time::now(), about: None };
         self.direct_messages.push((to, message));
     }
 
@@ -496,7 +496,7 @@ impl Store {
         }
         self.last_message_at = time::now();
         if !self.send_here("sendChannelMessage", |live| json!({ "channelId": live.ids.name(self.channel), "preset": { "type": "general", "content": content } })) {
-            let message = Message { kind: MessageKind::General, sender: Some(self.sender()), content: content.to_owned(), at: time::now() };
+            let message = Message { kind: MessageKind::General, sender: Some(self.sender()), content: content.to_owned(), at: time::now(), about: None };
             self.messages.push(message);
         }
     }
@@ -511,7 +511,7 @@ impl Store {
             payload
         });
         if !is_live && channel.is_none_or(|channel| channel == self.channel) {
-            self.action_message = Some(Message { kind: MessageKind::Alert, sender: None, content, at: time::now() });
+            self.action_message = Some(Message { kind: MessageKind::Alert, sender: None, content, at: time::now(), about: None });
         }
     }
 

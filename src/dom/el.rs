@@ -20,6 +20,8 @@ pub struct Event {
 
 pub type Act = Box<dyn FnOnce(&mut App, &Event)>;
 pub type Change = Box<dyn FnOnce(&mut App, &str)>;
+/// Gets how many steps the wheel turned, those away from the user less those towards them.
+pub type Wheel = Box<dyn FnOnce(&mut App, i32)>;
 pub type Paint = Box<dyn FnOnce(&Painter, Rect)>;
 
 /// A piece of flowing text; pictures and links flow with the words.
@@ -98,10 +100,12 @@ pub(super) struct Handlers {
     pub double_click: Option<Act>,
     pub menu: Option<Act>,
     pub hover: Option<Act>,
+    pub wheel: Option<Wheel>,
     pub drag: Option<Act>,
     pub drop: Option<Act>,
     pub outside: Option<Act>,
     pub enter: Option<Act>,
+    pub focus: Option<Act>,
     pub blur: Option<Act>,
     pub change: Option<Change>,
 }
@@ -292,6 +296,12 @@ impl El {
     }
 
     /// Runs when the button goes down on the element and in every frame until it is released.
+    /// The wheel turns while the pointer is here.
+    pub fn wheel(mut self, act: impl FnOnce(&mut App, i32) + 'static) -> Self {
+        self.on.wheel = Some(Box::new(act));
+        self
+    }
+
     pub fn drag(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
         self.on.drag = Some(Box::new(act));
         self
@@ -312,6 +322,12 @@ impl El {
     /// Enter in a text field.
     pub fn enter(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
         self.on.enter = Some(Box::new(act));
+        self
+    }
+
+    /// Runs when a text field gets the keyboard.
+    pub fn focus(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
+        self.on.focus = Some(Box::new(act));
         self
     }
 

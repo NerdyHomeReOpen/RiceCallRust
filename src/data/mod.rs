@@ -199,13 +199,14 @@ pub struct Server {
     pub visibility: &'static str,
     pub founded_at: i64,
     pub online: u32,
-    pub is_recommended: bool,
     pub is_official: bool,
     /// It may use the show room.
     pub has_show: bool,
     // The signed-in user's relation to the voice group
     pub is_owned: bool,
     pub is_recent: bool,
+    /// When the user was there for the last time, in milliseconds.
+    pub last_visit: i64,
     pub is_favorite: bool,
     pub permission: u8,
     pub contribution: u32,
@@ -326,6 +327,8 @@ pub struct Message {
     /// The App's Markdown: `:1:` is an emoji, `**bold**`, links and so on.
     pub content: String,
     pub at: i64,
+    /// Whom a notice is about.
+    pub about: Option<Id>,
 }
 
 /// The sender as they were when the message was sent.
@@ -340,6 +343,7 @@ pub struct Sender {
 
 #[derive(Clone, Debug)]
 pub struct Announcement {
+    pub id: i64,
     pub title: String,
     pub image: String,
     pub content: String,
@@ -414,8 +418,8 @@ pub struct Store {
     /// When a voice group became a favourite, in milliseconds, while the user is told so.
     pub favorite_added_at: Option<u128>,
     pub servers: Vec<Server>,
-    /// What the last search found, with a service.
-    pub found: Vec<Id>,
+    /// What the last search found.
+    pub found: Found,
     /// Recommended to everybody, in this order.
     pub recommended: Vec<Id>,
     /// The voice group and channel the user is in.
@@ -462,6 +466,40 @@ pub struct Store {
     pub output_devices: Vec<Device>,
 }
 
+/// Voice groups that fit what was typed.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Found {
+    pub query: String,
+    /// Its number is exactly what was typed.
+    pub exact: Option<Id>,
+    /// The others that the user has something to do with, and the rest.
+    pub own: Vec<Id>,
+    pub others: Vec<Id>,
+}
+
+impl Found {
+    /// Each result has its id, the numbers it can be found with, the usual one first, and whether it is one of the user's.
+    pub fn new(query: &str, mut results: Vec<(Id, [String; 2], bool)>) -> Self {
+        // Those with the text in their number come first.
+        results.sort_by_key(|(_, numbers, _)| !numbers[0].contains(query));
+        let mut found = Self { query: query.to_owned(), ..Default::default() };
+        for (id, numbers, is_own) in results {
+            if numbers.iter().any(|number| number == query) {
+                found.exact = Some(id);
+            } else if is_own {
+                found.own.push(id);
+            } else {
+                found.others.push(id);
+            }
+        }
+        found
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_none() && self.own.is_empty() && self.others.is_empty()
+    }
+}
+
 /// The most characters a member may write in a channel at once.
 const MEMBER_TEXT_MAX: usize = 3000;
 
@@ -469,14 +507,6 @@ impl Store {
     /// The newest notice that the user has not closed.
     pub fn shown_notice(&self) -> Option<&Notice> {
         self.notices.iter().rev().find(|notice| !self.closed_notices.contains(&notice.id))
-    }
-
-    /// The voice groups for a text in the search field, in small letters.
-    pub fn found_servers(&self, text: &str) -> Vec<&Server> {
-        if self.is_live() || !self.found.is_empty() {
-            return self.found.iter().filter_map(|id| self.server_by_id(*id)).collect();
-        }
-        self.servers.iter().filter(|server| server.name.to_lowercase().contains(text) || server.display_id.contains(text)).collect()
     }
 
     pub fn server_by_id(&self, id: Id) -> Option<&Server> {

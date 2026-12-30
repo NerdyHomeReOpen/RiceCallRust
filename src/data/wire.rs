@@ -181,6 +181,7 @@ pub fn invitation(ids: &mut Ids, value: &Value) -> Invitation {
 
 pub fn announcement(value: &Value) -> Announcement {
     Announcement {
+        id: value["announcementId"].as_i64().unwrap_or_default(),
         title: text(&value["title"]),
         image: picture(&value["attachmentUrl"], ""),
         content: text(&value["content"]),
@@ -222,11 +223,11 @@ pub fn server(ids: &mut Ids, value: &Value) -> Server {
         },
         founded_at: seconds(&value["foundedAt"]),
         online: number(&value["online"]),
-        is_recommended: value["tags"].is_string(),
         has_show: is(&value["isShowAvailable"]),
         is_official: tags.split(',').any(|tag| tag.trim() == "official"),
         is_owned: is(&own["isOwned"]),
         is_recent: is(&own["isRecent"]),
+        last_visit: own["lastConnectedAt"].as_f64().unwrap_or(0.0) as i64,
         is_favorite: is(&own["isFavorite"]),
         permission: level(&own["serverPermissionLevel"]),
         contribution: number(&own["contribution"]),
@@ -306,7 +307,7 @@ pub fn message(ids: &mut Ids, value: &Value) -> Message {
     let is_key = |word: &str| if sender.is_none() { word.starts_with("message:") } else { ["message:send-shake-window", "message:receive-shake-window"].contains(&word) };
     let words = value["content"].as_str().unwrap_or_default().split(' ');
     let content = words.map(|word| if is_key(word) { notice(word, &value["parameter"], true) } else { word.to_owned() }).collect::<Vec<_>>().join(" ");
-    Message { kind, sender, content, at: seconds(&value["sentAt"]) }
+    Message { kind, sender, content, at: seconds(&value["sentAt"]), about: ids.maybe(&value["contentMetadata"]["userId"]) }
 }
 
 fn sender(ids: &mut Ids, value: &Value) -> Sender {

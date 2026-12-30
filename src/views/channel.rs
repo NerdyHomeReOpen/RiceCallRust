@@ -77,7 +77,7 @@ fn center(app: &App, window: &Window) -> El {
                     )
                 })
                 .child(
-                    div("relative flex flex-1 flex-col min-h-0")
+                    div("relative flex flex-col h-full min-h-0")
                         .child(
                             div("flex flex-1 flex-col min-h-0 overflow-y-scroll")
                                 .class(list)
@@ -89,12 +89,14 @@ fn center(app: &App, window: &Window) -> El {
                         .children(window.unread.view(|app, _| app.win().unread.forget()).map(|el| el.class(if is_beside { "top-0" } else if has_announcement { "top-px" } else { "top-[18px]" }))),
                 )
                 .child(
-                    div("relative flex shrink-0 px-[10px] pb-[9px]")
-                        .class(if is_beside { "h-[79px] pt-[10px]" } else { "h-[75px] pt-[5px]" })
+                    // It grows with the text in it.
+                    div("relative flex max-h-[50%] px-[10px] pb-[9px]")
+                        .class(if is_beside { "min-h-[79px] pt-[10px]" } else { "min-h-[75px] pt-[5px]" })
                         .when(app.store.action_message.is_some(), |el| el.child(action_note(app)))
                         .child(message_box(app)),
                 ),
         )
+        .child(widget_button(app, window))
         .child(widget_bar(window, has_announcement))
 }
 
@@ -121,36 +123,54 @@ fn action_note(app: &App) -> El {
         )
 }
 
-/// The bar that folds out at the top right: announcement, show and other widgets.
-fn widget_bar(window: &Window, has_announcement: bool) -> El {
-    if !window.is("widgets") {
-        return div("widget-bar absolute top-0 right-[13px] z-2 bg-card-background rounded-b-[5px]").child(
-            // Without the first row of the picture, a grey line that would lie below the title bar.
-            div("group/item flex pt-px cursor-pointer")
-                .child(div("w-[20px] h-[15px] bg-[url('/channel/widgetBar_Stretch.png')] bg-position-[0_-1px] group-hover/item:bg-position-[-20px_-1px]"))
-                .click(|app, _| app.win().set("widgets", 1)),
-        );
+/// How many seconds the bar takes to come down.
+const WIDGETS_SLIDE: f64 = 0.5;
+
+fn open_widgets(app: &mut App, is_open: bool) {
+    let now = (app.now * 1000.0) as i64;
+    let window = app.win();
+    if window.is("widgets") != is_open {
+        window.set("widgets", i64::from(is_open));
+        window.set("widgets-since", now);
     }
+}
+
+/// Lets the bar at the top right come down. Hidden once the open bar covers it, or its shadow would show beside the one of the bar.
+fn widget_button(app: &App, window: &Window) -> El {
+    let is_covered = window.is("widgets") && app.now >= window.get("widgets-since") as f64 / 1000.0 + WIDGETS_SLIDE;
+    div("widget-bar absolute top-0 right-[13px] z-2 bg-card-background rounded-b-[5px]").class_if(is_covered, "invisible").child(
+        // Without the first row of the picture, a grey line that would lie below the title bar.
+        div("group/item flex pt-px cursor-pointer")
+            .child(div("w-[20px] h-[15px] bg-[url('/channel/widgetBar_Stretch.png')] bg-position-[0_-1px] group-hover/item:bg-position-[-20px_-1px]"))
+            .click(|app, _| open_widgets(app, true)),
+    )
+}
+
+/// The bar itself, over the page or behind the title bar: announcement, show and other widgets.
+fn widget_bar(window: &Window, has_announcement: bool) -> El {
+    let is_open = window.is("widgets");
     let button = |picture: &'static str, label: &str, is_on: bool| {
         div("widget-bar-item group/item")
             .class_if(is_on, "selected")
-            .child(div("w-[12px] h-[12px]").class(picture).class(if is_on { "bg-position-[-24px_0]" } else { "bg-position-[0_0] group-hover/item:bg-position-[-12px_0]" }))
+            .child(div("w-[12px] h-[12px]").class(picture).class(if is_on { "bg-position-[-24px_0]" } else { "bg-position-[0_0]" }).class("group-hover/item:bg-position-[-12px_0]"))
             .text(t(label))
     };
     let line = || div("w-[2px] h-[16px] bg-[url('/channel/widgetbar_spliter.png')] bg-no-repeat");
-    div("widget-bar absolute top-0 right-[13px] z-2 flex items-center min-w-[305px] bg-card-background rounded-b-[5px]")
+    div("widget-bar absolute top-0 right-[13px] z-2 flex items-center min-w-[305px] bg-card-background rounded-b-[5px] transition-transform duration-500 ease-linear")
+        .class(if is_open { "translate-y-[0%]" } else { "translate-y-[-130%]" })
         .child(button("bg-[url('/channel/widgetbar_bullet.png')]", "announcement", has_announcement).class("min-w-[100px]").click(|app, _| {
             app.win().toggle("announcement-hidden");
-            app.win().set("widgets", 0);
+            open_widgets(app, false);
         }))
         .child(line())
         .child(button("bg-[url('/channel/widgetbar_rcshow.png')]", "send-flower", false))
         .child(line())
         .child(button("bg-[url('/channel/widgetbar_more.png')]", "more", false).click(|app, _| {
-            app.win().set("widgets", 0);
+            open_widgets(app, false);
             app.open(Popup::ServerApp);
         }))
-        .outside(|app, _| app.win().set("widgets", 0))
+        // Escape closes what listens to a press beside it, so a closed bar must not.
+        .when(is_open, |el| el.outside(|app, _| open_widgets(app, false)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -207,7 +227,7 @@ const ARROW: &str = "w-[9px] h-[7px] bg-[url('/channel/triangle.png')]";
 const NARROW: f32 = 850.0;
 
 fn toolbar(app: &App, window: &Window) -> El {
-    let is_moderator = app.store.current_server().permission >= CHANNEL_MOD;
+    let is_moderator = app.store.level_in(app.store.channel) >= CHANNEL_MOD;
     let is_mixing = app.mixing_in.is_some();
     let recording = app.recording_since.map(|since| time::duration((app.now - since) as i64));
     let recorder = if recording.is_some() {
@@ -225,7 +245,7 @@ fn toolbar(app: &App, window: &Window) -> El {
             div("flex flex-[1_0_195px] items-center justify-end min-w-max")
                 .child(
                     div("flex gap-[5px] items-center h-[24px] px-[5px] text-text-color-quaternary whitespace-nowrap cursor-pointer")
-                        .child(div("w-[18px] h-[18px] bg-[url('/channel/music_bkg.png')]").class(if is_mixing { "bg-position-[-18px_0]" } else { "bg-position-[0_0]" }))
+                        .child(div("w-[18px] h-[18px] bg-[url('/channel/music_bkg.png')]").bg_pos(if is_mixing { -18.0 * mixing_step(app.now) as f32 } else { 0.0 }, 0.0))
                         .text(t("mixing"))
                         .title(t(if is_mixing { "mixing-on" } else { "mixing-off" }))
                         .click(|app, _| app.toggle_mixing()),
@@ -258,6 +278,14 @@ fn toolbar(app: &App, window: &Window) -> El {
         )
 }
 
+/// The bars beside "mixing" rise and fall once a second: which of the pictures 1 to 14 shows now.
+fn mixing_step(now: f64) -> u32 {
+    let step = (now.fract() / MIXING_FRAME).round() as u32;
+    if step <= 13 { 1 + step } else { 27_u32.saturating_sub(step).max(1) }
+}
+
+pub const MIXING_FRAME: f64 = 0.038;
+
 /// The page of the settings with the microphone.
 const VOICE_SETTINGS: i64 = 2;
 
@@ -272,7 +300,10 @@ fn voice_mode_button(app: &App, window: &Window) -> El {
                 .click(|app, _| app.win().toggle("voice-mode")),
         )
         .when(window.is("voice-mode"), |el| {
-            el.child(div("absolute bottom-full left-0 z-10000 pb-[8px]").child(voice_mode_menu(app)).outside(|app, _| app.win().set("voice-mode", 0)))
+            el.child(div("absolute bottom-full left-0 z-10000 pb-[8px]").child(voice_mode_menu(app)).outside(|app, _| {
+                app.win().set("voice-mode", 0);
+                app.switching = None;
+            }))
         })
 }
 
@@ -280,7 +311,10 @@ fn voice_mode_button(app: &App, window: &Window) -> El {
 fn voice_mode_menu(app: &App) -> El {
     let channel = app.store.current_channel();
     let id = channel.id;
-    let is_queue = channel.voice_mode == VoiceMode::Queue;
+    let channel_mode = channel.voice_mode;
+    let is_queue = channel_mode == VoiceMode::Queue;
+    // Until the service answers.
+    let is_switching = app.switching == Some((id, channel_mode));
     let choice = |mode: VoiceMode| {
         let is_chosen = channel.voice_mode == mode;
         let picture = div("radio mr-[5px] bg-[url('/channel/icon_radiobox_styleview.png')]!").class_if(is_chosen, "checked");
@@ -288,12 +322,18 @@ fn voice_mode_menu(app: &App) -> El {
             .class(if is_chosen { "text-text-color-secondary bg-voice-mode-selected" } else { "text-floating-note" })
             .child(picture)
             .text(t(mode.key()))
-            .click(move |app, _| app.store.change_channel(id, |channel| channel.voice_mode = mode))
+            .when(!is_chosen, |el| {
+                el.click(move |app, _| {
+                    app.store.change_channel(id, |channel| channel.voice_mode = mode);
+                    app.switching = Some((id, channel_mode));
+                })
+            })
     };
     let button = |label: &str, is_on: bool, act: fn(&mut App)| {
         div("button min-w-0 h-[24px] px-[14px]").class_if(is_on, "pressed").text(t(label)).when(is_queue, |el| el.click(move |app, _| act(app)))
     };
-    div(FLOATING_BOX).class("min-w-[210px] h-[136px] gap-px px-px pt-[6px]").children([VoiceMode::Free, VoiceMode::Admin, VoiceMode::Queue].map(choice)).child(
+    let modes = [VoiceMode::Free, VoiceMode::Admin, VoiceMode::Queue].map(choice);
+    let content = div("flex flex-col gap-px px-px pt-[6px]").class_if(is_switching, "pointer-events-none").children(modes).child(
         div("flex shrink-0 gap-[5px] pr-[10px] pl-[24px] mt-[5px]")
             .class_if(!is_queue, "disabled")
             .child(button("forbid-queue", channel.forbid_queue, |app| {
@@ -301,7 +341,11 @@ fn voice_mode_menu(app: &App) -> El {
                 app.store.change_channel(id, |channel| channel.forbid_queue = !channel.forbid_queue);
             }))
             .child(button("control-queue", app.store.is_queue_controlled, |app| app.store.control_queue())),
-    )
+    );
+    div(FLOATING_BOX).class("relative min-w-[210px] h-[136px]").child(content).when(is_switching, |el| {
+        let picture = div("absolute top-[5px] left-[140px] w-[16px] h-[16px] bg-[url('/loading_small.gif')]");
+        el.child(div("absolute inset-0 bg-card-background/60").child(picture))
+    })
 }
 
 fn mic_button(app: &App) -> El {
@@ -309,7 +353,7 @@ fn mic_button(app: &App) -> El {
     let place = app.store.queue_position();
     let is_taken = place == Some(0);
     let is_queuing = place.is_some_and(|place| place > 0);
-    let is_moderator = app.store.current_server().permission >= CHANNEL_MOD;
+    let is_moderator = app.store.level_in(channel.id) >= CHANNEL_MOD;
     let has_menu = channel.voice_mode == VoiceMode::Queue && (is_moderator || place.is_some());
     let (kind, arrow, label) = if is_taken {
         ("speaking", "bg-position-[-22px_0]", t("mic-taken"))
@@ -398,7 +442,11 @@ fn volume(app: &App, setting: &'static str, icon: Icon, place: &'static str) -> 
         div("volume-box absolute -left-[4px] z-10000 hidden flex-col items-center justify-between w-[28px] h-[136px] pt-[4px] pb-[2px] group-hover/volume:flex")
             .class(place)
             .child(volume_slider(value, move |app, share| app.settings.set(setting, (share * 100.0).round() as i64)))
-            .child(picture().click(move |app, _| app.toggle_muted(setting))),
+            .child(picture().click(move |app, _| app.toggle_muted(setting)).wheel(move |app, steps| {
+                let volume = app.settings.get(setting) + 4 * i64::from(steps);
+                app.settings.set(setting, volume.clamp(0, 100));
+                app.save_soon();
+            })),
     )
 }
 
@@ -470,6 +518,85 @@ mod tests {
             _ => None,
         });
         width - ends.fold(0.0, f32::max)
+    }
+
+    /// The page of a voice group; `events` happen one after the other.
+    fn page(app: &mut App, ctx: &Context, events: Vec<eframe::egui::Event>) -> Vec<Shape> {
+        app.main_size = vec2(1080.0, 720.0);
+        let mut shapes = Vec::new();
+        for event in events.into_iter().map(Some).chain([None]) {
+            app.now += 0.1;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, app.main_size)), time: Some(app.now), events: event.into_iter().collect(), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| app.show(ui, 0));
+            output.textures_delta.clear();
+            shapes = output.shapes.into_iter().map(|shape| shape.shape).collect();
+        }
+        shapes
+    }
+
+    /// Where a text stands.
+    fn place_of(shapes: &[Shape], wanted: &str) -> Option<Rect> {
+        shapes.iter().find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == wanted => Some(text.galley.rect.translate(text.pos.to_vec2())),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_wheel_changes_the_volume_only_on_the_lower_picture() {
+        use eframe::egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.enter_server(1);
+        app.settings.set("speakerVolume", 50);
+        let shapes = page(&mut app, &ctx, vec![]);
+        let label = place_of(&shapes, &t("mixing")).expect("the toolbar");
+        // The two pictures stand right of the text and the line behind it. The box with the slider opens over the speaker.
+        let wheel = |up: f32| Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, up), phase: TouchPhase::Move, source: MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        let speaker = Pos2::new(label.right() + 5.0 + 12.0 + 32.0 + 11.0 + 10.0, 720.0 - 27.0);
+        page(&mut app, &ctx, vec![Event::PointerMoved(speaker), Event::PointerMoved(speaker + vec2(1.0, 0.0)), wheel(1.0)]);
+        assert_eq!(app.settings.get("speakerVolume"), 54);
+        page(&mut app, &ctx, vec![wheel(-1.0), wheel(-30.0)]);
+        assert_eq!(app.settings.get("speakerVolume"), 46, "a fast turn is one step, too");
+        page(&mut app, &ctx, vec![Event::PointerMoved(speaker - vec2(0.0, 60.0)), wheel(1.0)]);
+        assert_eq!(app.settings.get("speakerVolume"), 46, "not on the slider");
+    }
+
+    #[test]
+    fn the_menu_waits_until_the_service_has_changed_the_mode() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.store = crate::data::live::tests::session();
+        let channel = app.store.channel;
+        app.store.receive("channelUpdate", &[serde_json::json!({ "channelId": "c1", "serverId": "s", "update": { "voiceMode": "free" } })]);
+        let waits = |app: &App| app.switching == Some((app.store.channel, app.store.current_channel().voice_mode));
+        app.store.change_channel(channel, |channel| channel.voice_mode = VoiceMode::Queue);
+        app.switching = Some((channel, VoiceMode::Free));
+        assert!(waits(&app));
+        app.store.receive("channelUpdate", &[serde_json::json!({ "channelId": "c1", "serverId": "s", "update": { "voiceMode": "queue" } })]);
+        assert!(!waits(&app));
+    }
+
+    #[test]
+    fn the_bars_beside_mixing_rise_and_fall() {
+        assert_eq!([0.0, 0.01, 0.03, 0.494, 0.532, 0.98].map(|now| mixing_step(5.0 + now)), [1, 1, 2, 14, 13, 1]);
+    }
+
+    #[test]
+    fn the_message_field_grows_with_its_text() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.enter_server(1);
+        let mut end_of_messages = |text: &str| {
+            app.inputs.set("message", text);
+            // It takes its new height in the frame after the one that measured the text.
+            page(&mut app, &ctx, vec![]);
+            let shapes = page(&mut app, &ctx, vec![]);
+            let first = text.lines().next().unwrap_or_default().to_owned();
+            shapes.iter().filter_map(|shape| match shape { Shape::Text(text) if !first.is_empty() && text.galley.text().starts_with(&first) => Some(text.pos.y), _ => None }).last()
+        };
+        let (short, long) = (end_of_messages("one line").unwrap(), end_of_messages(&["a line"; 12].join("\n")).unwrap());
+        assert!(short - long > 60.0, "{short} {long}");
     }
 
     #[test]

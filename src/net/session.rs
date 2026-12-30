@@ -10,7 +10,7 @@ use crate::{
     app::{App, Screen},
     assets,
     audio::Sound,
-    data::{History, Id, Relation, SharedServers, Store, live::{List, Part}, permission, wire},
+    data::{Found, History, Id, Relation, Server, SharedServers, Store, live::{List, Part}, permission, wire},
     i18n,
     keys::Keys,
     popups::{DialogKind, Popup},
@@ -26,8 +26,8 @@ const READ_SERVER_SECONDS: f64 = 70.0;
 const NEWS_SECONDS: f64 = 600.0;
 /// The App waits this long after a lost connection before it says so.
 const OFFLINE_SECONDS: f64 = 30.0;
-/// A search starts when nothing was typed for this long.
-const SEARCH_DELAY: f64 = 0.3;
+/// The pause between two searches while the user types.
+const SEARCH_PAUSE: f64 = 0.5;
 
 /// The messages with which the service refuses to let the user into a voice group.
 const REFUSALS: [&str; 7] = [
@@ -243,6 +243,7 @@ impl App {
             }
             "error" => {
                 let failure = Failure::from_body(first["status"].as_u64().unwrap_or(500) as u16, first);
+                self.switching = None;
                 self.refuse_entry(&failure.message);
                 self.show_failure(&failure);
             }
@@ -636,35 +637,62 @@ impl App {
 
     // Searching
 
-    pub fn search_servers(&mut self) {
-        if self.store.is_live() {
-            self.search_at = Some(self.now + SEARCH_DELAY);
-        }
-    }
-
-    /// Looks for voice groups with what is typed in the search field; with `is_entering` the one with that number is entered.
-    pub fn search_servers_now(&mut self, is_entering: bool) {
-        self.search_at = None;
-        let query = self.inputs.get("home/search").trim().to_owned();
-        if query.is_empty() {
+    /// Looks for voice groups with the typed text, at most twice a second. `is_silent` keeps a failure to itself.
+    pub fn search_servers(&mut self, is_silent: bool) {
+        if self.search_at.is_some() {
             return;
         }
-        self.read("/server/search", vec![("query", query.clone())], move |app, servers| {
-            app.store.set_found(servers);
-            if is_entering {
-                app.enter_number(&query);
-            }
-        });
+        let query = self.inputs.get("home/search").to_owned();
+        if query.trim().is_empty() {
+            self.store.found = Found::default();
+            return;
+        }
+        self.search_at = Some(self.now + SEARCH_PAUSE);
+        self.searched = query.clone();
+        let Some(live) = &self.store.live else {
+            let text = query.to_lowercase();
+            let is_own = |server: &Server| server.is_recent || server.is_favorite || server.permission > permission::GUEST;
+            let fits = self.store.servers.iter().filter(|server| server.name.to_lowercase().contains(&text) || server.display_id.contains(&text));
+            let results = fits.map(|server| (server.id, [server.display_id.clone(), String::new()], is_own(server))).collect();
+            self.store.found = Found::new(&query, results);
+            return;
+        };
+        live.link.get("/server/search", vec![("query", query.clone())], move |app, answer| app.show_found_servers(&query, answer, is_silent));
     }
 
-    /// Enters the voice group with this number, if the App knows it.
-    pub fn enter_number(&mut self, number: &str) -> bool {
-        let id = self.store.servers.iter().find(|server| server.display_id == number).map(|server| server.id);
-        if let Some(id) = id {
-            self.inputs.set("home/search", "");
-            self.join_server(id);
+    fn show_found_servers(&mut self, query: &str, answer: Result<Value, Failure>, is_silent: bool) {
+        // The user has typed something else since.
+        if self.inputs.get("home/search") != query {
+            return;
         }
-        id.is_some()
+        self.store.found = Found::default();
+        match answer {
+            Ok(servers) => self.store.set_found(query, servers),
+            Err(failure) if failure.is_session() => self.end_session(Some(&failure)),
+            Err(failure) if !is_silent => self.show_failure(&failure),
+            Err(_) => {}
+        }
+    }
+
+    /// The pause after a search is over: looks for what was typed since.
+    pub fn search_again(&mut self) {
+        self.search_at = None;
+        if self.inputs.get("home/search") != self.searched {
+            self.search_servers(false);
+        }
+    }
+
+    pub fn end_search(&mut self) {
+        self.inputs.set("home/search", "");
+        self.store.found = Found::default();
+    }
+
+    /// Enters a voice group that was found. The text stays.
+    pub fn enter_found(&mut self, id: Id) {
+        if self.joining.is_none() && self.store.server != Some(id) {
+            self.join_server(id);
+            self.store.found = Found::default();
+        }
     }
 
     /// Looks for a user to add as a friend; the window stays open when there is none.
@@ -856,12 +884,12 @@ mod tests {
         #[track_caller]
         fn enter(&mut self, number: &str) {
             self.wait("the own voice groups", |app| !app.store.servers.is_empty());
-            if !self.app.store.servers.iter().any(|server| server.display_id == number) {
-                self.app.inputs.set("home/search", number);
-                self.app.search_servers_now(false);
-            }
-            self.wait("the voice group", |app| app.store.servers.iter().any(|server| server.display_id == number));
-            assert!(self.app.enter_number(number));
+            self.wait("the last search", |app| app.search_at.is_none_or(|at| at < app.now));
+            self.app.search_at = None;
+            self.app.inputs.set("home/search", number);
+            self.app.search_servers(false);
+            self.wait("the voice group", |app| app.store.found.exact.is_some());
+            self.app.enter_found(self.app.store.found.exact.unwrap());
             self.wait("being in the voice group", |app| app.screen == Screen::Server && app.joining.is_none() && app.store.channel_by_id(app.store.channel).is_some() && !app.store.members.is_empty());
         }
 
@@ -1048,6 +1076,41 @@ mod tests {
         assert!(!has_ended());
         hear(&mut app, "userUpdate", json!({ "update": { "currentServerId": null, "currentChannelId": null } }));
         assert!(has_ended());
+    }
+
+    #[test]
+    fn a_search_begins_at_once_and_again_after_a_pause() {
+        let ctx = Context::default();
+        let mut app = signed_in();
+        app.news_at = 1e9;
+        app.now = 1.0;
+        let mut kind = |text: &str, now: f64| {
+            app.now = now;
+            app.inputs.set("home/search", text);
+            app.search_servers(false);
+            crate::views::tick(&mut app, &ctx);
+            asked(&app).len()
+        };
+        assert_eq!(kind("7", 1.0), 1);
+        assert_eq!(kind("77", 1.2), 0);
+        assert_eq!(kind("77", 1.6), 1, "what was typed during the pause");
+        assert_eq!(kind("77", 2.2), 0, "nothing new");
+        assert_eq!(kind("", 3.0), 0);
+        // Results for something else are not shown, and a failure is told.
+        let found = |id: &str| json!([{ "serverId": id, "displayId": id }]);
+        app.inputs.set("home/search", "77");
+        app.show_found_servers("7", Ok(found("7")), false);
+        assert!(app.store.found.is_empty());
+        app.show_found_servers("77", Ok(found("77")), false);
+        let id = app.store.found.exact.expect("the voice group 77");
+        for (is_silent, dialogs) in [(true, 0), (false, 1)] {
+            app.show_found_servers("77", Err(Failure::no_answer("message:request-timeout")), is_silent);
+            assert_eq!((app.popups().count(), app.store.found.is_empty()), (dialogs, true));
+        }
+        // Entering keeps the text.
+        app.show_found_servers("77", Ok(found("77")), false);
+        app.enter_found(id);
+        assert!(app.joining.is_some() && app.store.found.is_empty() && app.inputs.get("home/search") == "77");
     }
 
     #[test]
@@ -1426,7 +1489,8 @@ mod tests {
 
         // Searching by name, favourites
         b.app.inputs.set("home/search", "QA測試群2");
-        b.app.search_servers_now(false);
+        b.app.search_at = None;
+        b.app.search_servers(false);
         b.wait("what was found", |app| app.store.servers.iter().filter(|server| server.name.starts_with("QA測試群2")).count() > 1);
         let was = b.app.store.current_server().is_favorite;
         for wanted in [!was, was] {

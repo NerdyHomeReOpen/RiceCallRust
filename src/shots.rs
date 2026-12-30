@@ -408,7 +408,7 @@ impl Shooter {
             // What the App's picture of a search shows.
             "found" => {
                 self.app.inputs.set("home/search", "2631");
-                self.app.store.found = vec![91, 92, 93];
+                self.app.store.found = crate::data::Found { query: "2631".into(), exact: Some(91), own: Vec::new(), others: vec![92, 93] };
                 self.app.store.servers.extend(crate::data::sample::found());
             }
             "favorite" => self.app.store.favorite_added_at = Some(crate::data::time::now_ms()),

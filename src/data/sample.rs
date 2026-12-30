@@ -69,7 +69,7 @@ fn servers() -> Vec<Server> {
         (15, "QA測試群15", TOGETHER),
     ];
     // Another number, because some of them are in the lists of the user, too.
-    servers.extend(recommended.map(|(id, name, slogan)| Server { id: 1000 + id, is_recommended: true, is_official: id >= 14, ..server(id, name, slogan) }));
+    servers.extend(recommended.map(|(id, name, slogan)| Server { id: 1000 + id, is_official: id >= 14, ..server(id, name, slogan) }));
     servers
 }
 
@@ -114,6 +114,7 @@ fn message(member: &Member, content: &str) -> Message {
         sender: Some(Sender { id: user.id, name: user.name.clone(), gender: user.gender, permission: *permission, vip: user.vip }),
         content: content.into(),
         at: AT,
+        about: None,
     }
 }
 
@@ -255,7 +256,7 @@ pub fn store() -> Store {
 
     let applicant = |id: Id, name: &str| User { display_id: format!("account{}", id - 301), signature: "這是一行簽名，看看它的位置 https://example.com/a".into(), vip: 5, ..user(id, name, 12) };
     let (first, second) = (applicant(301, "申請人甲"), applicant(302, "名字非常長的一位申請人名字非常長的一位申請人"));
-    let announcement = |title: &str, days: i64| Announcement { title: title.into(), image: String::new(), content: String::new(), category: "update".into(), at: AT - days * 24 * HOUR };
+    let announcement = |title: &str, days: i64| Announcement { id: days, title: title.into(), image: String::new(), content: String::new(), category: "update".into(), at: AT - days * 24 * HOUR };
 
     Store {
         user: me,
@@ -276,6 +277,7 @@ pub fn store() -> Store {
         invitations: vec![Invitation { server: 1, description: "歡迎".into(), at: AT }, Invitation { server: 2, description: "歡迎".into(), at: AT - 6000 }],
         announcements: vec![announcement("更新公告", 1), announcement("活動公告", 2)],
         servers: servers(),
+        recommended: [9, 5, 13, 6, 11, 10, 12, 14, 15].map(|id| 1000 + id).to_vec(),
         server: Some(3),
         channel: 2,
         channels: channels(),

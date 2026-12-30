@@ -113,12 +113,12 @@ fn servers() -> Vec<Server> {
         ("音樂製作人", "90210", "編曲、混音、錄音", 42),
     ];
     for (index, (name, display_id, slogan, online)) in recommended.into_iter().enumerate() {
-        servers.push(Server { is_recommended: true, ..server(20 + index as Id, name, display_id, slogan, online) });
+        servers.push(server(20 + index as Id, name, display_id, slogan, online));
     }
     for (index, (name, display_id, slogan, online)) in
         [("RiceCall 官方群", "10000", "官方公告與意見回饋", 532), ("RiceCall 客服中心", "10001", "使用問題請到這裡", 75)].into_iter().enumerate()
     {
-        servers.push(Server { is_recommended: true, is_official: true, is_verified: true, ..server(40 + index as Id, name, display_id, slogan, online) });
+        servers.push(Server { is_official: true, is_verified: true, ..server(40 + index as Id, name, display_id, slogan, online) });
     }
     servers
 }
@@ -217,11 +217,12 @@ fn message(member: &Member, content: &str, at: i64) -> Message {
         }),
         content: content.into(),
         at,
+        about: None,
     }
 }
 
 fn notice(kind: MessageKind, content: &str, at: i64) -> Message {
-    Message { kind, sender: None, content: content.into(), at }
+    Message { kind, sender: None, content: content.into(), at, about: None }
 }
 
 fn device(name: &str) -> Device {
@@ -293,6 +294,7 @@ pub fn store() -> Store {
     ];
 
     let announcement = |title: &str, category: &str, days: i64, content: &str| Announcement {
+        id: days + 1,
         title: title.into(),
         image: String::new(),
         content: content.into(),
@@ -334,6 +336,7 @@ pub fn store() -> Store {
         ],
         announcements,
         servers: servers(),
+        recommended: (20..27).chain(40..42).collect(),
         channel: 1,
         channels: channels(),
         member_applications: vec![

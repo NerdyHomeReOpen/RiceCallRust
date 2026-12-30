@@ -298,8 +298,12 @@ impl Store {
     }
 
     /// Keeps the answer to a search.
-    pub fn set_found(&mut self, entries: Value) {
-        self.found = self.put_named(entries);
+    pub fn set_found(&mut self, query: &str, entries: Value) {
+        let texts: Vec<[String; 2]> = entries.as_array().into_iter().flatten().map(|entry| ["displayId", "specialId"].map(|name| entry[name].as_str().unwrap_or_default().to_owned())).collect();
+        let ids = self.put_named(entries);
+        let Some(live) = &self.live else { return };
+        let results = ids.iter().zip(texts).map(|(id, numbers)| (*id, numbers, live.find(Servers, live.ids.name(*id)).is_some())).collect();
+        self.found = Found::new(query, results);
     }
 
     /// Someone who was found or who wrote, but is in none of the lists.
@@ -468,7 +472,10 @@ impl Store {
                 self.activities = entries.iter().map(|entry| wire::activity(ids, entry)).collect();
                 self.activities.sort_by_key(|activity| std::cmp::Reverse(activity.at));
             }
-            Announcements => self.announcements = entries.iter().map(wire::announcement).collect(),
+            Announcements => {
+                self.announcements = entries.iter().map(wire::announcement).collect();
+                self.announcements.sort_by_key(|announcement| std::cmp::Reverse(announcement.at));
+            }
             Notifications => self.notices = entries.iter().map(wire::system_notice).collect(),
             Invitations => {
                 self.invitations = entries.iter().map(|entry| wire::invitation(ids, entry)).collect();
@@ -495,7 +502,7 @@ impl Store {
         for other in live.lists.get(&OtherServers).unwrap_or(&empty) {
             let other = wire::server(ids, other);
             match self.servers.iter_mut().find(|server| server.id == other.id) {
-                Some(server) => (server.is_recommended, server.is_official, server.online) = (other.is_recommended, other.is_official, other.online),
+                Some(server) => (server.is_official, server.online) = (other.is_official, other.online),
                 None => self.servers.push(other),
             }
         }
@@ -621,11 +628,12 @@ pub mod tests {
     #[test]
     fn what_the_service_found_is_shown_as_it_is() {
         let mut store = session();
-        store.set_found(json!([{ "serverId": "s", "name": "S" }, { "serverId": "t", "name": "T" }]));
-        let names = |found: Vec<&Server>| found.iter().map(|server| server.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(store.found_servers("no name has this")), ["S", "T"]);
-        store.set_found(json!([]));
-        assert!(store.found_servers("s").is_empty());
+        let server = |id: &str, number: &str, special: &str| json!({ "serverId": id, "name": id, "displayId": number, "specialId": special });
+        store.set_found("77", json!([server("s", "1", ""), server("a", "5", ""), server("b", "1770", ""), server("c", "3", "77")]));
+        let [s, a, b, c] = ["s", "a", "b", "c"].map(|name| id(&mut store, name));
+        assert_eq!(store.found, Found { query: "77".into(), exact: Some(c), own: vec![s], others: vec![b, a] });
+        store.set_found("77", json!([]));
+        assert!(store.found.is_empty());
     }
 
     #[test]
@@ -681,6 +689,19 @@ pub mod tests {
         let question = store.ask_for(Part::Of(Servers));
         assert!(store.answer(Part::Of(Servers), question, json!([{ "serverId": "t", "name": "T" }])));
         assert_eq!((store.current_server().name.as_str(), store.servers.len()), ("S", 2));
+    }
+
+    #[test]
+    fn recommendations_keep_their_order_and_the_newest_announcement_is_the_first() {
+        let mut store = session();
+        store.set_recommended(json!([{ "serverId": "t", "tags": "", "online": 5 }, { "serverId": "s", "tags": "official", "online": 7 }]));
+        let ids = ["t", "s"].map(|name| id(&mut store, name));
+        assert_eq!(store.recommended, ids);
+        assert!(store.current_server().is_official && store.current_server().online == 7);
+        store.set_recommended(json!([{ "serverId": "t", "tags": "" }]));
+        assert_eq!(store.recommended, ids[..1]);
+        store.set_list(Announcements, json!([{ "announcementId": 1, "publishedAt": 1000 }, { "announcementId": 2, "publishedAt": 5000 }]));
+        assert_eq!(store.announcements.iter().map(|announcement| announcement.id).collect::<Vec<_>>(), [2, 1]);
     }
 
     #[test]

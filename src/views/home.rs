@@ -19,37 +19,43 @@ const SLIDE: &str = "relative flex flex-col items-center justify-center shrink-0
 
 pub fn view(app: &App, window: &Window) -> El {
     let is_personal = window.is("home-personal");
-    let servers = |is_shown: fn(&&Server) -> bool| app.store.servers.iter().filter(is_shown);
+    let own = |is_shown: fn(&&Server) -> bool| app.store.servers.iter().filter(is_shown).collect::<Vec<_>>();
+    let recommended = |is_official: bool| app.store.recommended.iter().filter_map(|id| app.store.server_by_id(*id)).filter(|server| server.is_official == is_official).collect::<Vec<_>>();
+    let recent = || {
+        let mut servers = own(|server| server.is_recent);
+        servers.sort_by_key(|server| std::cmp::Reverse(server.last_visit));
+        servers
+    };
     let page = if is_personal {
         div(PAGE)
             .key("personal")
-            .child(server_list(window, "recent-servers", false, servers(|server| server.is_recent)))
-            .child(server_list(window, "my-servers", false, servers(|server| server.permission > permission::GUEST)))
-            .child(server_list(window, "favorited-servers", false, servers(|server| server.is_favorite)))
+            .child(server_list(window, "recent-servers", false, recent()))
+            .child(server_list(window, "my-servers", false, own(|server| server.permission > permission::GUEST)))
+            .child(server_list(window, "favorited-servers", false, own(|server| server.is_favorite)))
     } else {
         div(PAGE)
             .key("home")
             .child(div("w-full max-w-[808px]").child(banner(app, window)))
-            .child(server_list(window, "recommend-server", true, servers(|server| server.is_recommended && !server.is_official)))
-            .child(server_list(window, "official-server", true, servers(|server| server.is_official)))
+            .child(server_list(window, "recommend-server", true, recommended(false)))
+            .child(server_list(window, "official-server", true, recommended(true)))
     };
     div("relative flex flex-1 flex-col w-full min-w-0 min-h-0")
-        .child(header(app, window, is_personal))
+        .child(header(app, is_personal))
         .child(div("flex flex-1 min-h-0").child(page))
-        .when(window.is("announcement"), |el| match app.store.announcements.get(window.get("announcement") as usize - 1) {
+        .when(window.is("announcement"), |el| match app.store.announcements.iter().find(|announcement| announcement.id == window.get("announcement")) {
             Some(announcement) => el.child(announcement_view(announcement)),
             None => el,
         })
 }
 
-fn header(app: &App, window: &Window, is_personal: bool) -> El {
+fn header(app: &App, is_personal: bool) -> El {
     let step = "group flex shrink-0 items-center justify-center w-[25px] h-[25px] cursor-pointer";
     let arrow = "w-[16px] h-[16px] bg-position-[0_0] group-hover:bg-position-[-16px_0] group-active:bg-position-[-32px_0]";
     let (icon, label) = if is_personal { ("back.png", "back") } else { ("icon_person.png", "personal-exclusive") };
     div("top-bar shrink-0 items-center h-[36px] min-h-[36px] px-[5px]")
         .child(div(step).child(div(arrow).bg_image("icon_left_arrow.png")))
         .child(div(step).class("-ml-[2px]").child(div(arrow).bg_image("icon_right_arrow.png")))
-        .child(search_bar(app, window))
+        .child(search_bar(app))
         .child(
             div("flex flex-1 items-center justify-center").child(
                 div("home-tab")
@@ -74,22 +80,21 @@ fn header(app: &App, window: &Window, is_personal: bool) -> El {
         )
 }
 
-fn search_bar(app: &App, window: &Window) -> El {
-    let text = app.inputs.get("home/search").trim().to_lowercase();
-    let found: Vec<&Server> = if text.is_empty() || window.is("search-hidden") { Vec::new() } else { app.store.found_servers(&text) };
-    let exact = found.iter().copied().find(|server| server.display_id == text);
-    let is_own = |server: &Server| server.is_recent || server.is_favorite || server.permission > permission::GUEST;
-    let rest = |own: bool| -> Vec<&Server> { found.iter().copied().filter(|s| s.display_id != text && is_own(s) == own).collect() };
+fn search_bar(app: &App) -> El {
+    let text = app.inputs.get("home/search").trim();
+    let found = &app.store.found;
+    let servers = |ids: &[crate::data::Id]| -> Vec<&Server> { ids.iter().filter_map(|id| app.store.server_by_id(*id)).collect() };
+    let exact = found.exact.and_then(|id| app.store.server_by_id(id));
     let quick = exact.map(|server| {
         div("")
-            .child(div("mb-[4px] px-[9px] py-[8px] leading-[16px] text-text-color-secondary bg-floating-selected").text(tf("quick-enter-server", &[&text])))
+            .child(div("mb-[4px] px-[9px] py-[8px] leading-[16px] text-text-color-secondary bg-floating-selected").text(tf("quick-enter-server", &[&found.query])))
             .child(search_result(server))
     });
     let group = |key: &str, servers: Vec<&Server>| {
         let title = div("h-[32px] mt-px mb-[4px] px-[9px] leading-[32px] truncate text-text-color-secondary").text(t(key));
         (!servers.is_empty()).then(|| div("").child(title).children(servers.into_iter().map(search_result)))
     };
-    let groups = [quick, group("personal-exclusive", rest(true)), group("related-search", rest(false))].into_iter().flatten().enumerate();
+    let groups = [quick, group("personal-exclusive", servers(&found.own)), group("related-search", servers(&found.others))].into_iter().flatten().enumerate();
     div("server-search-box")
         .child(
             div("flex-1 min-w-0")
@@ -99,14 +104,12 @@ fn search_bar(app: &App, window: &Window) -> El {
                     input("home/search", "block w-0 min-w-full h-[20px] px-[3px] text-text-server-search")
                         .placeholder(t("search-server-placeholder"))
                         .hint_color("text-server-search")
-                        .change(|app, _| {
-                            app.win().set("search-hidden", 0);
-                            app.search_servers();
-                        })
+                        .change(|app, _| app.search_servers(false))
+                        // Closing the dialog about a failure can bring the focus back, and it would open again.
+                        .focus(|app, _| app.search_servers(true))
                         .enter(|app, _| {
-                            let text = app.inputs.get("home/search").trim().to_owned();
-                            if !app.enter_number(&text) && app.store.is_live() {
-                                app.search_servers_now(true);
+                            if let Some(id) = app.store.found.exact {
+                                app.enter_found(id);
                             }
                         }),
                 ),
@@ -114,7 +117,7 @@ fn search_bar(app: &App, window: &Window) -> El {
         .child(if text.is_empty() {
             div("w-[16px] h-[16px] bg-[url('/icon_search.png')] bg-position-[0_0]")
         } else {
-            div("w-[13px] h-[13px] cursor-pointer bg-[url('/channel/searchCancel.png')] bg-position-[0_0] hover:bg-position-[-13px_0]").click(|app, _| app.inputs.set("home/search", ""))
+            div("w-[13px] h-[13px] cursor-pointer bg-[url('/channel/searchCancel.png')] bg-position-[0_0] hover:bg-position-[-13px_0]").click(|app, _| app.end_search())
         })
         .when(!found.is_empty(), |el| {
             el.child(
@@ -125,7 +128,7 @@ fn search_bar(app: &App, window: &Window) -> El {
         })
         .outside(|app, _| {
             if !app.inputs.get("home/search").is_empty() {
-                app.inputs.set("home/search", "");
+                app.end_search();
             }
         })
 }
@@ -141,10 +144,7 @@ fn search_result(server: &Server) -> El {
                     .child(div("truncate").text(server.display_id.clone())),
             ),
         )
-        .click(move |app, _| {
-            app.inputs.set("home/search", "");
-            app.join_server(id);
-        })
+        .click(move |app, _| app.enter_found(id))
 }
 
 /// Which slide shows now. It moves on by itself; choosing one starts the time again.
@@ -166,16 +166,19 @@ fn banner(app: &App, window: &Window) -> El {
     let current = slide(app, window);
     // Without the edges of the page and the scrollbar; the banner is a third as high as wide.
     let width = (app.main_size.x - 22.0).min(MAX_WIDTH);
-    let arrow = "absolute top-1/2 z-10 items-center justify-center w-[30px] h-[30px] text-[10px] text-text-inverse cursor-pointer bg-overlay-control rounded-[10px] hover:bg-overlay-control-hover hidden group-hover:flex";
+    // They come in from the sides while the pointer is over the banner.
+    let arrow = "absolute top-1/2 z-10 flex items-center justify-center w-[30px] h-[30px] text-[10px] text-text-inverse cursor-pointer bg-overlay-control rounded-[10px] hover:bg-overlay-control-hover \
+                 transition-transform duration-200 group-hover:transform-[translateX(0px)]";
     let empty = || div(SLIDE).child(image("ricecall_logo.png", "h-[80px]"));
     let slides: Vec<El> = if count == 0 {
         vec![empty()]
     } else {
-        let show = |(index, announcement): (usize, &Announcement)| {
+        let show = |announcement: &Announcement| {
+            let id = announcement.id;
             let slide = if announcement.image.is_empty() { empty().text(announcement.title.clone()) } else { div(SLIDE).child(poster(&announcement.image)) };
-            slide.click(move |app, _| app.win().set("announcement", index as i64 + 1))
+            slide.click(move |app, _| app.win().set("announcement", id))
         };
-        app.store.announcements.iter().enumerate().map(show).collect()
+        app.store.announcements.iter().map(show).collect()
     };
     div("group relative flex overflow-hidden rounded-[5px] hover:shadow-soft")
         .h(width / 3.0)
@@ -186,14 +189,13 @@ fn banner(app: &App, window: &Window) -> El {
                     .class(if index == current { "w-[16px] bg-text-inverse shadow-soft" } else { "w-[8px] bg-overlay-control hover:bg-overlay-control-hover" })
                     .click(move |app, _| show_slide(app, index))
             })))
-            .child(div(arrow).class("left-[10px]").text("◀").click(move |app, _| show_slide(app, (current + count - 1) % count)))
-            .child(div(arrow).class("right-[10px]").text("▶").click(move |app, _| show_slide(app, (current + 1) % count)))
+            .child(div(arrow).class("left-[10px] transform-[translateX(-100px)]").text("◀").click(move |app, _| show_slide(app, (current + count - 1) % count)))
+            .child(div(arrow).class("right-[10px] transform-[translateX(100px)]").text("▶").click(move |app, _| show_slide(app, (current + 1) % count)))
         })
 }
 
-fn server_list<'a>(window: &Window, title: &'static str, is_public: bool, servers: impl Iterator<Item = &'a Server>) -> El {
+fn server_list(window: &Window, title: &'static str, is_public: bool, servers: Vec<&Server>) -> El {
     const FOLDED: usize = 6;
-    let servers: Vec<&Server> = servers.collect();
     let is_expanded = window.is(title);
     let shown = if is_expanded { servers.len() } else { servers.len().min(FOLDED) };
     div("flex shrink-0 flex-col gap-[10px] items-center w-full max-w-[808px]")
@@ -230,24 +232,24 @@ fn card(server: &Server, is_public: bool) -> El {
         )
         .click(move |app, _| app.join_server(id))
         .menu(move |app, event| {
-            let menu = card_menu(app, id);
+            let menu = card_menu(app, id, is_public);
             app.win().menu = Some(Menu::at_pointer(event, menu));
         })
 }
 
-fn card_menu(app: &App, id: crate::data::Id) -> Vec<super::menu::Item> {
+fn card_menu(app: &App, id: crate::data::Id, is_public: bool) -> Vec<super::menu::Item> {
     let Some(server) = app.store.server_by_id(id) else { return Vec::new() };
     let is_member = (permission::MEMBER..permission::SERVER_OWNER).contains(&server.permission);
     Items::default()
         .add(item("join-server", move |app, _: &Event| app.join_server(id)))
         .add(item("view-server-info", move |app, _| app.open(Popup::ServerSetting(id))))
         .add_if(
-            !server.is_recommended,
+            !is_public,
             item(if server.is_favorite { "unfavorite" } else { "favorite" }, move |app, _| toggle_favorite(app, id))
                 .icon(if server.is_favorite { "channel/icon_uncollect.png" } else { "channel/icon_collect.png" }),
         )
-        .add_if(is_member, item("terminate-self-membership", move |app, _| app.open(Popup::terminate_self(id))))
-        .add_if(!server.is_recommended, planned("remove-server-from-list"))
+        .add_if(is_member && !is_public, item("terminate-self-membership", move |app, _| app.open(Popup::terminate_self(id))))
+        .add_if(!is_public, planned("remove-server-from-list"))
         .build()
 }
 
@@ -265,7 +267,8 @@ fn announcement_view(announcement: &Announcement) -> El {
         "update" => "text-badge-update bg-badge-update-bg border-badge-update",
         "system" => "text-badge-system bg-badge-system-bg border-badge-system",
         "event" => "text-badge-event bg-badge-event-bg border-badge-event",
-        _ => "text-badge-general bg-badge-general-bg border-badge-general",
+        "general" => "text-badge-general bg-badge-general-bg border-badge-general",
+        _ => "text-text-color-quaternary bg-hover border-border",
     };
     let close = |app: &mut App, _: &Event| app.win().set("announcement", 0);
     div("fixed top-0 left-0 z-1000 flex items-center justify-center w-full h-full bg-overlay-backdrop")

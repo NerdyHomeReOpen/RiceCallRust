@@ -133,6 +133,8 @@ pub struct Computed {
     pub z: i32,
     pub sticky: bool,
     pub translate: [Len; 2],
+    /// How many seconds a new `translate` takes, and whether that goes evenly.
+    pub slides: Option<(f32, bool)>,
     pub rotate: f32,
     /// One turn a second.
     pub spin: bool,
@@ -168,6 +170,7 @@ impl Default for Computed {
             z: 0,
             sticky: false,
             translate: [Len::default(); 2],
+            slides: None,
             rotate: 0.0,
             spin: false,
             gray: false,
@@ -312,7 +315,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
 /// Classes that need no translation: animations, resets, and names the App only uses as markers.
 fn is_ignored(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
-        "transition", "duration-", "ease-", "animate-", "content-[", "appearance-", "outline-", "will-change", "backdrop-", "snap-", "touch-", "aria-",
+        "transition", "animate-", "content-[", "appearance-", "outline-", "will-change", "backdrop-", "snap-", "touch-", "aria-",
         "select-", "align-", "no-underline", "scroll-smooth", "box-border", "resize-none", "whitespace-pre-wrap", "wrap-", "group",
         "pointer-events-auto",
     ];
@@ -657,6 +660,9 @@ fn utility(name: &str) -> Option<(u8, Apply)> {
     }
     if let Some(value) = name.strip_prefix("border") {
         return border(value);
+    }
+    if let Some(seconds) = name.strip_prefix("duration-").and_then(|value| value.parse::<f32>().ok()).map(|value| value / 1000.0) {
+        return boxed(0, move |c| c.slides = Some((seconds, c.slides.is_some_and(|(_, is_linear)| is_linear))));
     }
 
     // Text
@@ -1028,6 +1034,8 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
             c.gradient = Some(vec![theme::color("select-gradient-end"), theme::color("select-gradient-mid"), theme::color("select-gradient-start")]);
         },
         "animate-spin" => |c| c.spin = true,
+        "transition-transform" => |c| c.slides = Some(c.slides.unwrap_or((0.15, false))),
+        "ease-linear" => |c| c.slides = Some((c.slides.map_or(0.15, |(seconds, _)| seconds), true)),
         "grayscale" => |c| c.gray = true,
         "pointer-events-none" => |c| c.ignore_pointer = true,
         "cursor-pointer" => |c| c.cursor = Some(CursorIcon::PointingHand),

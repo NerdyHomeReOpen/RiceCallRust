@@ -218,6 +218,8 @@ pub struct Dom {
     pressed: Vec<Id>,
     dragging: Option<Id>,
     scroll: HashMap<Id, Vec2>,
+    /// Elements that slide, or did, see `transition-transform`.
+    slides: HashMap<Id, Slide>,
     /// The element that has to come into the middle of its list, and lists that are on their way to an offset.
     wanted: Option<&'static str>,
     ways: HashMap<Id, f32>,
@@ -233,11 +235,30 @@ pub struct Dom {
     pub places: Vec<Place>,
 }
 
+/// The way of an element to another place.
+#[derive(Clone, Copy)]
+struct Slide {
+    from: Vec2,
+    to: Vec2,
+    since: f64,
+    seconds: f64,
+}
+
+impl Slide {
+    /// How much of the way is behind it, from 0 to 1.
+    fn progress(&self, now: f64, is_linear: bool) -> f32 {
+        let part = ((now - self.since) / self.seconds.max(0.001)).clamp(0.0, 1.0) as f32;
+        if is_linear { part } else { part * part * (3.0 - 2.0 * part) }
+    }
+}
+
 /// How far a text field is scrolled, and how far it can be.
 #[derive(Clone, Copy, Default)]
 struct Area {
     scroll: f32,
     scroll_max: f32,
+    /// How high its text is.
+    height: f32,
 }
 
 /// The time the pointer rests on an element before its tooltip appears.
@@ -301,6 +322,8 @@ struct Node {
     end: Option<&'static str>,
     scroll_x: Option<f32>,
     mark: Option<&'static str>,
+    /// For a text field with several lines, the height of its text in the last frame.
+    text_height: f32,
     ellipsis: bool,
     max_lines: Option<usize>,
     anchor: Option<Anchor>,
@@ -353,6 +376,23 @@ impl Dom {
     /// Whether the user sees the end of a list that has this name.
     pub fn is_near_end(&self, name: &str) -> bool {
         self.ends.get(name).is_none_or(|end| end.is_near)
+    }
+
+    /// Where an element is on its way to `to`. It is there at once when it is new.
+    fn slide(&mut self, ctx: &Context, id: Id, to: Vec2, seconds: f64, is_linear: bool) -> Vec2 {
+        let now = ctx.input(|i| i.time);
+        let slide = self.slides.entry(id).or_insert(Slide { from: to, to, since: now, seconds });
+        let progress = slide.progress(now, is_linear);
+        let place = slide.from + (slide.to - slide.from) * progress;
+        if slide.to != to {
+            // Halfway back takes half the time.
+            let part = if slide.from == to { f64::from(progress) } else { 1.0 };
+            *slide = Slide { from: place, to, since: now, seconds: seconds * part };
+        }
+        if place != to {
+            ctx.request_repaint();
+        }
+        place
     }
 
     /// Scrolls the element with this mark into the middle of its list, with an animation.
@@ -558,6 +598,7 @@ impl Dom {
             end: el.end,
             scroll_x: el.scroll_x,
             mark: el.mark,
+            text_height: self.areas.get(&id).map_or(0.0, |area| area.height),
             ellipsis: false,
             max_lines: None,
             anchor: el.anchor,
@@ -640,7 +681,10 @@ impl Dom {
             };
             let size = vec2(layout.size.width, layout.size.height);
             let [x, y] = tree.nodes[index].style.translate;
-            let shift = vec2(x.px + x.percent * size.x, y.px + y.percent * size.y);
+            let mut shift = vec2(x.px + x.percent * size.x, y.px + y.percent * size.y);
+            if let Some((seconds, is_linear)) = tree.nodes[index].style.slides {
+                shift = self.slide(ctx, tree.nodes[index].id, shift, f64::from(seconds), is_linear);
+            }
             let mut min = origin + vec2(layout.location.x, layout.location.y) + shift;
             if let Some(anchor) = tree.nodes[index].anchor {
                 min = match anchor {
@@ -791,6 +835,15 @@ impl Dom {
         let pos = pos.unwrap_or_default();
         let event = |node: &Node| Event { ctx: ctx.clone(), pos, rect: node.rect, before: Rect::NOTHING, is_hover: false };
         let ids: Vec<Id> = hit.iter().map(|&i| nodes[i].id).collect();
+
+        let turns = |event: &egui::Event| if let egui::Event::MouseWheel { delta, .. } = event { if delta.y > 0.0 { 1 } else if delta.y < 0.0 { -1 } else { 0 } } else { 0 };
+        let steps: i32 = ctx.input(|i| i.events.iter().map(turns).sum());
+        if steps != 0
+            && let Some(&index) = hit.iter().find(|&&i| nodes[i].on.wheel.is_some())
+            && let Some(act) = nodes[index].on.wheel.take()
+        {
+            acts.push((Box::new(move |app, _| act(app, steps)), event(&nodes[index])));
+        }
 
         // Scrolling
         if wheel != Vec2::ZERO {
@@ -1028,7 +1081,11 @@ impl Dom {
                 let spec = spec.clone();
                 let result = edit(ui, node, &spec, content, self.scroll.remove(&node.id).map(|scroll| scroll.y), inputs);
                 if spec.multiline {
-                    self.areas.insert(node.id, result.area);
+                    let old = self.areas.insert(node.id, result.area);
+                    if old.is_none_or(|old| old.height != result.area.height) {
+                        // The field may take another height.
+                        ctx.request_repaint();
+                    }
                 }
                 if result.has_focus {
                     let mut up = Some(index);
@@ -1039,6 +1096,9 @@ impl Dom {
                 }
                 let node = &mut tree.nodes[index];
                 let event = Event { ctx: ctx.clone(), pos: node.rect.left_bottom(), rect: node.rect, before: Rect::NOTHING, is_hover: false };
+                if result.has_focus && !self.focus.contains(&node.id) && let Some(act) = node.on.focus.take() {
+                    acts.push((act, event.clone()));
+                }
                 if !result.has_focus && self.focus.contains(&node.id) && let Some(blur) = node.on.blur.take() {
                     acts.push((blur, event.clone()));
                 }
@@ -1211,8 +1271,10 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Optio
 
     // The scrollbar of a long text takes room from the lines.
     let mut room = content.size();
-    if spec.multiline && layouter(ui, &*buffer, room.x).size().y + line.offset().max(0.0) > room.y + 0.5 {
+    let mut height = if spec.multiline { layouter(ui, &*buffer, room.x).size().y + line.offset().max(0.0) } else { 0.0 };
+    if height > room.y + 0.5 {
         room.x -= SCROLLBAR;
+        height = layouter(ui, &*buffer, room.x).size().y + line.offset().max(0.0);
     }
     let builder = UiBuilder::new().max_rect(place).id_salt(node.id);
     let mut result = EditResult { area: Area::default(), has_focus: false, changed: false, entered: false };
@@ -1244,7 +1306,7 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Optio
                 ui.add(edit.min_size(room - vec2(0.0, line.offset().max(0.0))))
             });
             let scroll_max = (output.content_size.y - output.inner_rect.height()).max(0.0);
-            result.area = Area { scroll: output.state.clamped_offset().y.min(scroll_max), scroll_max };
+            result.area = Area { scroll: output.state.clamped_offset().y.min(scroll_max), scroll_max, height };
             output.inner
         } else {
             ui.put(place.translate(vec2(0.0, line.offset())), edit)
@@ -1332,6 +1394,7 @@ fn add_pseudo(tree: &mut Tree, parent: usize, id: Id, style: Computed, inherited
         end: None,
         scroll_x: None,
         mark: None,
+        text_height: 0.0,
         ellipsis: false,
         max_lines: None,
         anchor: None,
@@ -1417,7 +1480,7 @@ fn measure(ctx: &Context, node: &Node, known: taffy::Size<Option<f32>>, availabl
                 _ => natural,
             }
         }
-        Kind::Input(spec) => vec2(if is_min { 0.0 } else { 150.0 }, if spec.multiline { 30.0 } else { 15.0 }),
+        Kind::Input(spec) => vec2(if is_min { 0.0 } else { 150.0 }, if spec.multiline { node.text_height } else { 15.0 }),
         _ => Vec2::ZERO,
     };
     taffy::Size { width: known.width.unwrap_or(size.x), height: known.height.unwrap_or(size.y) }
@@ -1935,6 +1998,25 @@ mod tests {
         assert_eq!(show(&mut dom, 20), 360.0);
         dom.reveal("me");
         assert_eq!(show(&mut dom, 49), 900.0, "not beyond the end");
+    }
+
+    #[test]
+    fn a_bar_slides_to_its_new_place() {
+        let (ctx, mut dom) = (Context::default(), Dom::default());
+        let mut top = |now: f64, is_open: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), time: Some(now), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let bar = div("h-[20px] bg-[#ff0000] transition-transform duration-500 ease-linear").class(if is_open { "translate-y-[0%]" } else { "translate-y-[-100%]" });
+                dom.show(ui, vec![div("pt-[50px]").child(bar)], &mut Inputs::default());
+            });
+            output.textures_delta.clear();
+            let tops = output.shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = &shape.shape { Some(rect.rect.top()) } else { None });
+            tops.last().unwrap()
+        };
+        assert_eq!(top(0.0, false), 30.0, "at first it is where it belongs");
+        assert_eq!([top(1.0, true), top(1.25, true), top(1.5, true), top(3.0, true)], [30.0, 40.0, 50.0, 50.0]);
+        assert_eq!([top(4.0, false), top(4.25, false)], [50.0, 40.0]);
+        assert_eq!([top(4.25, true), top(4.375, true), top(4.5, true)], [40.0, 45.0, 50.0], "it turns around where it is, and the way back is as long");
     }
 
     #[test]

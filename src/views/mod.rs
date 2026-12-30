@@ -114,7 +114,7 @@ fn header(app: &App) -> El {
             div("flex self-end min-w-0 mr-auto")
                 .child(tab(app, Screen::Home, t("home")))
                 .child(tab(app, Screen::Friends, t("friends")))
-                .when(app.store.server.is_some(), |el| el.child(tab(app, Screen::Server, app.store.current_server().name))),
+                .when(app.store.server.is_some() && (app.entered.is_some() || !app.store.is_live()), |el| el.child(tab(app, Screen::Server, app.store.current_server().name))),
         )
         .child(
             div("flex shrink-0 gap-[6px] items-center")
@@ -288,6 +288,9 @@ pub fn tick(app: &mut App, ctx: &Context) {
         }
         is_due
     };
+    if app.mixing_in.is_some() && app.screen == Screen::Server {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(channel::MIXING_FRAME));
+    }
     if app.recording_since.is_some() {
         // Its length is shown.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -312,7 +315,7 @@ pub fn tick(app: &mut App, ctx: &Context) {
         app.load_news();
     }
     if app.search_at.is_some_and(wait) {
-        app.search_servers_now(false);
+        app.search_again();
     }
     if app.store.action_ends_at.is_some_and(|at| wait(now + (at - crate::data::time::now()) as f64)) {
         app.store.action_ends_at = None;

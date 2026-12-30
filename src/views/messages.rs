@@ -101,7 +101,13 @@ fn notice(message: &Message, is_channel: bool) -> El {
         _ => "channel/NT_NOTIFY.png",
     };
     let look = if is_channel { "shrink-0 min-w-0 pt-[4px] pl-[10px] text-text-message-prompt" } else { "shrink-0 min-w-0" };
-    div(look).child(markdown::prompt(&message.content, icon, is_channel))
+    let about = message.about;
+    div(look).child(markdown::prompt(&message.content, icon, is_channel)).menu(move |app, event| {
+        if let Some(id) = about {
+            let items = vec![item("view-profile", move |app: &mut App, _: &Event| app.open(Popup::UserInfo(id)))];
+            app.win().menu = Some(Menu::at_pointer(event, items));
+        }
+    })
 }
 
 fn sender_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
