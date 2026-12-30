@@ -966,6 +966,26 @@ mod tests {
     }
 
     #[test]
+    fn a_message_has_a_size_only_when_the_user_chose_one() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.enter_server(1);
+        app.close_popups();
+        let mut written = |choice: Option<f32>| {
+            if choice.is_some() {
+                app.inputs.change_look("message", |look| look.size = choice);
+            }
+            app.inputs.focus("message");
+            frame(&mut app, &ctx, 0, vec![]);
+            frame(&mut app, &ctx, 0, vec![egui::Event::Text("hi".to_owned())]);
+            crate::text::rich::to_html(&app.inputs.rich("message"))
+        };
+        let first = written(None);
+        assert!(first.contains("hi") && !first.contains("font-size"), "{first}");
+        assert!(written(Some(12.0)).contains("font-size: 12px"));
+    }
+
+    #[test]
     fn escape_closes_a_menu_and_does_nothing_else_then() {
         let ctx = Context::default();
         let mut app = App::new(&ctx);

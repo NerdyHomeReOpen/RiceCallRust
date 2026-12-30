@@ -30,9 +30,9 @@ use menu::{Items, Menu, item, submenu};
 
 pub const WEBSITE: &str = "https://ricecall.com";
 
-/// How messages look until the user chooses something else.
+/// How messages look until the user chooses something else. Without a size they are as large as the reader wants all texts to be.
 pub const MESSAGE_LOOK: Look =
-    Look { size: Some(12.0), color: Some(Color32::BLACK), font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
+    Look { size: None, color: Some(Color32::BLACK), font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
 
 /// The buttons of a title bar: a normal, a hovered and a pressed picture side by side.
 pub const MINIMIZE: &str = "shrink-0 w-[20px] h-[20px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-20px_0] active:bg-position-[-40px_0] bg-[url('/Button_Minsize.png')]";
