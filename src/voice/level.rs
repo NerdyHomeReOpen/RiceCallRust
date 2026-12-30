@@ -31,6 +31,13 @@ impl Meter {
         (self.squares.iter().sum::<f32>() / WINDOW as f32).sqrt()
     }
 
+    /// Whether there is something to hear. A rest of the decoder is not: single moments in silence that are one step of a byte away from it.
+    /// Of a real sound, however soft, about every second moment is, which makes it more than twice as loud as this.
+    pub fn is_heard(&self) -> bool {
+        const REST: f32 = 0.002;
+        self.loudness() > REST
+    }
+
     /// The loudness for the bar of the microphone, from -1 to 100.
     pub fn percent(&self) -> i32 {
         ((self.loudness() / 0.5 * 100.0).round() as i32 - 1).min(100)
@@ -45,6 +52,20 @@ pub fn step(percent: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a lost connection the decoder gives such a rest for some seconds while the other one is silent.
+    #[test]
+    fn what_a_decoder_leaves_in_silence_is_not_a_voice() {
+        const STEP: f32 = 1.0 / 32_768.0;
+        let mut meter = Meter::default();
+        let rest: Vec<[f32; 2]> = (0..WINDOW).map(|place| if place % 480 < 5 { [-2.0 * STEP; 2] } else { [0.0; 2] }).collect();
+        meter.add(&rest);
+        assert!(meter.loudness() > 0.0 && !meter.is_heard());
+        // The softest sound that goes up and down.
+        let soft: Vec<[f32; 2]> = (0..WINDOW).map(|place| [if place % 100 < 50 { STEP } else { -STEP }; 2]).collect();
+        meter.add(&soft);
+        assert!(meter.is_heard());
+    }
 
     fn tone(loudness: f32) -> Meter {
         let mut meter = Meter::default();

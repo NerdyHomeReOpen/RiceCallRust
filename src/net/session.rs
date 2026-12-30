@@ -1387,9 +1387,10 @@ mod tests {
         a.wait("that the other one may write", |app| !app.store.member(b_id).unwrap().is_text_muted);
         // A channel on the top level is a category, which has administrators but no moderators.
         a.app.store.set_permission(a.app.here(), b_id, CHANNEL_ADMIN, true, a.app.store.channel);
-        b.wait("being an administrator of the channel", |app| app.store.current_server().permission == CHANNEL_ADMIN);
+        b.wait("being an administrator of the channel", |app| app.store.level_in(app.store.channel) == CHANNEL_ADMIN);
+        assert_eq!(b.app.store.current_server().permission, MEMBER, "only in this channel");
         a.app.store.set_permission(a.app.here(), b_id, CHANNEL_ADMIN, false, a.app.store.channel);
-        b.wait("being a member again", |app| app.store.current_server().permission == MEMBER);
+        b.wait("being a member again", |app| app.store.level_in(app.store.channel) == MEMBER);
         a.app.store.set_nickname(a.app.here(), b_id, None);
         b.wait("no nickname", |app| app.store.member(app.store.user.id).is_some_and(|member| member.nickname.is_none()));
 
@@ -1757,7 +1758,7 @@ mod tests {
         let mut person = Person { app, start: Instant::now() };
         person.wait("the answer", |app| app.popups().next().is_some());
         person.app.popups().for_each(|(_, popup)| println!("text: {:?}", popup.dialog_text()));
-        assert!(person.app.screen == Screen::Login && person.says("example.com"));
+        assert!(person.app.screen == Screen::Register && person.says("example.com"), "the login page waits until the user has read it");
     }
 
     /// Finds the melody in what was heard: where it starts, how alike it is and how many notes are the same.
@@ -1964,6 +1965,104 @@ mod tests {
         }
         println!("has the microphone: {}", a.app.store.has_microphone());
         reaches(&mut a, &mut b, "after everything was lost");
+    }
+
+    /// `cargo test both_voices -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`: everything is lost for a while, and both hear each
+    /// other again, also when one of them has put the microphone down. After a minute the service takes them out of the voice group; then they are on
+    /// the home page, like in the App, and hear each other when they have entered again.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn both_voices_come_back() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (middle, detour) = (Middleman::start(), Detour::start());
+        let mut a = Person::sign_in_at(one, &middle.address());
+        let mut b = Person::sign_in_at(two, &middle.address());
+        let sounds = [a.talk(&[]), b.talk(&[])];
+        let names = [&a, &b].map(|person| person.app.store.user.name.clone());
+
+        let enter_and_speak = |a: &mut Person, b: &mut Person| {
+            a.enter(&group());
+            make_channels(a);
+            b.enter(&group());
+            for person in [&mut *a, &mut *b] {
+                let channel = person.app.channel_named("聊天");
+                person.app.store.enter_channel(channel, None);
+                person.wait("the channel", |app| app.store.channel == channel);
+            }
+            for person in [a, b] {
+                person.wait("both people", |app| names.iter().all(|name| app.member_named(name).is_some()));
+                person.app.store.toggle_mic();
+                person.wait("the microphone", |app| app.store.has_microphone());
+            }
+        };
+        // The first one speaks and the second one hears it, or the other way round.
+        let reaches = |a: &mut Person, b: &mut Person, from: usize, when: &str| {
+            for person in [&mut *a, &mut *b] {
+                person.wait_long("the connection for sound", 30, |app| app.voice.round_trip() > 0);
+            }
+            let hearer = if from == 0 { b } else { a };
+            let speaker = hearer.app.member_named(&names[from]).unwrap().user.id;
+            hearer.wait("silence before", |app| !app.is_talking(speaker));
+            sounds[1 - from].heard.as_ref().unwrap().lock().unwrap().clear();
+            let melody = devices::melody(2.0);
+            *sounds[from].says.lock().unwrap() = melody.clone();
+            hearer.wait_long("the voice", 20, |app| app.is_talking(speaker));
+            hearer.wait("silence", |app| !app.is_talking(speaker));
+            let heard = std::mem::take(&mut *sounds[1 - from].heard.as_ref().unwrap().lock().unwrap());
+            let (_, alike, same) = compare(&melody, &heard);
+            println!("{when}, {} is heard: {same} of 16 notes, {:.1} % alike", names[from], alike * 100.0);
+            assert!(same >= 14, "{when}: {same} of 16 notes");
+        };
+        let lose_everything = |a: &mut Person, b: &mut Person, seconds: u64| {
+            detour.cut(true);
+            middle.cut(true);
+            let pass = |a: &mut Person, b: &mut Person, seconds: u64| {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(seconds) {
+                    a.turn();
+                    b.turn();
+                    thread::sleep(Duration::from_millis(5));
+                }
+            };
+            pass(a, b, seconds);
+            assert!(a.app.offline_since.is_some() && b.app.offline_since.is_some(), "nothing was lost");
+            detour.cut(false);
+            middle.cut(false);
+            for person in [&mut *a, &mut *b] {
+                person.wait_long("the connection", 30, |app| app.offline_since.is_none());
+            }
+            // What the service has to say about the time without a connection
+            pass(a, b, 3);
+        };
+        enter_and_speak(&mut a, &mut b);
+        reaches(&mut a, &mut b, 0, "before");
+        reaches(&mut a, &mut b, 1, "before");
+        for seconds in [5, 45] {
+            lose_everything(&mut a, &mut b, seconds);
+            for person in [&a, &b] {
+                assert!(person.app.store.server.is_some() && person.app.store.has_microphone(), "{} lost the place", person.app.store.user.name);
+            }
+            let when = format!("after {seconds} s without a connection");
+            reaches(&mut a, &mut b, 0, &when);
+            reaches(&mut a, &mut b, 1, &when);
+        }
+
+        a.app.store.toggle_mic();
+        a.wait("being without the microphone", |app| !app.store.has_microphone());
+        for seconds in [5, 45] {
+            lose_everything(&mut a, &mut b, seconds);
+            assert!(!a.app.store.has_microphone() && b.app.store.has_microphone());
+            reaches(&mut a, &mut b, 1, &format!("without a microphone, after {seconds} s without a connection"));
+        }
+
+        lose_everything(&mut a, &mut b, 65);
+        for person in [&mut a, &mut b] {
+            person.wait("the home page without a voice", |app| app.store.server.is_none() && app.screen == Screen::Home && app.voice.round_trip() == 0);
+        }
+        enter_and_speak(&mut a, &mut b);
+        reaches(&mut a, &mut b, 0, "in the voice group again after 65 s");
+        reaches(&mut a, &mut b, 1, "in the voice group again after 65 s");
     }
 
     /// `cargo test seldom_said -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`: the bit rate of a channel,

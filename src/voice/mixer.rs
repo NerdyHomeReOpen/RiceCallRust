@@ -67,7 +67,7 @@ impl Mixer {
                 *frame = [frame[0] + heard[0], frame[1] + heard[1]];
             }
             let mut talking = self.shared.talking.lock().unwrap();
-            has_changed |= if talker.meter.loudness() > 0.0 { talking.insert(talker.user.clone()) } else { talking.remove(&talker.user) };
+            has_changed |= if talker.meter.is_heard() { talking.insert(talker.user.clone()) } else { talking.remove(&talker.user) };
         }
         let volume = f32::from_bits(self.shared.speaker_volume.load(Relaxed));
         for frame in out.iter_mut() {
