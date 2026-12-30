@@ -90,6 +90,8 @@ pub struct Window {
     pub picture: Option<String>,
     /// People or lines that are marked in a list of this window.
     pub chosen: Vec<data::Id>,
+    /// Groups in a list of this window that the user closed; all are open when the window opens.
+    pub closed: Vec<data::Id>,
     pub draft: Draft,
     pub tables: HashMap<&'static str, TableState>,
     values: HashMap<&'static str, i64>,
@@ -131,6 +133,13 @@ impl Window {
 
     pub fn set(&mut self, name: &'static str, value: i64) {
         self.values.insert(name, value);
+    }
+
+    pub fn toggle_group(&mut self, group: data::Id) {
+        match self.closed.iter().position(|other| *other == group) {
+            Some(place) => drop(self.closed.remove(place)),
+            None => self.closed.push(group),
+        }
     }
 
     pub fn toggle(&mut self, name: &'static str) {
@@ -685,6 +694,7 @@ impl App {
             Some(popup) => popup.view(self, window),
             None => views::root(self, window),
         }];
+        roots.extend(self.dragged.as_ref().filter(|_| index == 0).and_then(|dragged| dragged.view(self)));
         roots.extend(window.picture.as_ref().map(|address| views::picture_viewer(address, self.main_size)));
         roots.extend(window.menu.as_ref().map(|menu| menu.view(self)));
         roots.extend(window.card.as_ref().and_then(|card| card.view(self)));
@@ -921,6 +931,10 @@ impl eframe::App for App {
         self.main_size = ui.max_rect().size();
         self.follow_window(&ctx, frame);
         self.show(ui, 0);
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            // Released beside every channel.
+            self.dragged = None;
+        }
         self.show_video(&ctx, frame);
         if !self.screen.is_auth() && !self.is_maximized {
             resize_edges(ui, ui.max_rect());

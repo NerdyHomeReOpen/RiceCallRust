@@ -555,13 +555,13 @@ fn invite_friend(app: &App, window: &Window, server: Id) -> El {
     let groups = std::iter::once((None, t("my-friends"))).chain(app.store.friend_groups.iter().map(|group| (Some(group.id), group.name.clone())));
     let friends = groups.flat_map(|(group, name)| {
         let inside: Vec<&&Friend> = listed.iter().filter(|friend| friend.group == group).collect();
-        let fold = format!("invite-{}", group.unwrap_or(0));
-        let is_expanded = !app.collapsed.contains(&fold);
+        let fold = group.unwrap_or(0);
+        let is_expanded = !window.closed.contains(&fold);
         let title = div("flex shrink-0 gap-[6px] items-center h-[27px] px-[5px] pb-px text-text-color-secondary cursor-pointer")
             .child(div("shrink-0 w-[14px] h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
             .child(div("truncate").text(name))
             .child(div("shrink-0 ml-[-3px]").text(format!("({})", inside.len())))
-            .click(move |app, _| app.toggle_collapsed(&fold));
+            .click(move |app, _| app.win().toggle_group(fold));
         let rows = inside.into_iter().filter(|_| is_expanded).map(|friend| row(friend, window.chosen.contains(&friend.user.id)));
         std::iter::once(title).chain(rows).collect::<Vec<_>>()
     });

@@ -144,13 +144,16 @@ fn info(app: &App, window: &Window, server: &Server, is_read_only: bool) -> El {
     let link = format!("{}/join?serverDisplayId={}", views::WEBSITE, server.display_id);
     let (start, end) = link.split_at(link.len().saturating_sub(LINK_END));
     let copied = link.clone();
-    let is_copied = window.is("link-copied");
+    let is_copied = app.now * 1000.0 < window.get("link-copied") as f64;
     let link = div("flex shrink-0 items-center mt-[7px]")
         .child(label("server-link"))
         .child(div("flex min-w-0 px-[3px] leading-[15px] whitespace-nowrap").title(link.clone()).child(div("min-w-0 truncate").text(start)).child(div("shrink-0").text(end)))
         .child(div("link-text shrink-0 px-[3px] ml-[10px] leading-[15px] text-text-popup-link").text(t(if is_copied { "copied" } else { "copy" })).click(move |app, event| {
             event.ctx.copy_text(copied);
-            app.win().set("link-copied", 1);
+            // It says so for two seconds.
+            let until = app.now + 2.0;
+            app.win().set("link-copied", (until * 1000.0) as i64);
+            event.ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }));
     let description = textarea(window.key("description"), "field shrink-0 w-[378px] h-[40px] px-[4px] py-[2px]").class_if(is_read_only, "read-only");
     let founded = app.inputs.get(&window.key("founded-at")).to_owned();

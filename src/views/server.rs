@@ -1,5 +1,7 @@
 //! The left side of the voice-group page: the group, the microphone queue and the channels with their members.
 
+use eframe::egui::{Pos2, Vec2};
+
 use super::{
     channel, friends, home,
     menu::{self, CardKind, Items, Menu, item, planned, separator, show_card, submenu},
@@ -9,7 +11,7 @@ use super::{
 use crate::{
     app::{App, Window},
     data::{Channel, Id, Member, Visibility, VoiceMode, permission::*},
-    dom::{El, div, image},
+    dom::{Anchor, El, Event, div, image},
     i18n::{t, tf},
     popups::Popup,
 };
@@ -255,7 +257,32 @@ fn channel_tab(app: &App, channel: &Channel, depth: Depth) -> El {
     let is_expanded = !app.collapsed.contains(&key);
     let members = app.store.members_in(id);
     let has_user = app.store.channel == id;
-    let is_readonly = channel.visibility == Visibility::Readonly;
+    let select_key = key.clone();
+    let level = app.store.level_in(id);
+    let users = if level >= CHANNEL_MOD { app.store.movable(&members, level) } else { Vec::new() };
+
+    let row = channel_row(app, channel)
+        .class_if(is_inside, "pl-[25px]")
+        .class_if(app.selected == key, "selected")
+        .when(!is_expanded && has_user, |el| el.child(div(MY_PLACE)))
+        .click(move |app, _| app.select(&select_key))
+        .double_click(move |app, _| join_channel(app, id))
+        .drag(move |app, event| drag_members(app, event, users, id, true))
+        .drop(move |app, _| drop_members(app, id))
+        .menu(move |app, event| {
+            let items = channel_menu(app, id);
+            app.win().menu = Some(Menu::at_pointer(event, items));
+        });
+    div("flex shrink-0 flex-col").key(id).child(row).when(is_expanded, |el| {
+        el.children(members.into_iter().map(|member| member_tab(app, member, is_inside)))
+            .children(app.store.channels.iter().filter(|inner| depth == Depth::Top && inner.category == Some(id)).map(|inner| channel_tab(app, inner, Depth::InCategory)))
+    })
+}
+
+/// What a row shows of a channel: the sign that opens and closes it, its name and how many people are in it.
+fn channel_row(app: &App, channel: &Channel) -> El {
+    let key = format!("channel-{}", channel.id);
+    let is_expanded = !app.collapsed.contains(&key);
     // Column and row of the plus and the minus in `channelIcon.png`.
     let (plus, minus) = match channel.visibility {
         _ if channel.is_lobby => ((4, 0), (4, 1)),
@@ -266,36 +293,18 @@ fn channel_tab(app: &App, channel: &Channel, depth: Depth) -> El {
     };
     let (column, row) = if is_expanded { minus } else { plus };
     let limit = if channel.user_limit > 0 { format!("/{}", channel.user_limit) } else { String::new() };
-    let (fold_key, select_key) = (key.clone(), key.clone());
-    let level = app.store.level_in(id);
-    let users = if level >= CHANNEL_MOD { app.store.movable(&members, level) } else { Vec::new() };
-
-    let row = div("channel-item")
-        .class_if(is_inside, "pl-[25px]")
-        .class_if(app.selected == key, "selected")
+    let count = app.store.members_in(channel.id).len();
+    div("channel-item")
         .child(
             div("min-w-[14px] min-h-[14px] cursor-pointer bg-[url('/channel/channelIcon.png')] bg-no-repeat")
                 .bg_pos(-14.0 * column as f32, -14.0 * row as f32)
                 .click(move |app, _| {
-                    app.toggle_collapsed(&fold_key);
-                    app.select(&fold_key);
+                    app.toggle_collapsed(&key);
+                    app.select(&key);
                 }),
         )
         .child(div("truncate").class(if channel.is_reception { "text-text-warning" } else { "text-text-color-secondary" }).text(channel_name(channel)))
-        .when(!is_readonly, |el| el.child(div("shrink-0 ml-[2px] text-text-muted").text(format!("({}{limit})", members.len()))))
-        .when(!is_expanded && has_user, |el| el.child(div(MY_PLACE)))
-        .click(move |app, _| app.select(&select_key))
-        .double_click(move |app, _| join_channel(app, id))
-        .drag(move |app, _| drag_members(app, users, id))
-        .drop(move |app, _| drop_members(app, id))
-        .menu(move |app, event| {
-            let items = channel_menu(app, id);
-            app.win().menu = Some(Menu::at_pointer(event, items));
-        });
-    div("flex shrink-0 flex-col").key(id).child(row).when(is_expanded, |el| {
-        el.children(members.into_iter().map(|member| member_tab(app, member, is_inside)))
-            .children(app.store.channels.iter().filter(|inner| depth == Depth::Top && inner.category == Some(id)).map(|inner| channel_tab(app, inner, Depth::InCategory)))
-    })
+        .when(channel.visibility != Visibility::Readonly, |el| el.child(div("shrink-0 ml-[2px] text-text-muted").text(format!("({count}{limit})"))))
 }
 
 /// The mark at the right end of the row where the user is.
@@ -315,16 +324,38 @@ pub fn join_channel(app: &mut App, id: Id) {
 pub struct Dragged {
     users: Vec<Id>,
     from: Id,
+    /// The row that follows the pointer: that of the channel or of its one member.
+    is_channel: bool,
+    width: f32,
+    /// Its corner, and the pointer as seen from there.
+    place: Pos2,
+    grab: Vec2,
 }
 
-fn drag_members(app: &mut App, users: Vec<Id>, from: Id) {
-    if app.dragged.is_none() && !users.is_empty() {
-        app.dragged = Some(Dragged { users, from });
+impl Dragged {
+    pub fn view(&self, app: &App) -> Option<El> {
+        let row = if self.is_channel { channel_row(app, app.store.channel_by_id(self.from)?) } else { member_row(app, app.store.member(*self.users.first()?)?) };
+        Some(row.class("fixed! z-10000 opacity-70 pointer-events-none").w(self.width).anchor(Anchor::At { pos: self.place, is_right: true, is_down: true }))
     }
 }
 
+fn drag_members(app: &mut App, event: &Event, users: Vec<Id>, from: Id, is_channel: bool) {
+    if let Some(dragged) = &mut app.dragged {
+        dragged.place = event.pos - dragged.grab;
+    } else if !users.is_empty() {
+        let start = event.ctx.input(|i| i.pointer.press_origin()).unwrap_or(event.pos);
+        // Whoever only presses the button does not drag yet.
+        if start.distance(event.pos) > DRAG_BEGINS {
+            let grab = start - event.rect.min;
+            app.dragged = Some(Dragged { users, from, is_channel, width: event.rect.width(), place: event.pos - grab, grab });
+        }
+    }
+}
+
+const DRAG_BEGINS: f32 = 4.0;
+
 fn drop_members(app: &mut App, to: Id) {
-    let Some(Dragged { users, from }) = app.dragged.take() else { return };
+    let Some(Dragged { users, from, .. }) = app.dragged.take() else { return };
     let is_closed = app.store.channel_by_id(to).is_none_or(|channel| channel.visibility == Visibility::Readonly);
     if from != to && !is_closed && app.store.level_in(to) >= CHANNEL_MOD {
         app.open(Popup::move_members(users, to));
@@ -360,11 +391,26 @@ fn member_tab(app: &App, member: &Member, is_inside: bool) -> El {
     let place = member.channel.unwrap_or(0);
     let level = app.store.level_in(place);
     let users = if !is_self && level >= CHANNEL_MOD && member.permission < level { vec![id] } else { Vec::new() };
-    div("channel-item h-[24px]")
-        .class(RAISED)
+    member_row(app, member)
         .key(("member", id))
         .class_if(is_inside, "pl-[25px]")
         .class_if(app.selected == key, "selected")
+        .when(is_self, |el| el.child(div(MY_PLACE)).mark("me"))
+        .click(move |app, _| app.select(&key))
+        .double_click(move |app, _| app.message_to(id))
+        .hover(show_card(CardKind::Member(id)))
+        .drag(move |app, event| drag_members(app, event, users, place, false))
+        .drop(|app, _| app.dragged = None)
+        .menu(move |app, event| {
+            let items = member_menu(app, id);
+            app.win().menu = Some(Menu::at_pointer(event, items));
+        })
+}
+
+/// What a row shows of a member.
+fn member_row(app: &App, member: &Member) -> El {
+    div("channel-item h-[24px]")
+        .class(RAISED)
         .child(
             div("flex shrink-0 -mr-[2px]")
                 .child(div("w-[12px] h-[12px] bg-[url('/channel/audioState.png')] bg-no-repeat").bg_pos(if member.is_text_muted { 0.0 } else { -36.0 }, 0.0))
@@ -375,16 +421,6 @@ fn member_tab(app: &App, member: &Member, is_inside: bool) -> El {
         .child(div("mr-[6px] truncate").class(name_color(member)).text(member.display_name()))
         .child(level_icon(&member.user, false))
         .child(badge_list(&member.user, 5))
-        .when(is_self, |el| el.child(div(MY_PLACE)).mark("me"))
-        .click(move |app, _| app.select(&key))
-        .double_click(move |app, _| app.message_to(id))
-        .hover(show_card(CardKind::Member(id)))
-        .drag(move |app, _| drag_members(app, users, place))
-        .drop(|app, _| app.dragged = None)
-        .menu(move |app, event| {
-            let items = member_menu(app, id);
-            app.win().menu = Some(Menu::at_pointer(event, items));
-        })
 }
 
 /// What the user may do to another member; `hooks/context-menus` of the App decides the same way.
@@ -562,8 +598,13 @@ fn tree_menu(app: &App) -> Vec<menu::Item> {
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::Rect;
+
     use super::*;
-    use crate::dom::Event;
+
+    fn dragged(users: Vec<Id>) -> Dragged {
+        Dragged { users, from: 2, is_channel: false, width: 0.0, place: Pos2::ZERO, grab: Vec2::ZERO }
+    }
 
     fn app() -> App {
         let ctx = eframe::egui::Context::default();
@@ -643,7 +684,7 @@ mod tests {
 
     /// Runs the item with this name.
     fn choose(app: &mut App, items: Vec<menu::Item>, key: &str) {
-        let event = Event { ctx: eframe::egui::Context::default(), pos: Default::default(), rect: eframe::egui::Rect::NOTHING, before: eframe::egui::Rect::NOTHING, is_hover: false };
+        let event = Event { ctx: eframe::egui::Context::default(), pos: Default::default(), rect: Rect::NOTHING, before: Rect::NOTHING, is_hover: false };
         items.iter().find(|item| item.shown() == t(key)).unwrap_or_else(|| panic!("{key}")).run(app, &event);
     }
 
@@ -667,13 +708,35 @@ mod tests {
         assert_eq!(dialog(&app), Some(tf("confirm-move-members-to-channel", &["1"])));
         assert_eq!(app.store.member(202).unwrap().channel, Some(4));
         // The same when they are dragged.
-        app.dragged = Some(Dragged { users: vec![201, 203], from: 2 });
+        app.dragged = Some(dragged(vec![201, 203]));
         drop_members(&mut app, 4);
         assert_eq!(dialog(&app), Some(tf("confirm-move-members-to-channel", &["2"])));
         // Not into the channel where they are.
-        app.dragged = Some(Dragged { users: vec![201], from: 2 });
+        app.dragged = Some(dragged(vec![201]));
         drop_members(&mut app, 2);
         assert_eq!(dialog(&app), Some(tf("confirm-move-members-to-channel", &["2"])));
+    }
+
+    #[test]
+    fn a_dragged_row_follows_the_pointer() {
+        use eframe::egui::{Event as Input, PointerButton, RawInput, pos2, vec2};
+        let mut app = app();
+        let ctx = eframe::egui::Context::default();
+        let mut drag = |at: Pos2, is_first: bool| {
+            let press = Input::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() };
+            let events = if is_first { vec![Input::PointerMoved(at), press] } else { vec![Input::PointerMoved(at)] };
+            let mut output = ctx.run_ui(RawInput { events, ..Default::default() }, |_| {
+                let event = Event { ctx: ctx.clone(), pos: at, rect: Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 24.0)), before: Rect::NOTHING, is_hover: false };
+                drag_members(&mut app, &event, vec![201], 2, false);
+            });
+            output.textures_delta.clear();
+            app.dragged.as_ref().map(|dragged| (dragged.place, dragged.width))
+        };
+        assert_eq!(drag(pos2(30.0, 30.0), true), None);
+        assert_eq!(drag(pos2(32.0, 31.0), false), None, "only a trembling hand");
+        assert_eq!(drag(pos2(50.0, 60.0), false), Some((pos2(30.0, 50.0), 200.0)));
+        assert_eq!(drag(pos2(15.0, 90.0), false), Some((pos2(-5.0, 80.0), 200.0)));
+        assert!(app.dragged.as_ref().unwrap().view(&app).is_some());
     }
 
     #[test]

@@ -161,20 +161,13 @@ fn contacts(app: &App, window: &Window, selected: Option<Id>) -> El {
 const MY_FRIENDS: Id = 0;
 const BLOCKED: Id = Id::MAX;
 
-/// All groups are open when the window opens; `window.chosen` has those that the user closed since.
 fn contact_group(window: &Window, group: Id, name: String, friends: Vec<&Friend>, selected: Option<Id>) -> El {
-    let is_expanded = !window.chosen.contains(&group);
+    let is_expanded = !window.closed.contains(&group);
     let head = div("friend-item flex gap-[2px] items-center h-[25px] px-[5px] cursor-pointer")
         .child(div("shrink-0 w-[14px] h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
         .child(div("min-w-0 truncate").text(name))
         .child(div("").text(format!("({})", friends.len())))
-        .click(move |app, _| {
-            let closed = &mut app.win().chosen;
-            match closed.iter().position(|other| *other == group) {
-                Some(place) => drop(closed.remove(place)),
-                None => closed.push(group),
-            }
-        });
+        .click(move |app, _| app.win().toggle_group(group));
     let rows = friends.into_iter().map(|friend| {
         let id = friend.user.id;
         div("friend-item flex gap-[4px] items-center h-[32px] pr-[5px] pl-[43px] cursor-pointer")
