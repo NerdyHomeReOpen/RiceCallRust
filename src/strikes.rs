@@ -49,6 +49,19 @@ impl Picture {
         Self { width: bounds.width() as usize, pixels, left: bounds.x0 as f32, top: -bounds.y0 as f32 }
     }
 
+    /// Moves each row to the right, the higher ones farther, like the outlines that Windows slants.
+    fn slanted(self) -> Self {
+        let rows: Vec<&[u8]> = self.pixels.chunks(self.width).collect();
+        let steps: Vec<f32> = (0..rows.len()).map(|row| ((self.top - row as f32 - 0.5) * SLOPES[0] - 1.0 / 3.0).round()).collect();
+        let (last, first) = (steps.first().copied().unwrap_or(0.0), steps.last().copied().unwrap_or(0.0));
+        let width = self.width + (last - first) as usize;
+        let mut pixels = vec![0; width * rows.len()];
+        for ((row, step), line) in rows.iter().zip(&steps).zip(pixels.chunks_mut(width)) {
+            line[(step - first) as usize..][..row.len()].copy_from_slice(row);
+        }
+        Self { width, pixels, left: self.left + first, ..self }
+    }
+
     /// Draws every pixel a second time beside itself.
     fn bold(self) -> Self {
         let mut pixels = Vec::new();
@@ -82,11 +95,15 @@ pub fn draw(font: &[u8], index: u32, c: char, size: f32, missing: Missing) -> Op
     };
     let (mut picture, mut advance_px) = match found {
         Some(found) if !missing.slant => found,
-        _ if is_whole || missing.bold || missing.slant => {
-            let (picture, advance) = outline(&font, glyph, size, missing, edges)?;
-            let whole = found.map_or(advance.round(), |(_, advance)| advance);
-            (picture, if is_whole { whole } else { advance })
-        }
+        found if is_whole || missing.bold || missing.slant => match (outline(&font, glyph, size, missing, edges), found) {
+            (Some((picture, advance)), found) => {
+                let whole = found.map_or(advance.round(), |(_, advance)| advance);
+                (picture, if is_whole { whole } else { advance })
+            }
+            // A few outlines cannot be read.
+            (None, Some((picture, advance))) => (picture.slanted(), advance),
+            (None, None) => return None,
+        },
         _ => return None,
     };
     if missing.bold && !strikes.is_empty() {
@@ -100,6 +117,17 @@ pub fn draw(font: &[u8], index: u32, c: char, size: f32, missing: Missing) -> Op
         is_color: false,
     };
     Some(RasterizedGlyph { bitmap, advance_px })
+}
+
+/// The width of a character when the font has an outline for it that cannot be read. Windows is less strict than what reads fonts here.
+pub fn broken_width(font: &[u8], index: u32, c: char, size: f32) -> Option<f32> {
+    let font = FontRef::from_index(font, index).ok()?;
+    let (glyph, usual) = (font.charmap().map(c)?, LocationRef::default());
+    let outline = font.outline_glyphs().get(glyph)?;
+    let is_broken = outline.draw(DrawSettings::unhinted(Size::new(size), usual), &mut Pen(BezPath::new())).is_err();
+    let units = f32::from(font.metrics(Size::unscaled(), usual).units_per_em);
+    let advance = font.glyph_metrics(Size::unscaled(), usual).advance_width(glyph)?;
+    is_broken.then(|| (advance * size / units).round())
 }
 
 /// Whether Chrome wants characters as wide as whole pixels at this size. It does so in the whole range of sizes for which a font asks for steps
@@ -290,6 +318,11 @@ fn inside(lines: &[[Point; 2]], y: f64) -> Vec<(f64, f64)> {
     parts
 }
 
+#[cfg(test)]
+pub fn has_whole_widths_at(font: &[u8], index: u32, size: f32) -> bool {
+    FontRef::from_index(font, index).is_ok_and(|font| has_whole_widths(&font, size))
+}
+
 /// For which sizes a font wants steps, gray or both, the sizes of its pictures, and the sizes with whole widths.
 #[cfg(test)]
 pub fn rules(font: &[u8], index: u32) -> String {
@@ -333,6 +366,11 @@ mod tests {
     }
 
     fn make_font(has_pictures: bool, name: &str) -> Vec<u8> {
+        make_font_with(has_pictures, name, false)
+    }
+
+    /// `is_broken`: the outlines of 米 and 飯 are cut off.
+    fn make_font_with(has_pictures: bool, name: &str, is_broken: bool) -> Vec<u8> {
         let words = |words: &[u16]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>();
         let longs = |longs: &[u32]| longs.iter().flat_map(|long| long.to_be_bytes()).collect::<Vec<u8>>();
         // 1000 units are as high as a line. The first glyph stands for all characters that are missing.
@@ -350,7 +388,7 @@ mod tests {
         let bar = [words(&[1, 250, 0, 500, 750, 3, 0]), vec![1; 4], words(&[250, 250, 0, 0u16.wrapping_sub(250)]), words(&[0, 0, 750, 0])].concat();
         // Places in pairs of bytes: only the fifth glyph has an outline.
         let end = bar.len() as u16 / 2;
-        let loca = words(&[0, 0, 0, 0, 0, end, end]);
+        let (bar, loca) = if is_broken { (bar[..14].repeat(2), words(&[0, 0, 7, 7, 7, 14, 14])) } else { (bar, words(&[0, 0, 0, 0, 0, end, end])) };
         let groups = [(' ', 3), ('a', 2), ('國', 5), ('米', 1), ('飯', 4)].map(|(c, glyph)| longs(&[c.into(), c.into(), glyph])).concat();
         let cmap = [words(&[0, 1, 3, 10]), longs(&[12]), words(&[12, 0]), longs(&[16 + 60, 0, 5]), groups].concat();
         // One size with one group of pictures, for the glyphs 1 to 3.
@@ -404,6 +442,23 @@ mod tests {
             _ => '?',
         };
         image.pixels().chunks(image.width()).map(|row| row.iter().map(sign).collect()).collect()
+    }
+
+    /// The ")" of MingLiU on Windows is like that.
+    #[test]
+    fn a_character_with_a_broken_outline_is_not_lost() {
+        let font = make_font_with(true, "Rice", true);
+        assert_eq!(['米', '飯'].map(|c| broken_width(&font, 0, c, 18.0)), [Some(18.0), Some(18.0)]);
+        assert_eq!(['米', '飯'].map(|c| broken_width(&make_font(true, "Rice"), 0, c, 18.0)), [None, None]);
+        // Its picture is slanted instead: the row that is higher moves farther.
+        let upright = draw(&font, 0, '米', 12.0, NONE).unwrap();
+        let slanted = draw(&font, 0, '米', 12.0, SLANT).expect("its picture");
+        assert_eq!(slanted.advance_px, upright.advance_px);
+        let count = |glyph: &RasterizedGlyph| glyph.bitmap.image.pixels().iter().filter(|pixel| pixel.a() == 255).count();
+        assert_eq!((count(&slanted), slanted.bitmap.image.height()), (count(&upright), upright.bitmap.image.height()));
+        assert!(slanted.bitmap.offset_px.x > upright.bitmap.offset_px.x);
+        // Without a picture somebody else has to help.
+        assert!(draw(&font, 0, '飯', 12.0, NONE).is_none());
     }
 
     #[test]

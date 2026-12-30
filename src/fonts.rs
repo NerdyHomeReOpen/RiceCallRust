@@ -123,8 +123,16 @@ impl SystemFonts {
     /// Draws a character like Windows, or nothing when egui does that, too.
     fn draw(&self, cluster: &str, family: &FontFamily, size: f32, chosen: &str) -> Option<RasterizedGlyph> {
         let (font, c) = self.font_of(cluster, family, chosen)?;
-        let missing = strikes::Missing { bold: font.synthesis.embolden(), slant: font.synthesis.skew().is_some() };
-        strikes::draw(font.blob.as_ref(), font.index, c, size, missing)
+        let draw = |font: &QueryFont| {
+            let missing = strikes::Missing { bold: font.synthesis.embolden(), slant: font.synthesis.skew().is_some() };
+            strikes::draw(font.blob.as_ref(), font.index, c, size, missing)
+        };
+        draw(&font).or_else(|| {
+            // The ")" of MingLiU cannot be read. The font beside it in the same file helps, or nothing would be there.
+            let advance_px = strikes::broken_width(font.blob.as_ref(), font.index, c, size)?;
+            let (other, _) = self.query(c, family, CHINESE, "PMingLiU")?;
+            Some(RasterizedGlyph { advance_px, ..draw(&other)? })
+        })
     }
 
     /// The font for a character that is not left to egui.
@@ -321,9 +329,18 @@ mod tests {
                 }
                 // There are no pictures for this size, but the widths are the same kind. Large characters are left to egui.
                 let widths: Vec<Option<f32>> = "語RiceCall 09".chars().map(|c| fonts.draw(&c.to_string(), &family, 18.0, name).map(|glyph| glyph.advance_px)).collect();
-                if widths[0] != Some(18.0 + f32::from(is_bold)) || !widths.iter().all(|width| width.is_some_and(|width| width.fract() == 0.0)) {
-                    let rules = fonts.font_of("語", &family, name).map(|(font, _)| strikes::rules(font.blob.as_ref(), font.index));
-                    wrong.push(format!("{name} 18, bold {is_bold}, slanted {is_slanted}: {widths:?} wide; {rules:?}"));
+                let is_right = widths[0] == Some(18.0 + f32::from(is_bold)) && widths.iter().all(|width| width.is_some_and(|width| width.fract() == 0.0));
+                let (font, _) = fonts.font_of("語", &family, name).unwrap();
+                // SimSun has whole widths up to 24 pixels or up to 17, as its version says.
+                if !is_right && (name != "SimSun" || strikes::has_whole_widths_at(font.blob.as_ref(), font.index, 18.0)) {
+                    wrong.push(format!("{name} 18, bold {is_bold}, slanted {is_slanted}: {widths:?} wide; {}", strikes::rules(font.blob.as_ref(), font.index)));
+                }
+                // No character is lost at a size without pictures.
+                for c in ('!'..='~').filter(|c| fonts.draw(&c.to_string(), &family, 18.0, name).is_none()) {
+                    let (font, _) = fonts.font_of(&c.to_string(), &family, name).unwrap();
+                    if strikes::broken_width(font.blob.as_ref(), font.index, c, 18.0).is_some() {
+                        wrong.push(format!("{name} 18, bold {is_bold}, slanted {is_slanted}: {c:?} is lost"));
+                    }
                 }
                 assert_eq!(fonts.draw("語", &family, 60.0, name).is_some(), is_bold || is_slanted);
             }
