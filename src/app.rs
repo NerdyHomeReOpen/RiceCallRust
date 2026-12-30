@@ -99,6 +99,20 @@ pub struct Window {
     is_quiet: bool,
     /// When it stops to shake after a nudge.
     shakes_until: f64,
+    /// Keys for the next frame.
+    keys: Vec<egui::Event>,
+}
+
+/// In one frame egui handles all keys before the mouse, whatever came first. "Select all" right after a click into a field would then be lost, and
+/// what is pasted next would stand beside the old text. Keeps the keys that came after a click for the next frame, and gives back those of the last one.
+fn keep_keys(kept: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) {
+    use egui::Event;
+    let old = std::mem::take(kept);
+    if let Some(click) = events.iter().position(|event| matches!(event, Event::PointerButton { pressed: true, .. })) {
+        let is_key = |event: &mut Event| matches!(event, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_));
+        kept.extend(events.extract_if(click.., is_key));
+    }
+    events.splice(0..0, old);
 }
 
 impl Window {
@@ -613,6 +627,11 @@ impl App {
             ui.ctx().request_repaint();
         }
         self.current = index;
+        let keys = &mut self.windows[index].0.keys;
+        ui.ctx().input_mut(|i| keep_keys(keys, &mut i.events));
+        if !keys.is_empty() {
+            ui.ctx().request_repaint();
+        }
         // A field that waits for a key gets it before anything else.
         crate::popups::listen(self, ui.ctx());
         let roots = self.view(index);
@@ -906,6 +925,44 @@ mod tests {
         events.extend(click(save, egui::PointerButton::Primary));
         frame(&mut app, &ctx, 1, events);
         assert_eq!((app.windows.len(), app.settings.get("fontSize")), (1, 12));
+    }
+
+    /// A click into the field, everything selected, and another number from the clipboard.
+    #[test]
+    fn a_number_can_be_pasted_right_after_the_window_opened() {
+        let ctx = Context::default();
+        let (mut app, _, save) = settings_with_size_selected(&ctx);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, app.windows[1].1.as_ref().unwrap().size())), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| app.show(ui, 1));
+        output.textures_delta.clear();
+        let field = output.platform_output.ime.expect("a field with the focus").rect.center();
+        let [to, press, release] = click(field, egui::PointerButton::Primary);
+        let (all, paste) = (key(egui::Key::A, egui::Modifiers::COMMAND), egui::Event::Paste("12".to_owned()));
+        // The events of each frame: how a fast computer gets them, a slow one, and one that is slow only at first.
+        let ways = [
+            vec![vec![to.clone()], vec![press.clone()], vec![release.clone()], vec![all.clone()], vec![paste.clone()]],
+            vec![vec![to.clone(), press.clone(), release.clone(), all.clone(), paste.clone()]],
+            vec![vec![to.clone(), press.clone()], vec![release.clone(), all.clone(), paste.clone()]],
+            vec![vec![to.clone(), press.clone(), release.clone(), all.clone()], vec![paste.clone()]],
+            vec![vec![to, press, release], vec![all, paste]],
+        ];
+        for (way, before, was_active) in (0..ways.len()).flat_map(|way| [(way, 0, true), (way, 0, false), (way, 1, true), (way, 1, false), (way, 5, false)]) {
+            let ctx = Context::default();
+            let mut app = App::new(&ctx);
+            app.settings.set("fontSize", 14);
+            frame(&mut app, &ctx, 0, vec![]);
+            app.open(Popup::SystemSetting);
+            for _ in 0..before {
+                frame(&mut app, &ctx, 1, vec![egui::Event::WindowFocused(was_active)]);
+            }
+            for (index, events) in ways[way].iter().enumerate() {
+                let active = (index == 0).then_some(egui::Event::WindowFocused(true));
+                frame(&mut app, &ctx, 1, active.into_iter().chain(events.iter().cloned()).collect());
+            }
+            frame(&mut app, &ctx, 1, vec![]);
+            frame(&mut app, &ctx, 1, click(save, egui::PointerButton::Primary).to_vec());
+            assert_eq!((app.windows.len(), app.settings.get("fontSize")), (1, 12), "way {way}, {before} frames before, active {was_active}");
+        }
     }
 
     #[test]
