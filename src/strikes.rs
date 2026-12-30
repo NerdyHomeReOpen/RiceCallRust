@@ -75,10 +75,15 @@ pub fn draw(font: &[u8], index: u32, c: char, size: f32, missing: Missing) -> Op
     let is_whole = has_whole_widths(&font, size);
     let strike = strikes.iter().find(|strike| is_whole && (strike.ppem() - size).abs() < 0.01);
     let found = strike.as_ref().and_then(|strike| self::picture(strike, glyph));
+    let edges = match (&strike, is_whole) {
+        (Some(_), _) => Gray::Nowhere,
+        (None, true) => Gray::Sides,
+        (None, false) => Gray::Everywhere,
+    };
     let (mut picture, mut advance_px) = match found {
         Some(found) if !missing.slant => found,
         _ if is_whole || missing.bold || missing.slant => {
-            let (picture, advance) = outline(&font, glyph, size, missing, strike.is_some())?;
+            let (picture, advance) = outline(&font, glyph, size, missing, edges)?;
             let whole = found.map_or(advance.round(), |(_, advance)| advance);
             (picture, if is_whole { whole } else { advance })
         }
@@ -133,6 +138,15 @@ fn picture(strike: &BitmapStrike, glyph: GlyphId) -> Option<(Picture, f32)> {
     Some((picture, found.advance?))
 }
 
+/// Where the edges of a character are gray.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gray {
+    Nowhere,
+    /// Only on the left and the right, so that horizontal lines stay clear.
+    Sides,
+    Everywhere,
+}
+
 struct Pen(BezPath);
 
 impl OutlinePen for Pen {
@@ -158,13 +172,13 @@ impl OutlinePen for Pen {
 }
 
 /// The outline of a character, and how wide it is. It is made bold here only when Chrome does that.
-fn outline(font: &FontRef, glyph: GlyphId, size: f32, missing: Missing, is_black: bool) -> Option<(Picture, f32)> {
+fn outline(font: &FontRef, glyph: GlyphId, size: f32, missing: Missing, edges: Gray) -> Option<(Picture, f32)> {
     let is_for_chrome = font.bitmap_strikes().is_empty();
     let (outlines, usual) = (font.outline_glyphs(), LocationRef::default());
     let units = font.metrics(Size::unscaled(), usual).units_per_em;
     let advance = font.glyph_metrics(Size::unscaled(), usual).advance_width(glyph)? * (size / f32::from(units));
     // Without instructions in the font, egui looks at all of its characters to find some. That takes too long for a single one.
-    let options = HintingOptions { engine: Engine::Interpreter, target: if is_black { Target::Mono } else { HintingTarget::default().into() } };
+    let options = HintingOptions { engine: Engine::Interpreter, target: if edges == Gray::Nowhere { Target::Mono } else { HintingTarget::default().into() } };
     let hinting = outlines.prefer_interpreter().then(|| HintingInstance::new(&outlines, Size::new(size), usual, options).ok()).flatten();
     let settings = hinting.as_ref().map_or(DrawSettings::unhinted(Size::new(size), usual), |hinting| DrawSettings::hinted(hinting, false));
     let mut pen = Pen(BezPath::new());
@@ -172,13 +186,13 @@ fn outline(font: &FontRef, glyph: GlyphId, size: f32, missing: Missing, is_black
     let mut path = pen.0;
     if missing.slant {
         // Without gray, a small move decides in which row the next step begins. With this one the steps are where Windows has them.
-        let left = if is_black { 1.0 / 3.0 } else { 0.0 };
+        let left = if edges == Gray::Nowhere { 1.0 / 3.0 } else { 0.0 };
         path.apply_affine(Affine::new([1.0, 0.0, -f64::from(SLOPES[usize::from(is_for_chrome)]), 1.0, -left, 0.0]));
     }
     // From 1/24 of the size for small characters to 1/32 for those of 36 pixels.
     let part = ((size - 9.0) / 27.0).clamp(0.0, 1.0);
     let line = if missing.bold && is_for_chrome { f64::from(size * (1.0 / 24.0 - part * (1.0 / 24.0 - 1.0 / 32.0))) } else { 0.0 };
-    Some((if is_black { black(&path) } else { gray(&path, line) }, advance))
+    Some((if edges == Gray::Everywhere { gray(&path, line) } else { by_rows(&path, edges) }, advance))
 }
 
 /// Draws an outline like egui does it, with a line of this width around it.
@@ -202,9 +216,9 @@ fn gray(path: &BezPath, line: f64) -> Picture {
     Picture::new(bounds, pixels.data_as_u8_slice().as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect())
 }
 
-/// Draws an outline without gray, like Windows: a pixel is black when its center is inside.
+/// Draws an outline like Windows, which looks only at the middle of each row. Without gray, a pixel is black when its center is inside.
 /// Where a thin line passes between two centers, the pixel in its middle is black, so that no line has gaps.
-fn black(path: &BezPath) -> Picture {
+fn by_rows(path: &BezPath, edges: Gray) -> Picture {
     let bounds = path.control_box().expand();
     let (width, height) = (bounds.width() as usize, bounds.height() as usize);
     if path.is_empty() || width == 0 || height == 0 {
@@ -226,12 +240,20 @@ fn black(path: &BezPath) -> Picture {
         lines.push([last, next]);
         last = next;
     });
-    let mut pixels = vec![0; width * height];
+    let mut pixels = vec![0u8; width * height];
     for y in 0..height {
+        let row = &mut pixels[y * width..][..width];
         for (from, to) in inside(&lines, y as f64 + 0.5) {
+            if edges == Gray::Sides {
+                for (x, pixel) in row.iter_mut().enumerate().take(to.ceil() as usize).skip(from as usize) {
+                    let part = to.min(x as f64 + 1.0) - from.max(x as f64);
+                    *pixel = pixel.saturating_add((part * 255.0).round() as u8);
+                }
+                continue;
+            }
             let (first, end) = ((from - 0.5).ceil() as usize, (to - 0.5).ceil() as usize);
             let (first, end) = if first < end { (first, end) } else { (middle(from, to, width), middle(from, to, width) + 1) };
-            pixels[y * width + first..y * width + end].fill(255);
+            row[first..end].fill(255);
         }
     }
     // The same from top to bottom, only for the thin lines.
@@ -422,6 +444,17 @@ mod tests {
     }
 
     #[test]
+    fn near_the_sizes_with_pictures_only_the_sides_are_gray() {
+        // The bar goes from 3.25 to 6.5 and is 9.75 high.
+        let bar = draw(&font(), 0, '飯', 13.0, NONE).expect("an outline").bitmap.image;
+        let strengths: Vec<Vec<u8>> = bar.pixels().chunks(bar.width()).map(|row| row.iter().map(|pixel| pixel.a()).collect()).collect();
+        assert_eq!(strengths, vec![vec![191, 255, 255, 128]; 10]);
+        // Large characters are smooth everywhere.
+        let bar = draw(&font(), 0, '飯', 25.0, BOLD).expect("an outline").bitmap.image;
+        assert!((1..255).contains(&bar.pixels()[2].a()), "{:?}", bar.pixels()[2]);
+    }
+
+    #[test]
     fn two_fonts_never_use_their_pictures() {
         for name in ["Calibri", "Courier New"] {
             assert!(draw(&make_font(true, name), 0, '米', 12.0, NONE).is_none());
@@ -432,7 +465,7 @@ mod tests {
     #[test]
     fn thin_lines_do_not_vanish_between_the_pixels() {
         let line = |x0: f64, y0: f64, x1: f64, y1: f64| {
-            let picture = black(&Rect::new(x0, y0, x1, y1).to_path(0.1));
+            let picture = by_rows(&Rect::new(x0, y0, x1, y1).to_path(0.1), Gray::Nowhere);
             picture.pixels.iter().filter(|pixel| **pixel == 255).count()
         };
         assert_eq!(line(0.0, 0.6, 5.0, 0.9), 5);
