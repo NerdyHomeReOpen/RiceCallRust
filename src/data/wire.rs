@@ -243,6 +243,7 @@ pub fn channel(ids: &mut Ids, value: &Value) -> Channel {
         order: number(&value["order"]),
         is_lobby: is(&value["isLobby"]),
         is_reception: false,
+        permission: level(&value["properties"]["channelPermissionLevel"]),
         visibility: match value["visibility"].as_str() {
             Some("member") => Visibility::Member,
             Some("private") => Visibility::Private,
@@ -273,10 +274,12 @@ pub fn channel(ids: &mut Ids, value: &Value) -> Channel {
 /// A member who is online, or one of the list of all members.
 pub fn member(ids: &mut Ids, value: &Value, channel: Option<Id>) -> Member {
     let own = &value["properties"];
+    let highest = ["effectivePermissionLevel", "channelPermissionLevel", "serverPermissionLevel"].iter().map(|name| level(&own[*name])).max().unwrap_or(1);
     Member {
         user: user(ids, value),
         nickname: own["nickname"].as_str().filter(|name| !name.is_empty()).map(str::to_owned),
-        permission: ["effectivePermissionLevel", "channelPermissionLevel", "serverPermissionLevel"].iter().map(|name| level(&own[*name])).max().unwrap_or(1),
+        permission: if channel.is_some() { level(&own["channelPermissionLevel"]) } else { highest },
+        highest,
         contribution: number(&own["contribution"]),
         joined_at: seconds(&own["joinedAt"]),
         channel: ids.maybe(&value["currentChannelId"]),

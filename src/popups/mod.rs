@@ -120,8 +120,8 @@ impl Popup {
     }
 
     pub fn terminate_member(app: &App, id: Id) -> Self {
-        let name = app.store.member(id).map(|member| member.display_name().to_owned()).unwrap_or_default();
-        let server = app.store.current_server().id;
+        let server = app.here();
+        let name = app.store.member_of(server, id).map(|member| member.user.name.clone()).unwrap_or_default();
         Self::confirm(tf("confirm-terminate-membership", &[&name]), move |app| app.store.terminate(id, server))
     }
 
@@ -155,8 +155,32 @@ impl Popup {
 
     /// Lets a member back into the voice group, or into the channel.
     pub fn unblock_member(app: &App, id: Id, channel: Option<Id>) -> Self {
+        let server = app.here();
+        let name = app.store.member_of(server, id).map(|member| member.user.name.clone()).unwrap_or_default();
+        Self::confirm(tf("confirm-remove-from-blacklist", &[&name]), move |app| app.store.unblock(server, id, channel))
+    }
+
+    /// The form to become a member, or that the voice group wants none.
+    pub fn apply_member(app: &App, server: Id) -> Self {
+        let is_open = app.store.server_by_id(server).is_some_and(|server| server.receive_apply);
+        if is_open { Self::ApplyMember(server) } else { Self::confirm(t("cannot-apply-member"), |_| {}) }
+    }
+
+    pub fn move_members(users: Vec<Id>, to: Id) -> Self {
+        Self::confirm(tf("confirm-move-members-to-channel", &[&users.len().to_string()]), move |app| app.store.move_members(&users, to))
+    }
+
+    pub fn kick_members(users: Vec<Id>) -> Self {
+        Self::confirm(tf("confirm-kick-users-from-server", &[&users.len().to_string()]), move |app| app.store.kick_members(&users))
+    }
+
+    pub fn remove_from_queue(app: &App, id: Id) -> Self {
         let name = app.store.member(id).map(|member| member.user.name.clone()).unwrap_or_default();
-        Self::confirm(tf("confirm-unblock-user", &[&name]), move |app| app.store.unblock(id, channel))
+        Self::confirm(tf("confirm-remove-from-queue", &[&name]), move |app| app.store.remove_from_queue(id))
+    }
+
+    pub fn clear_queue() -> Self {
+        Self::confirm(t("confirm-clear-queue"), |app| app.store.clear_queue())
     }
 
     pub fn delete_channel(app: &App, id: Id) -> Self {

@@ -208,11 +208,12 @@ fn edit_friend_note(app: &App, window: &Window, id: Id) -> El {
 }
 
 fn edit_nickname(app: &App, window: &Window, id: Id) -> El {
-    let name = app.store.member(id).map(|member| member.user.name.clone()).unwrap_or_default();
+    let server = app.here();
+    let name = app.store.member_of(server, id).map(|member| member.user.name.clone()).unwrap_or_default();
     let nickname = Some(text_of(app, window, "text")).filter(|nickname| !nickname.is_empty());
     let apply = {
         let nickname = nickname.clone();
-        move |app: &mut App| app.store.set_nickname(id, nickname)
+        move |app: &mut App| app.store.set_nickname(server, id, nickname)
     };
     let submit = apply.clone();
     let question = if id == app.store.user.id { "please-enter-your-nickname" } else { "please-enter-the-member-nickname" };
@@ -265,10 +266,11 @@ fn search_user(app: &App, window: &Window) -> El {
 
 /// The name of a member in a question.
 fn member_name(app: &App, id: Id) -> String {
-    app.store.member(id).map(|member| member.display_name().to_owned()).unwrap_or_default()
+    app.store.member_of(app.here(), id).map(|member| member.display_name().to_owned()).unwrap_or_default()
 }
 
 fn block_member(app: &App, id: Id) -> El {
+    let server = app.here();
     let choice = |is_on: bool, key: &str| div("flex items-center w-fit min-w-[120px] h-[22px] ml-[144px]").child(radio(is_on, |_, _| {})).child(label(t(key)));
     wrapper(
         "small pb-0",
@@ -284,7 +286,7 @@ fn block_member(app: &App, id: Id) -> El {
         vec![
             button("confirm", move |app, _| {
                 app.close();
-                app.store.remove_member(id, -1);
+                app.store.remove_member(server, id, -1);
             }),
             button("cancel", close),
         ],
@@ -298,7 +300,7 @@ const KICK_REASONS: [&str; 5] = ["reason-spam", "reason-abuse", "reason-harassme
 const OTHER_REASON_MAX: usize = 20;
 
 fn kick(app: &App, window: &Window, id: Id, is_from_server: bool) -> El {
-    let name = member_name(app, id);
+    let (server, name) = (app.here(), member_name(app, id));
     let channel = app.store.member(id).and_then(|member| member.channel).and_then(|id| app.store.channel_by_id(id)).map(crate::views::channel_name).unwrap_or_default();
     let question = if is_from_server { tf("confirm-kick-user-from-server", &[&name]) } else { tf("confirm-kick-user-from-channel", &[&name, &channel]) };
     // The App starts with one hour.
@@ -333,7 +335,7 @@ fn kick(app: &App, window: &Window, id: Id, is_from_server: bool) -> El {
                 app.close();
                 let until = time::now() + (count as i64 + 1) * UNIT_SECONDS[unit];
                 if is_from_server {
-                    app.store.remove_member(id, until);
+                    app.store.remove_member(server, id, until);
                 } else {
                     app.store.remove_from_channel(id, until);
                 }
@@ -503,10 +505,11 @@ fn apply_member(app: &App, window: &Window, id: Id) -> El {
 }
 
 fn invite_member(app: &App, window: &Window, id: Id) -> El {
-    let Some(member) = app.store.member(id) else { return div("popup-wrapper") };
+    let server = app.here();
+    let Some(member) = app.store.member_of(server, id) else { return div("popup-wrapper") };
     let stage = stage(window, false);
     let buttons = sending(app, window, stage, "send-invitation", move |app, note| {
-        app.store.invite_member(id, &note);
+        app.store.invite_member(server, id, &note);
         app.say_sent("message:send-member-invitation-success");
     });
     let name = div("").text(format!("{} ({})", member.user.name, member.user.display_id));

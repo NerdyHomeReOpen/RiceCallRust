@@ -82,7 +82,7 @@ fn row(app: &App, event: &ChannelEvent, is_all: bool) -> El {
         .child(action)
         .child(div("text-text-color-quinary").title(time::date_and_clock(event.at)).text(time::clock(event.at)))
         .menu(move |app, event| {
-            let can_kick = Rights::over(app, id).can_kick_from_server;
+            let can_kick = Rights::over(app, id, app.store.channel).can_kick_from_server;
             let items = Items::default()
                 .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
                 .add_if(can_kick, item("kick-server", move |app, _| app.open(Popup::KickFromServer(id))))

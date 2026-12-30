@@ -191,6 +191,7 @@ fn members(people: &[User]) -> Vec<Member> {
             user: people[id as usize - 1].clone(),
             nickname: nickname.map(Into::into),
             permission,
+            highest: 0,
             contribution: 600 - id * 31,
             joined_at: now() - i64::from(id) * 23 * DAY,
             channel,

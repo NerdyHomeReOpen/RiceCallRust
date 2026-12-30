@@ -84,6 +84,8 @@ pub struct Window {
     pub unread: Unread,
     pub menu: Option<Menu>,
     pub card: Option<Card>,
+    /// The voice group that a popup is about, or the one from where it was opened.
+    server: data::Id,
     /// A picture from a message that covers the window.
     pub picture: Option<String>,
     /// People or lines that are marked in a list of this window.
@@ -153,7 +155,7 @@ pub struct App {
     pub collapsed: std::collections::HashSet<String>,
     pub selected: String,
     /// What the user is dragging in the channel tree: these members.
-    pub dragged: Vec<data::Id>,
+    pub dragged: Option<views::Dragged>,
     /// People whose voice the user does not want to hear.
     pub muted: std::collections::HashSet<data::Id>,
     /// Seconds since the program started, as of this frame.
@@ -254,7 +256,7 @@ impl App {
             next_id: 1,
             collapsed: Default::default(),
             selected: String::new(),
-            dragged: Vec::new(),
+            dragged: None,
             muted: Default::default(),
             now: 0.0,
             login_done_at: 0.0,
@@ -311,6 +313,11 @@ impl App {
         &mut self.windows[index].0
     }
 
+    /// The voice group that the window is about whose handler is running; for the main window, the one the user is in.
+    pub fn here(&self) -> data::Id {
+        if self.current == 0 { self.store.server.unwrap_or(0) } else { self.window().server }
+    }
+
     /// What the window whose handler is running shows; nothing for the main window.
     pub fn popup(&self) -> Option<&Popup> {
         self.windows[self.current.min(self.windows.len() - 1)].1.as_ref()
@@ -334,7 +341,8 @@ impl App {
             self.windows[index].0.was_shown = false;
             return;
         }
-        let mut window = Window { id: self.next_id, ..Default::default() };
+        let server = if let Popup::ServerSetting(id) | Popup::MemberApplicationSetting(id) = popup { id } else { self.here() };
+        let mut window = Window { id: self.next_id, server, ..Default::default() };
         self.next_id += 1;
         popup.prepare(self, &mut window);
         self.load_for(&popup);
@@ -548,13 +556,23 @@ impl App {
         }
     }
 
-    pub fn locate_me(&mut self) {
+    /// Shows where the user is in the list of channels.
+    pub fn show_me(&mut self) {
         let channel = self.store.channel;
         let category = self.store.channel_by_id(channel).and_then(|channel| channel.category);
         for id in [Some(channel), category].into_iter().flatten() {
             self.collapsed.remove(&format!("channel-{id}"));
         }
+        self.main_window_mut().dom.reveal("me");
+    }
+
+    pub fn locate_me(&mut self) {
+        self.show_me();
         self.selected = format!("user-{}", self.store.user.id);
+    }
+
+    pub fn open_channels(&mut self) {
+        self.collapsed.retain(|key| !key.starts_with("channel-"));
     }
 
     pub fn message_to(&mut self, id: data::Id) {

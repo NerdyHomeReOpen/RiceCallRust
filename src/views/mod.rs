@@ -16,7 +16,7 @@ pub mod widgets;
 use eframe::egui::{Color32, Context, Rect, Stroke, ViewportCommand, vec2};
 
 pub use auth::use_fields;
-pub use server::channel_name;
+pub use server::{Dragged, channel_name};
 
 use crate::{
     app::{App, Screen, Window},

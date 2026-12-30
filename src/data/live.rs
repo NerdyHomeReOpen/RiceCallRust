@@ -29,23 +29,25 @@ pub enum List {
     Channels,
     Members,
     MemberApplications,
-    /// All members, for the settings of the voice group.
+    // About the voice group or channel whose settings are open
+    /// All members.
     ServerRoster,
     /// The same with what they may do in one channel.
     ChannelRoster,
+    RosterApplications,
 }
 
 use List::*;
 
 /// The lists that end when the user leaves the voice group.
-const OF_SERVER: [List; 5] = [Channels, Members, MemberApplications, ServerRoster, ChannelRoster];
+const OF_SERVER: [List; 3] = [Channels, Members, MemberApplications];
 
 impl List {
     /// Where an entry says which one it is.
     fn key(self) -> &'static str {
         match self {
             Friends | Members | ServerRoster | ChannelRoster => "/userId",
-            FriendApplications | MemberApplications => "/sender/userId",
+            FriendApplications | MemberApplications | RosterApplications => "/sender/userId",
             FriendGroups => "/friendGroupId",
             Activities => "/activityId",
             Servers | OtherServers => "/serverId",
@@ -56,21 +58,21 @@ impl List {
         }
     }
 
-    /// The list and the name of the id for the events `<stem>Add`, `<stem>Update` and `<stem>Remove`.
-    fn of_event(stem: &str) -> Option<(Self, &'static str)> {
-        Some(match stem {
-            "friend" => (Friends, "targetId"),
-            "friendGroup" => (FriendGroups, "friendGroupId"),
-            "friendApplication" => (FriendApplications, "senderId"),
-            "server" => (Servers, "serverId"),
-            "serverMember" => (ServerRoster, "userId"),
-            "serverOnlineMember" => (Members, "userId"),
-            "serverMemberApplication" => (MemberApplications, "userId"),
-            "channel" => (Channels, "channelId"),
-            "channelMember" => (ChannelRoster, "userId"),
-            "memberInvitation" => (Invitations, "serverId"),
-            _ => return None,
-        })
+    /// The lists and the name of the id for the events `<stem>Add`, `<stem>Update` and `<stem>Remove`.
+    fn of_event(stem: &str) -> (&'static [Self], &'static str) {
+        match stem {
+            "friend" => (&[Friends], "targetId"),
+            "friendGroup" => (&[FriendGroups], "friendGroupId"),
+            "friendApplication" => (&[FriendApplications], "senderId"),
+            "server" => (&[Servers], "serverId"),
+            "serverMember" => (&[ServerRoster, ChannelRoster], "userId"),
+            "serverOnlineMember" => (&[Members], "userId"),
+            "serverMemberApplication" => (&[MemberApplications, RosterApplications], "userId"),
+            "channel" => (&[Channels], "channelId"),
+            "channelMember" => (&[ChannelRoster], "userId"),
+            "memberInvitation" => (&[Invitations], "serverId"),
+            _ => (&[], ""),
+        }
     }
 }
 
@@ -98,13 +100,14 @@ pub struct Live {
     /// For what is being read, the number of the question and what has changed since. The answer may be older than that.
     readings: HashMap<Part, (u64, Vec<Change>)>,
     questions: u64,
-    /// The channel that [`List::ChannelRoster`] is about.
+    /// The voice group that [`List::ServerRoster`] is about, and the channel of [`List::ChannelRoster`].
+    pub roster_server: Id,
     pub roster_channel: Id,
 }
 
 impl Live {
     pub fn new(link: Link) -> Self {
-        Self { link, ids: Ids::default(), user: Value::Null, lists: HashMap::new(), readings: HashMap::new(), questions: 0, roster_channel: 0 }
+        Self { link, ids: Ids::default(), user: Value::Null, lists: HashMap::new(), readings: HashMap::new(), questions: 0, roster_server: 0, roster_channel: 0 }
     }
 
     /// A field of the signed-in user, such as `currentServerId`; empty when it is not set.
@@ -264,6 +267,24 @@ impl Store {
         }
     }
 
+    /// The settings of another voice group or channel open: what is known about the last one is not about this one.
+    pub fn expect_roster(&mut self, server: Option<Id>, channel: Option<Id>) {
+        self.with_live(|store, live| {
+            if let Some(server) = server.filter(|server| *server != live.roster_server) {
+                live.roster_server = server;
+                for list in [ServerRoster, RosterApplications] {
+                    live.lists.remove(&list);
+                    store.fill(live, list);
+                }
+            }
+            if let Some(channel) = channel.filter(|channel| *channel != live.roster_channel) {
+                live.roster_channel = channel;
+                live.lists.remove(&ChannelRoster);
+                store.fill(live, ChannelRoster);
+            }
+        });
+    }
+
     /// The voice groups that the service recommends, in its order.
     pub fn set_recommended(&mut self, entries: Value) {
         self.recommended = self.put_named(entries);
@@ -345,12 +366,21 @@ impl Store {
 
     fn receive_entry(&mut self, live: &mut Live, name: &str, payloads: &[Value]) {
         let Some((stem, action)) = ["Add", "Update", "Remove"].iter().find_map(|action| Some((name.strip_suffix(action)?, *action))) else { return };
-        let Some((list, id_name)) = List::of_event(stem) else { return };
-        let here = live.own("currentServerId");
+        let (lists, id_name) = List::of_event(stem);
+        lists.iter().for_each(|list| self.change_list(live, *list, id_name, action, payloads));
+    }
+
+    fn change_list(&mut self, live: &mut Live, list: List, id_name: &str, action: &'static str, payloads: &[Value]) {
+        let here = match list {
+            ServerRoster | RosterApplications => live.ids.name(live.roster_server).to_owned(),
+            _ => live.own("currentServerId"),
+        };
+        let is_of_server = OF_SERVER.contains(&list) || matches!(list, ServerRoster | ChannelRoster | RosterApplications);
         for payload in payloads {
             // Events about a voice group that the user has just left may still arrive.
             let server = [&payload["serverId"], &payload["data"]["serverId"], &payload["data"]["properties"]["serverId"]].into_iter().find_map(Value::as_str);
-            if OF_SERVER.contains(&list) && server.is_some_and(|server| server != here) {
+            let is_elsewhere = list == ChannelRoster && payload["channelId"].as_str().is_some_and(|channel| channel != live.ids.name(live.roster_channel));
+            if is_of_server && server.is_some_and(|server| server != here) || is_elsewhere {
                 continue;
             }
             let id = payload[id_name].as_str().or(payload["data"].pointer(list.key()).and_then(Value::as_str)).unwrap_or_default().to_owned();
@@ -408,6 +438,7 @@ impl Store {
 
     fn fill_user(&mut self, live: &mut Live) {
         self.user = wire::user(&mut live.ids, &live.user);
+        self.global_permission = wire::level(&live.user["globalPermissionLevel"]);
         let (server, channel) = (live.own("currentServerId"), live.own("currentChannelId"));
         let channel = live.ids.number(&channel);
         if channel != self.channel {
@@ -432,6 +463,7 @@ impl Store {
             }
             FriendApplications => self.friend_applications = entries.iter().map(|entry| wire::application(ids, entry)).collect(),
             MemberApplications => self.member_applications = entries.iter().map(|entry| wire::application(ids, entry)).collect(),
+            RosterApplications => self.roster_applications = entries.iter().map(|entry| wire::application(ids, entry)).collect(),
             Activities => {
                 self.activities = entries.iter().map(|entry| wire::activity(ids, entry)).collect();
                 self.activities.sort_by_key(|activity| std::cmp::Reverse(activity.at));
@@ -453,18 +485,13 @@ impl Store {
 
     /// The voice groups and the channels, which need each other.
     fn fill_places(&mut self, live: &mut Live) {
-        let (server, channel) = (live.own("currentServerId"), live.own("currentChannelId"));
-        let level = |value: Option<&Value>, name: &str| value.map_or(0, |value| wire::level(&value["properties"][name]));
-        let own = level(live.find(Channels, &channel), "channelPermissionLevel").max(wire::level(&live.user["globalPermissionLevel"]));
+        let server = live.own("currentServerId");
         let reception = live.find(Servers, &server).and_then(|server| server["receptionLobbyId"].as_str()).unwrap_or_default().to_owned();
         let empty = Vec::new();
         let ids = &mut live.ids;
         let reception = ids.number(&reception);
 
         self.servers = live.lists.get(&Servers).unwrap_or(&empty).iter().map(|entry| wire::server(ids, entry)).collect();
-        if let Some(server) = self.servers.iter_mut().find(|server| Some(server.id) == self.server) {
-            server.permission = server.permission.max(own);
-        }
         for other in live.lists.get(&OtherServers).unwrap_or(&empty) {
             let other = wire::server(ids, other);
             match self.servers.iter_mut().find(|server| server.id == other.id) {
@@ -537,8 +564,11 @@ pub mod tests {
 
     #[test]
     fn the_place_of_the_user_decides_what_they_may_do() {
-        let store = session();
-        assert_eq!(store.current_server().permission, 3);
+        let mut store = session();
+        let [c0, c1, away] = ["c0", "c1", "nowhere"].map(|name| id(&mut store, name));
+        assert_eq!((store.level(), store.level_in(c1), store.level_in(c0), store.level_in(away)), (2, 3, 2, 2));
+        store.receive("userUpdate", &[json!({ "update": { "globalPermissionLevel": 7 } })]);
+        assert_eq!((store.level(), store.level_in(c0)), (7, 7));
         let names: Vec<&str> = store.channels.iter().map(|channel| store.live.as_ref().unwrap().ids.name(channel.id)).collect();
         assert_eq!(names, ["c0", "c1", "c2"]);
         assert!(store.channels[2].is_reception);

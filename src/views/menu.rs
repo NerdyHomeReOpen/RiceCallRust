@@ -55,6 +55,11 @@ impl Item {
         if self.is_separator { "-".into() } else { format!("{}{}", self.label, if self.is_disabled { "*" } else { "" }) }
     }
 
+    #[cfg(test)]
+    pub fn run(&self, app: &mut App, event: &Event) {
+        self.action.clone().expect("something to do")(app, event);
+    }
+
     pub fn icon(mut self, name: &'static str) -> Self {
         self.icon = name;
         self
@@ -80,6 +85,13 @@ impl Items {
             self.0.push(item);
         }
         self
+    }
+
+    pub fn add_some(self, item: Option<Item>) -> Self {
+        match item {
+            Some(item) => self.add(item),
+            None => self,
+        }
     }
 
     /// The items without separators at the ends or next to each other.

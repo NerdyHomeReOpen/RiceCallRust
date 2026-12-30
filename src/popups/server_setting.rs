@@ -12,7 +12,7 @@ use crate::{
     views::{
         self,
         menu::{Item, Items, item, separator},
-        server::{Rights, member_management},
+        server::member_management,
         widgets::permission_icon,
     },
 };
@@ -70,13 +70,15 @@ fn save(app: &mut App) {
 
 pub fn view(app: &App, window: &Window) -> El {
     let Draft::Server(server) = &window.draft else { return div("popup-wrapper") };
-    let is_read_only = server.permission < permission::SERVER_ADMIN;
-    let members: Vec<&Member> = app.store.roster(None).iter().filter(|member| (permission::MEMBER..=permission::SERVER_OWNER).contains(&member.permission)).collect();
-    let blocked: Vec<&Member> = app.store.roster(None).iter().filter(|member| member.is_blocked()).collect();
-    let applications = app.store.member_applications.len();
+    let level = app.store.level_of(server);
+    let is_read_only = level < permission::SERVER_ADMIN;
+    let everybody = app.store.members_of(server.id);
+    let members: Vec<&Member> = everybody.iter().filter(|member| (permission::MEMBER..=permission::SERVER_OWNER).contains(&member.permission)).collect();
+    let blocked: Vec<&Member> = everybody.iter().filter(|member| member.is_blocked()).collect();
+    let applications = app.store.applications_of(server.id).len();
 
     let mut titles = vec![t("server-info"), t("announcement")];
-    if server.permission >= permission::MEMBER {
+    if level >= permission::MEMBER {
         titles.push(t("member-management"));
     }
     if !is_read_only {
@@ -87,7 +89,7 @@ pub fn view(app: &App, window: &Window) -> El {
     let page = match window.get("tab") {
         0 => info(app, window, server, is_read_only),
         1 => announcement(app, window, &server.announcement, is_read_only, false),
-        2 => div(LIST_PAGE).child(member_table(app, window, &MEMBER_TABLE, "member", members)),
+        2 => div(LIST_PAGE).child(member_table(app, window, &MEMBER_TABLE, "member", members, None)),
         3 => access(server),
         4 => div(LIST_PAGE).child(application_list(app, window, server.id)),
         _ => blacklist(app, window, blocked),
@@ -186,8 +188,8 @@ fn access(server: &Server) -> El {
     )
 }
 
-/// The members in `members`; `key` names them in the title.
-pub fn member_table(app: &App, window: &Window, table: &Table, key: &str, mut members: Vec<&Member>) -> El {
+/// The members in `members`, or the moderators of `channel`; `key` names them in the title.
+pub fn member_table(app: &App, window: &Window, table: &Table, key: &str, mut members: Vec<&Member>, channel: Option<Id>) -> El {
     let title = format!("{} ({})", t(key), members.len());
     members.retain(|member| table.is_wanted(app, window, &[&member.user.name, member.display_name()]));
     let members = table.sorted(window, members, |member, column| match column {
@@ -196,9 +198,8 @@ pub fn member_table(app: &App, window: &Window, table: &Table, key: &str, mut me
         3 => Value::Number(member.joined_at),
         _ => Value::Text(member.user.name.clone()),
     });
-    let is_channel = key != "member";
     let rows = members.into_iter().map(|member| {
-        let id = member.user.id;
+        let (id, level) = (member.user.id, member.permission.max(member.highest));
         let name = div("member")
             .class_if(member.nickname.is_some(), "highlight")
             .child(permission_icon(member.user.gender, member.permission))
@@ -211,21 +212,27 @@ pub fn member_table(app: &App, window: &Window, table: &Table, key: &str, mut me
                 cell(member.contribution.to_string(), false),
                 cell(time::local_date(member.joined_at), false),
             ],
-            menu: Box::new(move |app| member_menu(app, id, is_channel)),
+            menu: Box::new(move |app| member_menu(app, id, level, channel)),
         }
     });
     table.view(app, window, Some(title), None, None, rows.collect())
 }
 
-fn member_menu(app: &App, id: Id, is_channel: bool) -> Vec<Item> {
-    let rights = Rights::over(app, id);
+/// `level` is what the member may do there.
+fn member_menu(app: &App, id: Id, level: u8, channel: Option<Id>) -> Vec<Item> {
+    let own = channel.map_or_else(|| app.store.server_by_id(app.here()).map_or(0, |server| app.store.level_of(server)), |channel| app.store.level_in(channel));
+    let is_self = id == app.store.user.id;
+    let is_lower = level < own;
+    let is_admin = own >= permission::SERVER_ADMIN;
+    let is_member = level >= permission::MEMBER;
+    let can_manage = !is_self && is_lower && is_member && own >= permission::CHANNEL_MOD;
     Items::default()
-        .add_if(!rights.is_self, item("direct-message", move |app, _| app.open(Popup::DirectMessage(id))))
+        .add_if(!is_self, item("direct-message", move |app, _| app.open(Popup::DirectMessage(id))))
         .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
-        .add_if(rights.can_edit_nickname, item("edit-nickname", move |app, _| app.open(Popup::EditNickname(id))).icon("channel/icon_editGroupcard.png"))
-        .add_if(rights.can_kick_from_server, item("block", move |app, _| app.open(Popup::BlockMember(id))))
+        .add_if((is_self || is_admin && is_lower) && is_member, item("edit-nickname", move |app, _| app.open(Popup::EditNickname(id))).icon("channel/icon_editGroupcard.png"))
+        .add_if(!is_self && is_lower && is_admin, item("block", move |app, _| app.open(Popup::BlockMember(id))))
         .add(separator())
-        .add_if(rights.can_manage, member_management(app, id, is_channel))
+        .add_some(member_management(app, id, level, channel).filter(|_| can_manage))
         .build()
 }
 
@@ -290,7 +297,7 @@ pub fn blocked_table(
 
 fn application_list(app: &App, window: &Window, server: Id) -> El {
     let table = &APPLICATION_TABLE;
-    let all = &app.store.member_applications;
+    let all = app.store.applications_of(server);
     let shown = all.iter().filter(|application| table.is_wanted(app, window, &[&application.sender.name, &application.description])).collect();
     let shown = table.sorted(window, shown, |application, column| match column {
         0 => Value::Text(application.sender.name.clone()),
@@ -305,8 +312,8 @@ fn application_list(app: &App, window: &Window, server: Id) -> El {
             menu: Box::new(move |_| {
                 Items::default()
                     .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
-                    .add(item("accept-application", move |app, _| app.store.answer_member(id, true)))
-                    .add(item("deny-application", move |app, _| app.store.answer_member(id, false)))
+                    .add(item("accept-application", move |app, _| app.store.answer_member(server, id, true)))
+                    .add(item("deny-application", move |app, _| app.store.answer_member(server, id, false)))
                     .build()
             }),
         }

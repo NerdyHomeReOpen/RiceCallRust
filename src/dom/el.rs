@@ -12,6 +12,8 @@ pub struct Event {
     pub pos: Pos2,
     /// The element that has the handler.
     pub rect: Rect,
+    /// While something is dragged, the element before that one in the same parent: a handle changes its size.
+    pub before: Rect,
     /// The pointer only rests here. Such a handler asks for a new frame itself when it changed something.
     pub is_hover: bool,
 }
@@ -147,6 +149,7 @@ pub struct El {
     pub(super) window_drag: bool,
     pub(super) end: Option<&'static str>,
     pub(super) scroll_x: Option<f32>,
+    pub(super) mark: Option<&'static str>,
     pub(super) image: Option<String>,
     pub(super) video: Option<Video>,
 }
@@ -164,6 +167,7 @@ fn new(classes: Cow<'static, str>, kind: Kind) -> El {
         window_drag: false,
         end: None,
         scroll_x: None,
+        mark: None,
         image: None,
         video: None,
     }
@@ -339,6 +343,12 @@ impl El {
         self
     }
 
+    /// A name for [`super::Dom::reveal`].
+    pub fn mark(mut self, name: &'static str) -> Self {
+        self.mark = Some(name);
+        self
+    }
+
     /// Scrolls horizontally to this offset, with an animation.
     pub fn scroll_x(mut self, offset: f32) -> Self {
         self.scroll_x = Some(offset);
@@ -424,6 +434,12 @@ impl El {
 
     pub fn h(mut self, value: f32) -> Self {
         self.inline.height = Some(value);
+        self
+    }
+
+    /// The most height, as a flexible part of its parent.
+    pub fn max_h(mut self, value: f32) -> Self {
+        self.inline.max_height = Some(value);
         self
     }
 

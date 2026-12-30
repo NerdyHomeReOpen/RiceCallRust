@@ -249,6 +249,8 @@ pub struct Channel {
     pub order: u32,
     pub is_lobby: bool,
     pub is_reception: bool,
+    /// What the signed-in user may do in this channel, if that is more than in the whole voice group.
+    pub permission: u8,
     pub visibility: Visibility,
     pub voice_mode: VoiceMode,
     /// Four characters that let people in when the channel is private.
@@ -273,6 +275,8 @@ pub struct Member {
     pub user: User,
     pub nickname: Option<String>,
     pub permission: u8,
+    /// In the list of a channel, `permission` is only for the channel. This one also counts the voice group.
+    pub highest: u8,
     pub contribution: u32,
     pub joined_at: i64,
     pub channel: Option<Id>,
@@ -396,6 +400,8 @@ pub struct Store {
     /// The session with Main Service; `None` with made-up data.
     pub live: Option<live::Live>,
     pub user: User,
+    /// What the user may do everywhere; more than a guest only for the staff.
+    pub global_permission: u8,
     pub friends: Vec<Friend>,
     pub friend_groups: Vec<FriendGroup>,
     pub activities: Vec<Activity>,
@@ -421,6 +427,7 @@ pub struct Store {
     /// With a service, all members for the settings of the voice group or of a channel.
     pub server_roster: Vec<Member>,
     pub channel_roster: Vec<Member>,
+    pub roster_applications: Vec<Application>,
     /// People who are in none of the other lists.
     pub others: Vec<User>,
     /// What other people show on their profile.
@@ -481,6 +488,21 @@ impl Store {
         self.server.and_then(|id| self.server_by_id(id)).cloned().unwrap_or_default()
     }
 
+    /// What the user may do in the voice group they are in.
+    pub fn level(&self) -> u8 {
+        self.global_permission.max(self.current_server().permission)
+    }
+
+    /// What the user may do in one of its channels.
+    pub fn level_in(&self, channel: Id) -> u8 {
+        self.level().max(self.channel_by_id(channel).map_or(0, |channel| channel.permission))
+    }
+
+    /// The people whom somebody with this level may move or take out, among these.
+    pub fn movable(&self, members: &[&Member], level: u8) -> Vec<Id> {
+        members.iter().filter(|member| member.user.id != self.user.id && member.permission <= level).map(|member| member.user.id).collect()
+    }
+
     pub fn channel_by_id(&self, id: Id) -> Option<&Channel> {
         self.channels.iter().find(|channel| channel.id == id)
     }
@@ -508,14 +530,43 @@ impl Store {
         self.members.iter_mut().find(|member| member.user.id == id)
     }
 
-    /// Members and blocked people for the settings of the voice group, or of a channel.
-    pub fn roster(&self, channel: Option<Id>) -> &[Member] {
-        match (&self.live, channel) {
-            (None, _) => &self.members,
-            (Some(_), None) => &self.server_roster,
-            (Some(live), Some(id)) if live.roster_channel == id => &self.channel_roster,
+    /// Members and blocked people for the settings of a voice group.
+    pub fn members_of(&self, server: Id) -> &[Member] {
+        match &self.live {
+            None => &self.members,
+            Some(live) if live.roster_server == server => &self.server_roster,
             _ => &[],
         }
+    }
+
+    /// The same for a channel, with what they may do there.
+    pub fn members_of_channel(&self, channel: Id) -> &[Member] {
+        match &self.live {
+            None => &self.members,
+            Some(live) if live.roster_channel == channel => &self.channel_roster,
+            _ => &[],
+        }
+    }
+
+    /// Who wants to become a member, for the settings of a voice group.
+    pub fn applications_of(&self, server: Id) -> &[Application] {
+        match &self.live {
+            None => &self.member_applications,
+            Some(live) if live.roster_server == server => &self.roster_applications,
+            _ => &[],
+        }
+    }
+
+    /// What the user may do in a voice group.
+    pub fn level_of(&self, server: &Server) -> u8 {
+        self.global_permission.max(server.permission)
+    }
+
+    /// A member of this voice group.
+    pub fn member_of(&self, server: Id, id: Id) -> Option<&Member> {
+        let here = if self.server == Some(server) { &self.members[..] } else { &[] };
+        let rosters = self.members_of(server).iter().chain(if self.server == Some(server) { &self.channel_roster[..] } else { &[] });
+        here.iter().chain(rosters).find(|member| member.user.id == id)
     }
 
     pub fn friend(&self, id: Id) -> Option<&Friend> {
@@ -532,7 +583,7 @@ impl Store {
             .chain(self.friends.iter().map(|friend| &friend.user))
             .chain(self.members.iter().chain(&self.server_roster).chain(&self.channel_roster).map(|member| &member.user))
             .chain(self.friend_applications.iter().map(|application| &application.sender))
-            .chain(self.member_applications.iter().map(|application| &application.sender))
+            .chain(self.member_applications.iter().chain(&self.roster_applications).map(|application| &application.sender))
             .chain(&self.others)
             .find(|user| user.id == id)
     }
@@ -574,12 +625,12 @@ impl Store {
 
     /// The most characters the user may write in the channel at once.
     pub fn text_max(&self) -> usize {
-        if self.current_server().permission < permission::MEMBER { self.current_channel().guest_text_max as usize } else { MEMBER_TEXT_MAX }
+        if self.level_in(self.channel) < permission::MEMBER { self.current_channel().guest_text_max as usize } else { MEMBER_TEXT_MAX }
     }
 
     /// Whether the user may write in the channel at the moment `now`.
     pub fn may_write(&self, now: i64) -> bool {
-        let (channel, permission) = (self.current_channel(), self.current_server().permission);
+        let (channel, permission) = (self.current_channel(), self.level_in(self.channel));
         let is_guest = permission < permission::MEMBER;
         let is_muted = self.member(self.user.id).is_some_and(|member| member.is_text_muted);
         let is_forbidden = channel.forbid_text && permission < permission::CHANNEL_MOD || channel.forbid_guest_text && is_guest;
@@ -601,7 +652,7 @@ impl Store {
 
     /// Only moderators may speak right now, and the user is none.
     pub fn is_held_back(&self) -> bool {
-        self.is_queue_controlled && self.current_server().permission < permission::CHANNEL_MOD
+        self.is_queue_controlled && self.level_in(self.channel) < permission::CHANNEL_MOD
     }
 
     /// Whether the user's voice should reach the channel.

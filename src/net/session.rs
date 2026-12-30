@@ -393,6 +393,7 @@ impl App {
     /// Forgets what the App knows about the last voice group.
     fn changed_server(&mut self) {
         self.store.clear_server();
+        self.open_channels();
         self.inputs.set("message", "");
         if self.store.server.is_none() {
             self.entered = None;
@@ -594,12 +595,18 @@ impl App {
         }
         let server = self.store.server.map(|id| self.name_of(id)).unwrap_or_default();
         match *popup {
-            Popup::ServerSetting(_) => self.read_list(List::ServerRoster, "/server-members", vec![("serverId", server)]),
+            Popup::ServerSetting(id) => {
+                self.store.expect_roster(Some(id), None);
+                let about = || vec![("serverId", self.name_of(id))];
+                let (members, applications) = (about(), about());
+                self.read_list(List::ServerRoster, "/server-members", members);
+                if self.store.server_by_id(id).is_some_and(|server| server.permission >= permission::SERVER_ADMIN) {
+                    self.read_list(List::RosterApplications, "/member-applications", applications);
+                }
+            }
             Popup::ChannelSetting(id) => {
                 let channel = self.name_of(id);
-                if let Some(live) = &mut self.store.live {
-                    live.roster_channel = id;
-                }
+                self.store.expect_roster(None, Some(id));
                 self.read_list(List::ChannelRoster, "/channel-members", vec![("serverId", server), ("channelId", channel)]);
             }
             Popup::UserInfo(id) => {
@@ -908,7 +915,7 @@ mod tests {
             return;
         }
         a.settle();
-        a.app.store.invite_member(a.app.member_named(&b.app.store.user.name).unwrap().user.id, "回來吧");
+        a.app.store.invite_member(a.app.here(), a.app.member_named(&b.app.store.user.name).unwrap().user.id, "回來吧");
         b.wait("the invitation", |app| !app.store.invitations.is_empty());
         b.app.store.answer_invitations(&[b.app.store.invitations[0].server], true);
         b.wait("being a member", |app| app.store.current_server().permission == MEMBER && app.store.invitations.is_empty());
@@ -1231,18 +1238,18 @@ mod tests {
         b.wait("the broadcast", |app| app.store.action_message.as_ref().is_some_and(|message| message.content.contains("廣播測試")));
 
         // What a moderator can do
-        a.app.store.set_nickname(b_id, Some("小B".into()));
+        a.app.store.set_nickname(a.app.here(), b_id, Some("小B".into()));
         b.wait("the nickname", |app| app.store.member(app.store.user.id).is_some_and(|member| member.nickname.as_deref() == Some("小B")));
         a.app.store.mute(b_id, true, true);
         a.wait("that the other one is muted", |app| app.store.member(b_id).unwrap().is_text_muted);
         a.app.store.mute(b_id, true, false);
         a.wait("that the other one may write", |app| !app.store.member(b_id).unwrap().is_text_muted);
         // A channel on the top level is a category, which has administrators but no moderators.
-        a.app.store.set_permission(b_id, CHANNEL_ADMIN, true);
+        a.app.store.set_permission(a.app.here(), b_id, CHANNEL_ADMIN, true, a.app.store.channel);
         b.wait("being an administrator of the channel", |app| app.store.current_server().permission == CHANNEL_ADMIN);
-        a.app.store.set_permission(b_id, CHANNEL_ADMIN, false);
+        a.app.store.set_permission(a.app.here(), b_id, CHANNEL_ADMIN, false, a.app.store.channel);
         b.wait("being a member again", |app| app.store.current_server().permission == MEMBER);
-        a.app.store.set_nickname(b_id, None);
+        a.app.store.set_nickname(a.app.here(), b_id, None);
         b.wait("no nickname", |app| app.store.member(app.store.user.id).is_some_and(|member| member.nickname.is_none()));
 
         // The microphone
@@ -1292,9 +1299,9 @@ mod tests {
         a.app.store.edit_server(Server { slogan: server.slogan.clone(), ..a.app.store.current_server() });
         b.wait("the old slogan", |app| app.store.current_server().slogan == server.slogan);
         a.app.open(Popup::ServerSetting(server.id));
-        a.wait("all members", |app| app.store.roster(None).len() >= 2);
+        a.wait("all members", |app| app.store.server_roster.len() >= 2);
         a.app.open(Popup::ChannelSetting(chat));
-        a.wait("the members of the channel", |app| app.store.roster(Some(chat)).len() >= 2);
+        a.wait("the members of the channel", |app| app.store.members_of_channel(chat).len() >= 2);
         a.app.close_popups();
 
         // Out of the channel, out of the voice group, and back
@@ -1303,11 +1310,11 @@ mod tests {
         a.settle();
         a.app.store.remove_from_channel(b_id, time::now() + 60);
         b.wait("being in the lobby", |app| app.store.current_channel().is_lobby);
-        a.app.store.unblock(b_id, Some(chat));
-        a.app.store.remove_member(b_id, time::now() + 60);
+        a.app.store.unblock(a.app.here(), b_id, Some(chat));
+        a.app.store.remove_member(a.app.here(), b_id, time::now() + 60);
         b.wait("being out", |app| app.store.server.is_none() && app.screen == Screen::Home);
         a.wait("that the other one is out", |app| app.member_named(&b_name).is_none());
-        a.app.store.unblock(b_id, None);
+        a.app.store.unblock(a.app.here(), b_id, None);
         a.settle();
         b.settle();
         b.app.close_popups();
@@ -1433,7 +1440,7 @@ mod tests {
         b.app.store.apply_member(server, "請讓我加入");
         a.app.open(Popup::ServerSetting(a.app.store.server.unwrap()));
         a.wait("the application", |app| app.store.member_applications.iter().any(|application| application.sender.id == b_id && application.description == "請讓我加入"));
-        a.app.store.answer_member(b_id, true);
+        a.app.store.answer_member(a.app.here(), b_id, true);
         b.wait("being a member", |app| app.store.current_server().permission == MEMBER);
         a.wait("no application", |app| app.store.member_applications.iter().all(|application| application.sender.id != b_id));
         a.app.close_popups();
@@ -1475,7 +1482,7 @@ mod tests {
         a.wait("having no microphone", |app| app.store.queue_direct == 0);
         a.app.store.remove_from_queue(b_id);
         b.wait("being out of the queue", |app| app.store.queue.is_empty());
-        a.app.store.add_to_queue(b_id);
+        a.app.store.add_to_queue(b_id, a.app.store.channel);
         b.wait("being put into the queue", |app| app.store.queue_position() == Some(0));
         b.app.store.toggle_mic();
         b.wait("an empty queue", |app| app.store.queue.is_empty());
@@ -1517,7 +1524,7 @@ mod tests {
         c.app.store.apply_member(server, "不會被接受");
         a.app.open(Popup::ServerSetting(a.app.store.server.unwrap()));
         a.wait("the application", |app| app.store.member_applications.iter().any(|application| application.sender.id == c_id));
-        a.app.store.answer_member(c_id, false);
+        a.app.store.answer_member(a.app.here(), c_id, false);
         a.wait("no application", |app| app.store.member_applications.iter().all(|application| application.sender.id != c_id));
         c.settle();
         assert!(c.app.store.current_server().permission < MEMBER);

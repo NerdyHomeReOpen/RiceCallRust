@@ -470,6 +470,25 @@ impl Store {
         self.channel_events.insert(0, ChannelEvent { kind: EventKind::Move, member: user, from, to: Some(to), at: time::now() });
     }
 
+    pub fn move_members(&mut self, users: &[Id], to: Id) {
+        let server = self.server.unwrap_or(0);
+        if !self.send("moveUserToChannel", |live| {
+            let user = |id: &Id| json!({ "userId": live.ids.name(*id), "serverId": live.ids.name(server), "channelId": live.ids.name(to) });
+            users.iter().map(user).collect()
+        }) {
+            users.iter().for_each(|user| self.move_member(*user, to));
+        }
+    }
+
+    /// Takes members out of the voice group; they may come back.
+    pub fn kick_members(&mut self, users: &[Id]) {
+        let server = self.server.unwrap_or(0);
+        if !self.send("blockUserFromServer", |live| users.iter().map(|id| json!({ "userId": live.ids.name(*id), "serverId": live.ids.name(server) })).collect()) {
+            self.queue.retain(|user| !users.contains(user));
+            self.members.iter_mut().filter(|member| users.contains(&member.user.id)).for_each(|member| member.channel = None);
+        }
+    }
+
     pub fn send_channel_message(&mut self, content: &str) {
         let content = content.trim();
         if content.is_empty() {
@@ -498,39 +517,39 @@ impl Store {
 
     // Members
 
-    fn edit_member(&mut self, id: Id, event: &'static str, payload: impl FnOnce(&Live) -> Value, change: impl FnOnce(&mut Member)) {
-        let is_live = self.send_here(event, |live| {
+    fn edit_member(&mut self, server: Id, id: Id, event: &'static str, payload: impl FnOnce(&Live) -> Value, change: impl FnOnce(&mut Member)) {
+        let is_live = self.send(event, |live| {
             let mut payload = payload(live);
             payload["userId"] = live.ids.name(id).into();
-            payload
+            payload["serverId"] = live.ids.name(server).into();
+            vec![payload]
         });
         if !is_live && let Some(member) = self.member_mut(id) {
             change(member);
         }
     }
 
-    pub fn set_nickname(&mut self, id: Id, nickname: Option<String>) {
+    pub fn set_nickname(&mut self, server: Id, id: Id, nickname: Option<String>) {
         let name = nickname.clone();
-        self.edit_member(id, "editMember", |_| json!({ "update": { "nickname": name } }), |member| member.nickname = nickname);
+        self.edit_member(server, id, "editMember", |_| json!({ "update": { "nickname": name } }), |member| member.nickname = nickname);
     }
 
     /// Makes someone a member, moderator or administrator. The levels between are given for a channel and what is under it.
-    pub fn set_permission(&mut self, id: Id, wanted: u8, is_set: bool) {
+    pub fn set_permission(&mut self, server: Id, id: Id, wanted: u8, is_set: bool, channel: Id) {
         let level = if is_set { wanted } else { permission::MEMBER };
         let update = json!({ "permissionLevel": level });
         let change = |member: &mut Member| member.permission = level;
         if wanted >= permission::SERVER_ADMIN {
-            return self.edit_member(id, "editServerPermission", |_| json!({ "update": update }), change);
+            return self.edit_member(server, id, "editServerPermission", |_| json!({ "update": update }), change);
         }
-        let channel = self.member(id).and_then(|member| member.channel).and_then(|id| self.channel_by_id(id));
-        let channel = channel.map_or(self.channel, |channel| channel.category.filter(|_| wanted == permission::CHANNEL_ADMIN).unwrap_or(channel.id));
-        self.edit_member(id, "editChannelPermission", |live| json!({ "channelId": live.ids.name(channel), "update": update }), change);
+        self.edit_member(server, id, "editChannelPermission", |live| json!({ "channelId": live.ids.name(channel), "update": update }), change);
     }
 
     pub fn mute(&mut self, id: Id, is_text: bool, is_muted: bool) {
         let channel = self.member(id).and_then(|member| member.channel).unwrap_or(self.channel);
         let mute = if is_text { json!({ "isTextMuted": is_muted }) } else { json!({ "isVoiceMuted": is_muted }) };
         self.edit_member(
+            self.server.unwrap_or(0),
             id,
             "muteUserInChannel",
             |live| json!({ "channelId": live.ids.name(channel), "mute": mute }),
@@ -554,10 +573,10 @@ impl Store {
     }
 
     /// Takes a member out of the voice group and keeps them out until then; -1 is for good.
-    pub fn remove_member(&mut self, id: Id, until: i64) {
+    pub fn remove_member(&mut self, server: Id, id: Id, until: i64) {
         if self.is_live() {
-            self.edit_member(id, "blockUserFromServer", |_| json!({ "blockedUntil": until_ms(until) }), |_| {});
-            return self.terminate(id, self.server.unwrap_or(0));
+            self.edit_member(server, id, "blockUserFromServer", |_| json!({ "blockedUntil": until_ms(until) }), |_| {});
+            return self.terminate(id, server);
         }
         self.queue.retain(|user| *user != id);
         if let Some(member) = self.member_mut(id) {
@@ -570,7 +589,7 @@ impl Store {
     pub fn remove_from_channel(&mut self, id: Id, until: i64) {
         let from = self.member(id).and_then(|member| member.channel);
         if self.is_live() {
-            return self.edit_member(id, "blockUserFromChannel", |live| json!({ "channelId": live.ids.name(from.unwrap_or(0)), "blockedUntil": until_ms(until) }), |_| {});
+            return self.edit_member(self.server.unwrap_or(0), id, "blockUserFromChannel", |live| json!({ "channelId": live.ids.name(from.unwrap_or(0)), "blockedUntil": until_ms(until) }), |_| {});
         }
         if let Some(lobby) = self.channels.iter().find(|channel| channel.is_lobby).map(|channel| channel.id) {
             self.move_member(id, lobby);
@@ -581,10 +600,10 @@ impl Store {
     }
 
     /// Lets a member back into the voice group, or into a channel.
-    pub fn unblock(&mut self, id: Id, channel: Option<Id>) {
+    pub fn unblock(&mut self, server: Id, id: Id, channel: Option<Id>) {
         match channel {
-            None => self.edit_member(id, "unblockUserFromServer", |_| json!({}), |member| member.blocked_until = None),
-            Some(channel) => self.edit_member(id, "unblockUserFromChannel", |live| json!({ "channelId": live.ids.name(channel) }), |member| member.channel_block = None),
+            None => self.edit_member(server, id, "unblockUserFromServer", |_| json!({}), |member| member.blocked_until = None),
+            Some(channel) => self.edit_member(server, id, "unblockUserFromChannel", |live| json!({ "channelId": live.ids.name(channel) }), |member| member.channel_block = None),
         }
     }
 
@@ -596,8 +615,8 @@ impl Store {
         }
     }
 
-    pub fn invite_member(&mut self, id: Id, description: &str) {
-        self.send_here("sendMemberInvitation", |live| json!({ "receiverId": live.ids.name(id), "preset": { "description": description } }));
+    pub fn invite_member(&mut self, server: Id, id: Id, description: &str) {
+        self.send("sendMemberInvitation", |live| vec![json!({ "receiverId": live.ids.name(id), "serverId": live.ids.name(server), "preset": { "description": description } })]);
     }
 
     /// Answers the invitations of these voice groups to become a member.
@@ -613,8 +632,9 @@ impl Store {
     }
 
     /// Accepts or refuses someone who asked to become a member.
-    pub fn answer_member(&mut self, id: Id, is_accepted: bool) {
-        if self.send_here(if is_accepted { "approveMemberApplication" } else { "rejectMemberApplication" }, |live| json!({ "userId": live.ids.name(id) })) {
+    pub fn answer_member(&mut self, server: Id, id: Id, is_accepted: bool) {
+        let event = if is_accepted { "approveMemberApplication" } else { "rejectMemberApplication" };
+        if self.send(event, |live| vec![json!({ "userId": live.ids.name(id), "serverId": live.ids.name(server) })]) {
             return;
         }
         let Some(index) = self.member_applications.iter().position(|application| application.sender.id == id) else { return };
@@ -628,6 +648,7 @@ impl Store {
                 user,
                 nickname: None,
                 permission: permission::MEMBER,
+                highest: 0,
                 contribution: 0,
                 joined_at: time::now(),
                 channel: None,
@@ -660,8 +681,8 @@ impl Store {
         }
     }
 
-    pub fn add_to_queue(&mut self, id: Id) {
-        if !self.send_to_queue("addUserToQueue", id, None) {
+    pub fn add_to_queue(&mut self, id: Id, channel: Id) {
+        if !self.send_here("addUserToQueue", |live| json!({ "userId": live.ids.name(id), "channelId": live.ids.name(channel) })) {
             self.queue.push(id);
         }
     }

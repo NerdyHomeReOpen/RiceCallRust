@@ -218,6 +218,9 @@ pub struct Dom {
     pressed: Vec<Id>,
     dragging: Option<Id>,
     scroll: HashMap<Id, Vec2>,
+    /// The element that has to come into the middle of its list, and lists that are on their way to an offset.
+    wanted: Option<&'static str>,
+    ways: HashMap<Id, f32>,
     bars: HashMap<Id, [bool; 2]>,
     /// The lists that stay at their end.
     ends: HashMap<&'static str, End>,
@@ -297,6 +300,7 @@ struct Node {
     window_drag: bool,
     end: Option<&'static str>,
     scroll_x: Option<f32>,
+    mark: Option<&'static str>,
     ellipsis: bool,
     max_lines: Option<usize>,
     anchor: Option<Anchor>,
@@ -351,6 +355,21 @@ impl Dom {
         self.ends.get(name).is_none_or(|end| end.is_near)
     }
 
+    /// Scrolls the element with this mark into the middle of its list, with an animation.
+    pub fn reveal(&mut self, mark: &'static str) {
+        self.wanted = Some(mark);
+    }
+
+    fn find_way(&mut self, tree: &Tree) {
+        let Some(node) = self.wanted.and_then(|mark| tree.nodes.iter().find(|node| node.mark == Some(mark))) else { return };
+        self.wanted = None;
+        let list = std::iter::successors(node.parent, |parent| tree.nodes[*parent].parent).map(|index| &tree.nodes[index]).find(|node| node.scrolls[1]);
+        if let Some(list) = list {
+            let target = list.scroll.y + node.rect.center().y - list.padding_box.center().y;
+            self.ways.insert(list.id, target.clamp(0.0, list.scroll_max.y.max(0.0)));
+        }
+    }
+
     pub fn go_to_end(&mut self, name: &'static str) {
         self.ends.entry(name).or_default().is_wanted = true;
     }
@@ -384,6 +403,10 @@ impl Dom {
             self.layout(&ctx, &mut tree, first, screen);
         }
 
+        if self.wanted.is_some() {
+            self.find_way(&tree);
+            ctx.request_repaint();
+        }
         let order = paint_order(&tree);
         let mut clicks = Vec::new();
         let hit = self.events(&ctx, &mut tree, &order, screen, list, inputs, &mut clicks);
@@ -534,6 +557,7 @@ impl Dom {
             window_drag: el.window_drag,
             end: el.end,
             scroll_x: el.scroll_x,
+            mark: el.mark,
             ellipsis: false,
             max_lines: None,
             anchor: el.anchor,
@@ -671,15 +695,25 @@ impl Dom {
             {
                 offset.y = node.scroll_max.y;
             }
-            if let Some(target) = node.scroll_x {
-                let distance = target - offset.x;
+            let approach = |offset: &mut f32, target: f32| {
+                let distance = target - *offset;
                 if distance.abs() > 0.5 {
                     let step = 1.0 - (-14.0 * ctx.input(|i| i.stable_dt.min(0.05))).exp();
-                    offset.x += distance * step;
+                    *offset += distance * step;
                     ctx.request_repaint();
+                    true
                 } else {
-                    offset.x = target;
+                    *offset = target;
+                    false
                 }
+            };
+            if let Some(target) = node.scroll_x {
+                approach(&mut offset.x, target);
+            }
+            if let Some(target) = self.ways.get(&node.id)
+                && !approach(&mut offset.y, *target)
+            {
+                self.ways.remove(&node.id);
             }
             *offset = offset.max(Vec2::ZERO).min(node.scroll_max.max(Vec2::ZERO));
             node.scroll = *offset;
@@ -755,7 +789,7 @@ impl Dom {
             }
         }
         let pos = pos.unwrap_or_default();
-        let event = |node: &Node| Event { ctx: ctx.clone(), pos, rect: node.rect, is_hover: false };
+        let event = |node: &Node| Event { ctx: ctx.clone(), pos, rect: node.rect, before: Rect::NOTHING, is_hover: false };
         let ids: Vec<Id> = hit.iter().map(|&i| nodes[i].id).collect();
 
         // Scrolling
@@ -767,6 +801,7 @@ impl Dom {
                 }
                 let target = (node.scroll - wheel).max(Vec2::ZERO).min(node.scroll_max.max(Vec2::ZERO));
                 if target != node.scroll {
+                    self.ways.remove(&node.id);
                     self.scroll.insert(node.id, target);
                     ctx.request_repaint();
                     break;
@@ -841,11 +876,12 @@ impl Dom {
             }
         }
         if let Some(dragging) = self.dragging {
-            if let Some(node) = nodes.iter_mut().find(|node| node.id == dragging)
-                && let Some(act) = node.on.drag.take()
+            if let Some(index) = nodes.iter().position(|node| node.id == dragging)
+                && let Some(act) = nodes[index].on.drag.take()
             {
-                let event = event(node);
-                acts.push((act, event));
+                let siblings = nodes[index].parent.map_or(&[][..], |parent| &nodes[parent].children);
+                let before = siblings.iter().take_while(|sibling| **sibling != index).last().map_or(Rect::NOTHING, |before| nodes[*before].rect);
+                acts.push((act, Event { before, ..event(&nodes[index]) }));
             }
             if !down {
                 self.dragging = None;
@@ -860,13 +896,13 @@ impl Dom {
                 let node = &nodes[i];
                 self.pressed.contains(&node.id) && (node.on.click.is_some() || node.on.double_click.is_some() || matches!(node.kind, Kind::Select { .. }))
             });
+            // Like in a browser, the second click is a click, too, and then a double click for whatever has a use for it.
+            let double_clicked = hit.iter().copied().find(|&i| double && self.pressed.contains(&nodes[i].id) && nodes[i].on.double_click.is_some());
             if let Some(index) = clicked {
                 let node = &mut nodes[index];
                 let event = event(node);
                 let is_select = matches!(node.kind, Kind::Select { .. });
-                if double && let Some(act) = node.on.double_click.take() {
-                    acts.push((act, event));
-                } else if let Some(act) = node.on.click.take() {
+                if let Some(act) = node.on.click.take() {
                     acts.push((act, event));
                 }
                 let was_open = self.open_select.take();
@@ -874,6 +910,10 @@ impl Dom {
                     self.open_select = Some(nodes[index].id);
                 }
                 ctx.request_repaint();
+            }
+            if let Some(index) = double_clicked {
+                let event = event(&nodes[index]);
+                acts.extend(nodes[index].on.double_click.take().map(|act| (act, event)));
             }
         }
         let has_menu = |node: &Node| node.on.menu.is_some() || matches!(&node.kind, Kind::Input(spec) if !spec.read_only);
@@ -956,7 +996,7 @@ impl Dom {
                 let flow = text::flow(&ctx, runs, &node.style.text, content.width());
                 let pointer = hit.contains(&index).then(|| ctx.input(|i| (i.pointer.latest_pos().unwrap_or_default(), i.pointer.primary_clicked())));
                 if let Some(act) = flow.paint(&painter, content, runs, &node.style.text, node.opacity, pointer) {
-                    let event = Event { ctx: ctx.clone(), pos: ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default(), rect: node.rect, is_hover: false };
+                    let event = Event { ctx: ctx.clone(), pos: ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default(), rect: node.rect, before: Rect::NOTHING, is_hover: false };
                     acts.push((act, event));
                 }
             }
@@ -998,7 +1038,7 @@ impl Dom {
                     }
                 }
                 let node = &mut tree.nodes[index];
-                let event = Event { ctx: ctx.clone(), pos: node.rect.left_bottom(), rect: node.rect, is_hover: false };
+                let event = Event { ctx: ctx.clone(), pos: node.rect.left_bottom(), rect: node.rect, before: Rect::NOTHING, is_hover: false };
                 if !result.has_focus && self.focus.contains(&node.id) && let Some(blur) = node.on.blur.take() {
                     acts.push((blur, event.clone()));
                 }
@@ -1291,6 +1331,7 @@ fn add_pseudo(tree: &mut Tree, parent: usize, id: Id, style: Computed, inherited
         window_drag: false,
         end: None,
         scroll_x: None,
+        mark: None,
         ellipsis: false,
         max_lines: None,
         anchor: None,
@@ -1872,6 +1913,49 @@ mod tests {
         assert_eq!(show(&mut dom, 21, None), 10.0);
         dom.go_to_end("list");
         assert_eq!((show(&mut dom, 21, None), dom.is_near_end("list")), (320.0, true));
+    }
+
+    #[test]
+    fn an_element_comes_into_the_middle_of_its_list() {
+        let (ctx, mut dom) = (Context::default(), Dom::default());
+        let show = |dom: &mut Dom, marked: usize| {
+            for _ in 0..60 {
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+                    let row = |index: usize| if index == marked { div("shrink-0 h-[20px]").mark("me") } else { div("shrink-0 h-[20px]") };
+                    let list = div("flex flex-col w-[100px] h-[100px] overflow-y-auto").child(div("flex shrink-0 flex-col").children((0..50).map(row)));
+                    dom.show(ui, vec![div("").child(list)], &mut Inputs::default());
+                });
+                output.textures_delta.clear();
+            }
+            dom.scroll.values().map(|scroll| scroll.y).fold(0.0, f32::max)
+        };
+        assert_eq!(show(&mut dom, 20), 0.0);
+        dom.reveal("me");
+        // Its middle is at 410, and that of the list at 50.
+        assert_eq!(show(&mut dom, 20), 360.0);
+        dom.reveal("me");
+        assert_eq!(show(&mut dom, 49), 900.0, "not beyond the end");
+    }
+
+    #[test]
+    fn a_double_click_is_two_clicks_first() {
+        let count = |has_button: bool| {
+            let (ctx, mut dom) = (Context::default(), Dom::default());
+            let mut acts = Vec::new();
+            let press = |pressed| egui::Event::PointerButton { pos: pos2(10.0, 10.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            for event in [egui::Event::PointerMoved(pos2(10.0, 10.0)), press(true), press(false), press(true), press(false)] {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), events: vec![event], ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let row = div("w-[100px] h-[20px]").click(|_, _| {}).double_click(|_, _| {});
+                    let row = if has_button { row.child(div("w-[50px] h-[20px]").click(|_, _| {})) } else { row };
+                    acts.push(dom.show(ui, vec![div("").child(row)], &mut Inputs::default()).len());
+                });
+                output.textures_delta.clear();
+            }
+            acts
+        };
+        assert_eq!(count(false), [0, 0, 1, 0, 2]);
+        assert_eq!(count(true), [0, 0, 1, 0, 2], "a button in the row does not keep the row from its double click");
     }
 
     #[test]

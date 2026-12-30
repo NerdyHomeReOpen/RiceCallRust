@@ -105,15 +105,24 @@ fn notice(message: &Message, is_channel: bool) -> El {
 }
 
 fn sender_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
-    let rights = server::Rights::over(app, id);
+    let channel = app.store.channel;
+    let rights = server::Rights::over(app, id, channel);
+    // Those who have left since are only known from what they wrote.
+    let member = app.store.members.iter().find(|member| member.user.id == id);
+    let sent = app.store.messages.iter().rev().filter_map(|message| message.sender.as_ref()).find(|sender| sender.id == id);
+    let level = member.map(|member| member.permission).or(sent.map(|sender| sender.permission)).unwrap_or(permission::GUEST);
+    let is_lower = !rights.is_self && level < rights.own;
+    let is_admin = rights.own >= permission::SERVER_ADMIN;
+    let is_here = member.is_some_and(|member| member.channel == Some(channel)) && !app.store.current_channel().is_lobby;
+    let can_manage = is_lower && level >= permission::MEMBER && rights.is_moderator;
     Items::default()
         .add_if(!rights.is_self, item("direct-message", move |app, _| app.open(Popup::DirectMessage(id))))
         .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
-        .add_if(rights.can_kick_from_channel && rights.is_in_same_channel, item("kick-channel", move |app, _| app.open(Popup::KickFromChannel(id))))
-        .add_if(rights.can_kick_from_server, item("kick-server", move |app, _| app.open(Popup::KickFromServer(id))))
-        .add_if(rights.can_kick_from_server, item("block", move |app, _| app.open(Popup::BlockMember(id))))
-        .add_if(rights.can_invite, item("invite-to-be-member", move |app, _| app.open(Popup::InviteMember(id))))
-        .add_if(rights.can_manage, server::member_management(app, id, true))
+        .add_if(is_lower && is_here && rights.is_moderator, item("kick-channel", move |app, _| app.open(Popup::KickFromChannel(id))))
+        .add_if(is_lower && member.is_some() && is_admin, item("kick-server", move |app, _| app.open(Popup::KickFromServer(id))))
+        .add_if(is_lower && is_admin, item("block", move |app, _| app.open(Popup::BlockMember(id))))
+        .add_if(!rights.is_self && level < permission::MEMBER && is_admin, item("invite-to-be-member", move |app, _| app.open(Popup::InviteMember(id))))
+        .add_some(server::member_management(app, id, level, Some(channel)).filter(|_| can_manage))
         .build()
 }
 

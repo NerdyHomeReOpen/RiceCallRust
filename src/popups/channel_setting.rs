@@ -54,9 +54,9 @@ fn save(app: &mut App) {
 
 pub fn view(app: &App, window: &Window) -> El {
     let Draft::Channel(channel) = &window.draft else { return div("popup-wrapper") };
-    let is_read_only = app.store.current_server().permission < permission::CHANNEL_MOD;
+    let is_read_only = app.store.level_in(channel.id) < permission::CHANNEL_MOD;
     let id = channel.id;
-    let members = app.store.roster(Some(id));
+    let members = app.store.members_of_channel(id);
     let moderators: Vec<&Member> = members.iter().filter(|member| (permission::CHANNEL_MOD..permission::SERVER_ADMIN).contains(&member.permission)).collect();
     let blocked: Vec<&Member> = members.iter().filter(|member| member.is_blocked_in(id)).collect();
 
@@ -77,7 +77,7 @@ pub fn view(app: &App, window: &Window) -> El {
                 .child(switch(channel.forbid_guest_voice, "forbid-guest-voice-label", |channel| &mut channel.forbid_guest_voice)),
         ),
         4 => div(PAGE).child(title("text-permission")).child(text(window, channel)),
-        5 => div(LIST_PAGE).child(member_table(app, window, &MODERATOR_TABLE, "channel-management", moderators)),
+        5 => div(LIST_PAGE).child(member_table(app, window, &MODERATOR_TABLE, "channel-management", moderators, Some(id))),
         _ => {
             let title = format!("{} ({})", t("blacklist"), blocked.len());
             let until = |member: &Member| member.channel_block.map(|(_, until)| until);

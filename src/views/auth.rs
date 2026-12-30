@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_field_says_what_is_wrong_once_it_was_used() {
-        let event = Event { ctx: Context::default(), pos: Pos2::ZERO, rect: Rect::ZERO, is_hover: false };
+        let event = Event { ctx: Context::default(), pos: Pos2::ZERO, rect: Rect::ZERO, before: Rect::ZERO, is_hover: false };
         let mut app = App::new(&event.ctx);
         app.screen = Screen::Register;
         assert_eq!(errors(&app), [None; 5]);

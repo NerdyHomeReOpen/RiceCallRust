@@ -94,6 +94,7 @@ fn member(user: User, permission: u8) -> Member {
         user,
         nickname: None,
         permission,
+        highest: 0,
         contribution: 2500,
         joined_at: AT,
         channel: Some(2),
