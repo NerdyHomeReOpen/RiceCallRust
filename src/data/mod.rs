@@ -410,6 +410,8 @@ pub struct Store {
     pub servers: Vec<Server>,
     /// What the last search found, with a service.
     pub found: Vec<Id>,
+    /// Recommended to everybody, in this order.
+    pub recommended: Vec<Id>,
     /// The voice group and channel the user is in.
     pub server: Option<Id>,
     pub channel: Id,

@@ -308,6 +308,9 @@ pub fn tick(app: &mut App, ctx: &Context) {
     if app.store.favorite_added_at.is_some_and(|at| wait(now + FAVORITE_TIP - crate::data::time::now_ms().saturating_sub(at) as f64 / 1000.0)) {
         app.store.favorite_added_at = None;
     }
+    if app.store.is_live() && app.store.user.id != 0 && !app.screen.is_auth() && wait(app.news_at) {
+        app.load_news();
+    }
     if app.search_at.is_some_and(wait) {
         app.search_servers_now(false);
     }

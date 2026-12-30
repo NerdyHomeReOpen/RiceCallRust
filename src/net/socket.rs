@@ -339,7 +339,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), is_secure: false };
         let (tell, told) = mpsc::channel();
-        let socket = Socket::connect(address, token, "0.5.1", move |signal| drop(tell.send(signal)));
+        let socket = Socket::connect(address, token, "0.5.3", move |signal| drop(tell.send(signal)));
         (listener, socket, told)
     }
 
@@ -375,7 +375,7 @@ mod tests {
         let (listener, socket, told) = start();
         socket.emit("early", vec![]);
         let (mut stream, path) = accept(&listener);
-        assert_eq!(path, "/socket.io/?EIO=4&transport=websocket&token=a%2Bb&version=0.5.1");
+        assert_eq!(path, "/socket.io/?EIO=4&transport=websocket&token=a%2Bb&version=0.5.3");
         stream.send(Message::text(r#"40{"sid":"y"}"#)).unwrap();
         assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Connected));
         // What was sent before there was a connection comes first, then the heartbeat, whose answer gives the latency.

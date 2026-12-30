@@ -214,6 +214,14 @@ pub struct App {
     pub has_new_pictures: bool,
     /// When the connection was lost.
     pub offline_since: Option<f64>,
+    /// What has to arrive after a lost connection before the lists are read again.
+    pub awaited: Vec<&'static str>,
+    /// Voice groups that the service was asked to let the user into, and when it is too late for an answer. The oldest is the first.
+    pub unanswered: Vec<(data::Id, f64)>,
+    /// The voice group that is shown and its announcement.
+    pub entered: Option<(data::Id, String)>,
+    /// When to read the announcements and recommendations for everybody again.
+    pub news_at: f64,
     /// When to look for voice groups with the typed text.
     pub search_at: Option<f64>,
 }
@@ -278,6 +286,10 @@ impl App {
             filled_password: String::new(),
             has_new_pictures: false,
             offline_since: None,
+            awaited: Vec::new(),
+            unanswered: Vec::new(),
+            entered: None,
+            news_at: 0.0,
             search_at: None,
             main_size: MAIN_SIZE,
             place: None,
@@ -569,12 +581,17 @@ impl App {
         self.entered_server();
     }
 
-    /// Shows the voice group the user came into.
+    /// Shows the voice group when the user has just come into it, and its announcement when that is new.
     pub fn entered_server(&mut self) {
-        self.screen = Screen::Server;
-        if !self.store.current_server().announcement.is_empty() {
+        let server = self.store.current_server();
+        let now = (server.id, server.announcement);
+        if self.entered.as_ref().is_none_or(|(id, _)| *id != now.0) {
+            self.screen = Screen::Server;
+        }
+        if self.entered.as_ref() != Some(&now) && !now.1.is_empty() {
             self.open(Popup::ServerAnnouncement);
         }
+        self.entered = Some(now);
     }
 
     fn view(&self, index: usize) -> Vec<El> {

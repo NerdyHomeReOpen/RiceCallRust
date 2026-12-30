@@ -74,18 +74,37 @@ impl List {
     }
 }
 
+/// Something that is read from the service as a whole.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Part {
+    User,
+    /// The voice group the user is in, which may be in none of their lists.
+    CurrentServer,
+    Of(List),
+}
+
+/// An event about an entry of a list.
+struct Change {
+    action: &'static str,
+    id: String,
+    payload: Value,
+}
+
 pub struct Live {
     pub link: Link,
     pub ids: Ids,
     user: Value,
     lists: HashMap<List, Vec<Value>>,
+    /// For what is being read, the number of the question and what has changed since. The answer may be older than that.
+    readings: HashMap<Part, (u64, Vec<Change>)>,
+    questions: u64,
     /// The channel that [`List::ChannelRoster`] is about.
     pub roster_channel: Id,
 }
 
 impl Live {
     pub fn new(link: Link) -> Self {
-        Self { link, ids: Ids::default(), user: Value::Null, lists: HashMap::new(), roster_channel: 0 }
+        Self { link, ids: Ids::default(), user: Value::Null, lists: HashMap::new(), readings: HashMap::new(), questions: 0, roster_channel: 0 }
     }
 
     /// A field of the signed-in user, such as `currentServerId`; empty when it is not set.
@@ -107,6 +126,28 @@ impl Live {
         let key = entry.pointer(list.key()).cloned();
         entries.retain(|old| old.pointer(list.key()) != key.as_ref());
         entries.push(entry);
+    }
+
+    fn change(&mut self, list: List, Change { action, id, payload }: Change) {
+        let entries = self.lists.entry(list).or_default();
+        let is_it = |entry: &Value| entry.pointer(list.key()).is_some_and(|key| *key == id);
+        match action {
+            "Add" => self.put(list, payload["data"].clone()),
+            "Remove" => entries.retain(|entry| !is_it(entry)),
+            _ => entries.iter_mut().filter(|entry| is_it(entry)).for_each(|entry| wire::merge(entry, &payload["update"])),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn last_question_for(&self, part: Part) -> u64 {
+        self.readings[&part].0
+    }
+
+    /// Keeps a change for the answer that is on its way.
+    fn note(&mut self, part: Part, action: &'static str, id: &str, payload: &Value) {
+        if let Some((_, changes)) = self.readings.get_mut(&part) {
+            changes.push(Change { action, id: id.to_owned(), payload: payload.clone() });
+        }
     }
 }
 
@@ -132,6 +173,67 @@ impl Store {
         }
     }
 
+    /// Notes that something is being read. The number belongs to the question.
+    pub fn ask_for(&mut self, part: Part) -> u64 {
+        let Some(live) = &mut self.live else { return 0 };
+        live.questions += 1;
+        live.readings.insert(part, (live.questions, Vec::new()));
+        live.questions
+    }
+
+    /// Without an answer everything stays as it is.
+    pub fn no_answer(&mut self, part: Part, question: u64) {
+        if let Some(live) = &mut self.live {
+            live.readings.retain(|other, (last, _)| *other != part || *last != question);
+        }
+    }
+
+    /// Takes over what was read and what changed in the meantime. False when it is no longer wanted.
+    pub fn answer(&mut self, part: Part, question: u64, value: Value) -> bool {
+        let Some(live) = &mut self.live else { return false };
+        if live.readings.get(&part).is_none_or(|(last, _)| *last != question) {
+            return false;
+        }
+        let changes = live.readings.remove(&part).map(|(_, changes)| changes).unwrap_or_default();
+        match part {
+            Part::User => {
+                let mut user = value;
+                changes.iter().for_each(|change| wire::merge(&mut user, &change.payload));
+                self.set_user(user);
+            }
+            Part::CurrentServer => {
+                self.put_all(Servers, json!([value]));
+                self.change_all(Servers, changes);
+            }
+            Part::Of(list) => {
+                self.set_list(list, value);
+                self.change_all(list, changes);
+            }
+        }
+        true
+    }
+
+    fn change_all(&mut self, list: List, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        self.with_live(|store, live| {
+            for change in changes {
+                if list == Activities {
+                    // The answer may have it already.
+                    let user = &change.payload["user"]["userId"];
+                    let last = live.list(list).iter().filter(|entry| entry["user"]["userId"] == *user).max_by_key(|entry| entry["occurredAt"].as_i64());
+                    if last.is_none_or(|last| last["content"] != change.payload["content"]) {
+                        live.put(list, change.payload);
+                    }
+                } else {
+                    live.change(list, change);
+                }
+            }
+            store.fill(live, list);
+        });
+    }
+
     pub fn set_user(&mut self, user: Value) {
         self.with_live(|store, live| {
             live.user = user;
@@ -140,8 +242,12 @@ impl Store {
     }
 
     pub fn set_list(&mut self, list: List, entries: Value) {
-        if let Value::Array(entries) = entries {
+        if let Value::Array(mut entries) = entries {
             self.with_live(|store, live| {
+                let here = live.own("currentServerId");
+                if list == Servers && !entries.iter().any(|entry| entry["serverId"] == here) {
+                    entries.extend(live.find(list, &here).cloned());
+                }
                 live.lists.insert(list, entries);
                 store.fill(live, list);
             });
@@ -158,11 +264,21 @@ impl Store {
         }
     }
 
-    /// Keeps the answer to a search.
-    pub fn set_found(&mut self, entries: Value) {
+    /// The voice groups that the service recommends, in its order.
+    pub fn set_recommended(&mut self, entries: Value) {
+        self.recommended = self.put_named(entries);
+    }
+
+    /// Takes over voice groups that are only shown and returns their numbers.
+    fn put_named(&mut self, entries: Value) -> Vec<Id> {
         let names: Vec<String> = entries.as_array().into_iter().flatten().filter_map(|entry| entry["serverId"].as_str()).map(str::to_owned).collect();
         self.put_all(OtherServers, entries);
-        self.with_live(|store, live| store.found = names.iter().map(|name| live.ids.number(name)).collect());
+        self.live.as_mut().map(|live| names.iter().map(|name| live.ids.number(name)).collect()).unwrap_or_default()
+    }
+
+    /// Keeps the answer to a search.
+    pub fn set_found(&mut self, entries: Value) {
+        self.found = self.put_named(entries);
     }
 
     /// Someone who was found or who wrote, but is in none of the lists.
@@ -180,7 +296,9 @@ impl Store {
     /// Forgets the voice group the user was in.
     pub fn clear_server(&mut self) {
         self.with_live(|store, live| {
+            live.readings.remove(&Part::CurrentServer);
             for list in OF_SERVER {
+                live.readings.remove(&Part::Of(list));
                 live.lists.remove(&list);
                 store.fill(live, list);
             }
@@ -242,14 +360,11 @@ impl Store {
                 Servers if payload["update"]["properties"]["isFavorite"] == true => self.favorite_added_at = Some(time::now_ms()),
                 _ => {}
             }
-            match action {
-                "Add" => live.put(list, payload["data"].clone()),
-                "Remove" => live.lists.entry(list).or_default().retain(|entry| entry.pointer(list.key()).is_none_or(|key| *key != id)),
-                _ => {
-                    let entries = live.lists.entry(list).or_default();
-                    entries.iter_mut().filter(|entry| entry.pointer(list.key()).is_some_and(|key| *key == id)).for_each(|entry| wire::merge(entry, &payload["update"]));
-                }
+            live.note(Part::Of(list), action, &id, payload);
+            if list == Servers {
+                live.note(Part::CurrentServer, action, &id, payload);
             }
+            live.change(list, Change { action, id, payload: payload.clone() });
         }
         self.fill(live, list);
         if list == Friends {
@@ -286,6 +401,7 @@ impl Store {
             note_activity(live, user, signature);
             self.fill(live, Activities);
         }
+        live.note(Part::User, "Update", "", update);
         wire::merge(&mut live.user, update);
         self.fill_user(live);
     }
@@ -387,7 +503,9 @@ fn note_signature(live: &mut Live, id: &str, update: &Value) {
 fn note_activity(live: &mut Live, user: Value, content: &str) {
     let now = time::now() * 1000;
     let id = format!("new-{}", live.list(Activities).len());
-    live.lists.entry(Activities).or_default().push(json!({ "activityId": id, "content": content, "occurredAt": now, "user": user }));
+    let activity = json!({ "activityId": id, "content": content, "occurredAt": now, "user": user });
+    live.note(Part::Of(Activities), "Add", &id, &activity);
+    live.lists.entry(Activities).or_default().push(activity);
 }
 
 #[cfg(test)]
@@ -478,6 +596,61 @@ pub mod tests {
         assert_eq!(names(store.found_servers("no name has this")), ["S", "T"]);
         store.set_found(json!([]));
         assert!(store.found_servers("s").is_empty());
+    }
+
+    #[test]
+    fn what_changes_during_a_reading_is_not_lost() {
+        let mut store = session();
+        let members = Part::Of(Members);
+        let question = store.ask_for(members);
+        store.receive("serverOnlineMemberAdd", &[json!({ "data": member("b", "c1") })]);
+        store.receive("serverOnlineMemberRemove", &[json!({ "userId": "a", "serverId": "s" })]);
+        // This was read before both.
+        assert!(store.answer(members, question, json!([member("me", "c1"), member("a", "c1")])));
+        assert_eq!(store.members.iter().map(|member| member.user.name.as_str()).collect::<Vec<_>>(), ["me", "b"]);
+        assert_eq!(store.channel_events.len(), 2, "nobody came or went twice");
+
+        // Only the last answer counts.
+        let (old, new) = (store.ask_for(members), store.ask_for(members));
+        assert!(store.answer(members, new, json!([member("me", "c1")])));
+        assert!(!store.answer(members, old, json!([])));
+        assert_eq!(store.members.len(), 1);
+
+        let question = store.ask_for(Part::User);
+        store.receive("userUpdate", &[json!({ "update": { "name": "New" } })]);
+        assert!(store.answer(Part::User, question, json!({ "userId": "me", "name": "Me", "currentServerId": "s", "currentChannelId": "c1" })));
+        assert_eq!(store.user.name, "New");
+
+        // No answer changes nothing, and what comes later does not count twice.
+        let question = store.ask_for(Part::CurrentServer);
+        store.no_answer(Part::CurrentServer, question);
+        let question = store.ask_for(Part::CurrentServer);
+        store.receive("serverUpdate", &[json!({ "serverId": "s", "update": { "name": "T" } })]);
+        assert!(store.answer(Part::CurrentServer, question, json!({ "serverId": "s", "name": "S" })));
+        assert_eq!(store.current_server().name, "T");
+    }
+
+    #[test]
+    fn a_signature_during_a_reading_shows_once() {
+        let mut store = session();
+        let activity = |content: &str, at: i64| json!({ "activityId": content, "content": content, "occurredAt": at, "user": { "userId": "me" } });
+        let activities = Part::Of(Activities);
+        for (answer, expected) in [(json!([activity("old", 1)]), vec!["new", "old"]), (json!([activity("new", 2), activity("old", 1)]), vec!["new", "old"])] {
+            store.set_user(json!({ "userId": "me", "signature": "old" }));
+            let question = store.ask_for(activities);
+            store.receive("userUpdate", &[json!({ "update": { "signature": "new" } })]);
+            assert!(store.answer(activities, question, answer));
+            assert_eq!(store.activities.iter().map(|activity| activity.content.as_str()).collect::<Vec<_>>(), expected);
+        }
+    }
+
+    /// A guest is in a voice group that none of their lists has.
+    #[test]
+    fn the_current_voice_group_stays_when_the_own_ones_are_read() {
+        let mut store = session();
+        let question = store.ask_for(Part::Of(Servers));
+        assert!(store.answer(Part::Of(Servers), question, json!([{ "serverId": "t", "name": "T" }])));
+        assert_eq!((store.current_server().name.as_str(), store.servers.len()), ("S", 2));
     }
 
     #[test]

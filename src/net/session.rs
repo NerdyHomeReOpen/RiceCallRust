@@ -10,15 +10,20 @@ use crate::{
     app::{App, Screen},
     assets,
     audio::Sound,
-    data::{History, Id, Relation, SharedServers, Store, live::List, permission, wire},
+    data::{History, Id, Relation, SharedServers, Store, live::{List, Part}, permission, wire},
     i18n,
     keys::Keys,
     popups::{DialogKind, Popup},
     text::rich,
+    voice::Speaker,
 };
 
 /// How long the service may take to let the user into a voice group.
 const ENTER_SECONDS: f64 = 15.0;
+/// How long reading the voice group may take then. That is longer than all its tries.
+const READ_SERVER_SECONDS: f64 = 70.0;
+/// Announcements, notices and recommended voice groups are read again after this time.
+const NEWS_SECONDS: f64 = 600.0;
 /// The App waits this long after a lost connection before it says so.
 const OFFLINE_SECONDS: f64 = 30.0;
 /// A search starts when nothing was typed for this long.
@@ -128,6 +133,9 @@ impl App {
             }
             live.link.leave(false);
             self.voice.leave();
+            (self.entered, self.news_at) = (None, 0.0);
+            self.awaited.clear();
+            self.unanswered.clear();
             self.inbox = None;
             self.store = Store::signed_out(std::mem::take(&mut self.store));
         }
@@ -199,10 +207,15 @@ impl App {
     fn on_signal(&mut self, signal: Signal) {
         match signal {
             Signal::Connected => {
-                self.offline_since = None;
+                if self.offline_since.take().is_some() {
+                    self.awaited = vec!["user", "userUpdate"];
+                }
                 self.load_user();
             }
-            Signal::Disconnected => self.offline_since = Some(self.offline_since.unwrap_or(self.now)),
+            Signal::Disconnected => {
+                self.offline_since = Some(self.offline_since.unwrap_or(self.now));
+                self.awaited.clear();
+            }
             Signal::Latency(latency) => self.store.latency = latency,
             Signal::Refused(failure) => self.end_session(Some(&failure)),
             Signal::Event(name, payloads) => self.on_event(&name, &payloads),
@@ -215,11 +228,12 @@ impl App {
             "joinSfuChannel" => {
                 let asker = self.store.live.as_ref().and_then(|live| live.link.asker());
                 if let (Some(asker), Some(channel)) = (asker, first["channelId"].as_str()) {
-                    self.voice.enter(asker, channel);
+                    let speakers = first["producers"].as_array().map(|producers| producers.iter().map(speaker).collect());
+                    self.voice.enter(asker, channel, self.own_id(), speakers);
                 }
             }
             "leaveSfuChannel" => self.voice.leave(),
-            "sfuProducerAdd" => self.voice.add(first["userId"].as_str().unwrap_or_default(), first["producerId"].as_str().unwrap_or_default()),
+            "sfuProducerAdd" => self.voice.add(speaker(first)),
             "sfuProducerRemove" => self.voice.remove(first["producerId"].as_str().unwrap_or_default()),
             "tokenUpdate" => {
                 if let (Some(live), Some(token)) = (&self.store.live, first["token"].as_str()) {
@@ -249,14 +263,25 @@ impl App {
                 if self.store.user.signature != signature {
                     self.inputs.set("signature", self.store.user.signature.clone());
                 }
+                if payloads.iter().any(|payload| payload["update"].get("currentChannelId").is_some_and(Value::is_null)) {
+                    self.voice.leave();
+                }
+                self.let_in(payloads);
                 if self.store.server != before {
                     self.changed_server();
+                }
+                if !self.reached("userUpdate") && self.store.server != before {
+                    self.load_server();
                 }
             }
             _ => {
                 self.store.receive(name, payloads);
                 if matches!(name, "friendAdd" | "friendUpdate") {
                     self.load_places_of_friends();
+                }
+                // The announcement may be new.
+                if name == "serverUpdate" && self.entered.is_some() {
+                    self.entered_server();
                 }
             }
         }
@@ -270,8 +295,11 @@ impl App {
         let text = wire::notice(message, &data["parameter"], true);
         match popup["type"].as_str().unwrap_or_default() {
             "applyMember" => {
-                self.joining = None;
                 let server = data["serverId"].as_str().unwrap_or_default().to_owned();
+                if let Some(live) = &mut self.store.live {
+                    let id = live.ids.number(&server);
+                    self.end_entry(|(entry, _)| *entry == id);
+                }
                 self.load_server_card(server.clone(), move |app| {
                     if let Some(live) = &mut app.store.live {
                         let id = live.ids.number(&server);
@@ -326,25 +354,48 @@ impl App {
     /// Asks the service to let the user in. What follows is a new current voice group, a dialog or an error.
     pub fn ask_to_enter(&mut self, id: Id) {
         self.store.join_server(id);
-        self.joining = Some((id, self.now + ENTER_SECONDS));
+        let entry = (id, self.now + ENTER_SECONDS);
+        self.unanswered.push(entry);
+        self.joining = Some(entry);
     }
 
     pub fn give_up_entering(&mut self) {
         self.show_failure(&Failure::no_answer("message:connect-server-failed"));
     }
 
+    /// Finds the oldest question for entering like this and takes it as answered. The window goes when it waits for that one.
+    fn end_entry(&mut self, is_it: impl Fn(&(Id, f64)) -> bool) -> Option<(Id, f64)> {
+        self.unanswered.retain(|(_, until)| *until > self.now);
+        let entry = self.unanswered.remove(self.unanswered.iter().position(is_it)?);
+        self.joining.take_if(|joining| *joining == entry)
+    }
+
+    /// A refusal does not name the voice group, so it belongs to the oldest question.
     fn refuse_entry(&mut self, message: &str) {
         if REFUSALS.contains(&message) {
-            self.joining = None;
+            self.end_entry(|_| true);
         }
     }
 
+    /// Goes on waiting, now for what the voice group is like, when the service has let the user in.
+    fn let_in(&mut self, updates: &[Value]) {
+        for update in updates {
+            let Some(server) = update["update"]["currentServerId"].as_str() else { continue };
+            let id = self.store.live.as_mut().map_or(0, |live| live.ids.number(server));
+            if let Some((id, _)) = self.end_entry(|(entry, _)| *entry == id)
+                && self.entered.as_ref().is_none_or(|(entered, _)| *entered != id)
+            {
+                self.joining = Some((id, self.now + READ_SERVER_SECONDS));
+            }
+        }
+    }
+
+    /// Forgets what the App knows about the last voice group.
     fn changed_server(&mut self) {
         self.store.clear_server();
         self.inputs.set("message", "");
-        if self.store.server.is_some() {
-            self.load_server();
-        } else {
+        if self.store.server.is_none() {
+            self.entered = None;
             self.screen = Screen::Home;
         }
     }
@@ -361,9 +412,26 @@ impl App {
         });
     }
 
+    /// Reads a part of the store. Without an answer it stays as it is.
+    fn read_part(&mut self, part: Part, path: &'static str, query: Query, then: impl FnOnce(&mut App) + Send + 'static) {
+        let question = self.store.ask_for(part);
+        let Some(live) = &self.store.live else { return };
+        live.link.get(path, query, move |app, answer| match answer {
+            Ok(value) => {
+                if app.store.answer(part, question, value) {
+                    then(app);
+                }
+            }
+            Err(failure) if failure.is_session() => app.end_session(Some(&failure)),
+            Err(failure) => {
+                app.store.no_answer(part, question);
+                eprintln!("{path}: {} {}", failure.status, failure.message);
+            }
+        });
+    }
+
     fn read_list(&mut self, list: List, path: &'static str, query: Query) {
-        self.read(path, query, move |app, entries| {
-            app.store.set_list(list, entries);
+        self.read_part(Part::Of(list), path, query, move |app| {
             if list == List::Friends {
                 app.load_places_of_friends();
             }
@@ -381,9 +449,10 @@ impl App {
 
     /// The first thing after connecting, also after the connection was lost.
     fn load_user(&mut self) {
+        let (me, question) = (self.own_id(), self.store.ask_for(Part::User));
         let Some(live) = &self.store.live else { return };
-        live.link.get("/user", vec![("userId", self.own_id())], |app, answer| match answer {
-            Ok(user) if user.is_object() => app.show_user(user),
+        live.link.get("/user", vec![("userId", me)], move |app, answer| match answer {
+            Ok(user) if user.is_object() => app.show_user(question, user),
             Ok(_) => app.end_session(Some(&Failure::no_answer("message:data-not-found"))),
             // Without a user there is nothing to show.
             Err(failure) if app.screen == Screen::LoggingIn => app.end_session(Some(&failure)),
@@ -391,16 +460,41 @@ impl App {
         });
     }
 
-    fn show_user(&mut self, user: Value) {
-        self.store.set_user(user);
+    fn show_user(&mut self, question: u64, user: Value) {
+        let before = self.store.server;
+        if !self.store.answer(Part::User, question, user) {
+            return;
+        }
         self.inputs.set("signature", self.store.user.signature.clone());
         if self.screen == Screen::LoggingIn
             && let Some(ctx) = self.store.live.as_ref().map(|live| live.link.ctx().clone())
         {
             self.go(&ctx, Screen::Home);
         }
+        if self.store.server != before {
+            self.changed_server();
+        }
+        // After a lost connection the service first has to let this one into the rooms, or the lists would miss what changes before that.
+        if self.awaited.is_empty() {
+            self.load_lists();
+        } else if !self.reached("user") && self.store.server != before {
+            self.load_server();
+        }
+    }
+
+    /// Reads everything again when this was the last thing to wait for after a lost connection.
+    fn reached(&mut self, step: &str) -> bool {
+        let count = self.awaited.len();
+        self.awaited.retain(|awaited| *awaited != step);
+        let is_last = count > 0 && self.awaited.is_empty();
+        if is_last {
+            self.load_lists();
+        }
+        is_last
+    }
+
+    fn load_lists(&mut self) {
         let me = || self.own_id();
-        let region = || vec![("region", i18n::locale().to_owned())];
         let lists = [
             (List::Servers, "/servers", vec![("userId", me())]),
             (List::Friends, "/friends", vec![("userId", me())]),
@@ -408,16 +502,22 @@ impl App {
             (List::Activities, "/friend-activities", vec![("userId", me())]),
             (List::FriendApplications, "/friend-applications", vec![("receiverId", me())]),
             (List::Invitations, "/member-invitations", vec![("receiverId", me())]),
-            (List::Announcements, "/announcements", region()),
-            (List::Notifications, "/notifications", region()),
         ];
         for (list, path, query) in lists {
             self.read_list(list, path, query);
         }
-        self.read("/recommend-servers", region(), |app, servers| app.store.put_all(List::OtherServers, servers));
         if self.store.server.is_some() {
             self.load_server();
         }
+    }
+
+    /// Reads what the service tells everybody in this part of the world.
+    pub fn load_news(&mut self) {
+        self.news_at = self.now + NEWS_SECONDS;
+        let region = || vec![("region", i18n::system_locale().to_owned())];
+        self.read_list(List::Announcements, "/announcements", region());
+        self.read_list(List::Notifications, "/notifications", region());
+        self.read("/recommend-servers", region(), |app, servers| app.store.set_recommended(servers));
     }
 
     /// Reads the voice group the user is in now.
@@ -426,29 +526,38 @@ impl App {
         let (me, server) = (self.own_id(), self.name_of(id));
         let both = || vec![("userId", me.clone()), ("serverId", server.clone())];
         let one = || vec![("serverId", server.clone())];
-        self.read("/server", both(), move |app, value| {
-            if app.store.server != Some(id) {
-                return;
-            }
-            app.store.put_all(List::Servers, json!([value]));
-            app.joining = None;
-            app.entered_server();
-            if app.store.current_server().permission >= permission::SERVER_ADMIN {
-                app.read_of_server(List::MemberApplications, "/member-applications", vec![("serverId", app.name_of(id))]);
-            }
-        });
-        self.read_of_server(List::Channels, "/channels", both());
-        self.read_of_server(List::Members, "/server-online-members", one());
+        let question = self.store.ask_for(Part::CurrentServer);
+        if let Some(live) = &self.store.live {
+            live.link.get("/server", both(), move |app, answer| app.show_server(id, question, answer));
+        }
+        self.read_list(List::Channels, "/channels", both());
+        self.read_list(List::Members, "/server-online-members", one());
     }
 
-    /// Reads a list about the current voice group; it is of no use when the user has left before it comes.
-    fn read_of_server(&mut self, list: List, path: &'static str, query: Query) {
-        let server = self.store.server;
-        self.read(path, query, move |app, entries| {
-            if app.store.server == server {
-                app.store.set_list(list, entries);
+    fn show_server(&mut self, id: Id, question: u64, answer: Result<Value, Failure>) {
+        let answer = answer.and_then(|value| if value.is_object() { Ok(value) } else { Err(Failure::no_answer("message:connect-server-failed")) });
+        let is_awaited = self.joining.is_some_and(|(joining, _)| joining == id);
+        match answer {
+            Ok(value) => {
+                if !self.store.answer(Part::CurrentServer, question, value) {
+                    return;
+                }
+                self.joining.take_if(|_| is_awaited);
+                self.entered_server();
+                // The service shows them only to those who may answer them.
+                if self.store.current_server().permission >= permission::SERVER_ADMIN {
+                    self.read_list(List::MemberApplications, "/member-applications", vec![("serverId", self.name_of(id))]);
+                }
             }
-        });
+            Err(failure) if failure.is_session() => self.end_session(Some(&failure)),
+            Err(failure) => {
+                self.store.no_answer(Part::CurrentServer, question);
+                if is_awaited {
+                    self.joining = None;
+                    self.show_failure(&failure);
+                }
+            }
+        }
     }
 
     /// Name and picture of a voice group that is in none of the user's lists.
@@ -485,15 +594,13 @@ impl App {
         }
         let server = self.store.server.map(|id| self.name_of(id)).unwrap_or_default();
         match *popup {
-            Popup::ServerSetting(_) => self.read_of_server(List::ServerRoster, "/server-members", vec![("serverId", server)]),
+            Popup::ServerSetting(_) => self.read_list(List::ServerRoster, "/server-members", vec![("serverId", server)]),
             Popup::ChannelSetting(id) => {
                 let channel = self.name_of(id);
-                self.read("/channel-members", vec![("serverId", server), ("channelId", channel)], move |app, members| {
-                    if let Some(live) = &mut app.store.live {
-                        live.roster_channel = id;
-                    }
-                    app.store.set_list(List::ChannelRoster, members);
-                });
+                if let Some(live) = &mut self.store.live {
+                    live.roster_channel = id;
+                }
+                self.read_list(List::ChannelRoster, "/channel-members", vec![("serverId", server), ("channelId", channel)]);
             }
             Popup::UserInfo(id) => {
                 if id != self.store.user.id {
@@ -619,6 +726,11 @@ impl App {
             }
         });
     }
+}
+
+fn speaker(sound: &Value) -> Speaker {
+    let text = |name: &str| sound[name].as_str().unwrap_or_default().to_owned();
+    Speaker { user: text("userId"), producer: text("producerId") }
 }
 
 /// Two people on the Main Service of the test stack. The script that runs it gives the accounts, so none is written here:
@@ -835,6 +947,119 @@ mod tests {
         }
     }
 
+    // Without a service: what the App asks for when something arrives
+
+    /// Signed in as "me", in no voice group. The answers go nowhere.
+    fn signed_in() -> App {
+        let mut app = App::new(&Context::default());
+        let (link, _) = Link::new(nobody(), &Context::default());
+        app.store = Store::for_service(link, Store::default());
+        app.store.set_user(json!({ "userId": "me" }));
+        app.screen = Screen::Home;
+        app
+    }
+
+    fn asked(app: &App) -> Vec<String> {
+        app.store.live.as_ref().unwrap().link.asked.take()
+    }
+
+    fn hear(app: &mut App, name: &str, payload: Value) {
+        app.on_signal(Signal::Event(name.to_owned(), vec![payload]));
+    }
+
+    fn read_user(app: &mut App, user: Value) {
+        let question = app.store.live.as_ref().unwrap().last_question_for(Part::User);
+        app.show_user(question, user);
+    }
+
+    #[test]
+    fn after_a_lost_connection_the_lists_are_read_when_the_service_is_ready() {
+        for is_user_first in [true, false] {
+            let mut app = signed_in();
+            app.on_signal(Signal::Connected);
+            read_user(&mut app, json!({ "userId": "me" }));
+            assert!(asked(&app).contains(&"/friends".to_owned()), "at first at once");
+
+            app.on_signal(Signal::Disconnected);
+            app.on_signal(Signal::Connected);
+            let user = |app: &mut App| read_user(app, json!({ "userId": "me", "currentServerId": "s" }));
+            let update = |app: &mut App| hear(app, "userUpdate", json!({ "update": { "currentServerId": "s" } }));
+            assert_eq!(asked(&app), ["/user"]);
+            if is_user_first { user(&mut app) } else { update(&mut app) }
+            assert!(!asked(&app).contains(&"/friends".to_owned()));
+            if is_user_first { update(&mut app) } else { user(&mut app) }
+            let paths = asked(&app);
+            for path in ["/servers", "/friends", "/member-invitations", "/server", "/channels", "/server-online-members"] {
+                assert_eq!(paths.iter().filter(|asked| *asked == path).count(), 1, "{path} in {paths:?}");
+            }
+            assert!(!paths.contains(&"/announcements".to_owned()), "that has its own time");
+        }
+    }
+
+    #[test]
+    fn entering_ends_with_the_voice_group_a_refusal_or_too_late() {
+        let mut app = signed_in();
+        let [s, t] = ["s", "t"].map(|name| app.store.live.as_mut().unwrap().ids.number(name));
+        app.now = 100.0;
+        app.join_server(s);
+        assert_eq!(app.joining, Some((s, 115.0)));
+        // Let in: reading may take longer.
+        hear(&mut app, "userUpdate", json!({ "update": { "currentServerId": "s" } }));
+        assert_eq!(app.joining, Some((s, 170.0)));
+        let question = app.store.live.as_ref().unwrap().last_question_for(Part::CurrentServer);
+        app.show_server(s, question, Ok(json!({ "serverId": "s", "name": "S" })));
+        assert_eq!((app.joining, app.screen == Screen::Server), (None, true));
+
+        // The window is closed and another voice group is entered: the first refusal is about the first one.
+        app.join_server(t);
+        app.joining = None;
+        app.now += 1.0;
+        app.join_server(t);
+        let refuse = |app: &mut App| hear(app, "error", json!({ "status": 404, "message": "message:data-not-found" }));
+        refuse(&mut app);
+        assert_eq!(app.joining, Some((t, 116.0)));
+        refuse(&mut app);
+        assert_eq!(app.joining, None);
+
+        // The voice group cannot be read.
+        app.join_server(t);
+        hear(&mut app, "userUpdate", json!({ "update": { "currentServerId": "t" } }));
+        let question = app.store.live.as_ref().unwrap().last_question_for(Part::CurrentServer);
+        let windows = app.popups().count();
+        app.show_server(t, question, Err(Failure::no_answer("message:request-timeout")));
+        assert_eq!((app.joining, app.popups().count()), (None, windows + 1));
+    }
+
+    /// After a long break only this says that the user is out of the channel.
+    #[test]
+    fn the_voice_ends_when_the_user_is_in_no_channel() {
+        let mut app = signed_in();
+        let (voice, has_ended) = Voice::watched();
+        app.voice = voice;
+        hear(&mut app, "userUpdate", json!({ "update": { "currentServerId": "s", "currentChannelId": "c" } }));
+        hear(&mut app, "userUpdate", json!({ "update": { "name": "New" } }));
+        assert!(!has_ended());
+        hear(&mut app, "userUpdate", json!({ "update": { "currentServerId": null, "currentChannelId": null } }));
+        assert!(has_ended());
+    }
+
+    #[test]
+    fn news_are_read_again_every_ten_minutes() {
+        let mut app = signed_in();
+        app.now = 5.0;
+        app.on_signal(Signal::Connected);
+        read_user(&mut app, json!({ "userId": "me" }));
+        asked(&app);
+        crate::views::tick(&mut app, &Context::default());
+        assert_eq!(asked(&app), ["/announcements", "/notifications", "/recommend-servers"]);
+        app.now += 599.0;
+        crate::views::tick(&mut app, &Context::default());
+        assert!(asked(&app).is_empty());
+        app.now += 1.0;
+        crate::views::tick(&mut app, &Context::default());
+        assert_eq!(asked(&app).len(), 3);
+    }
+
     /// A port of this computer where nobody answers.
     fn nobody() -> Address {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -850,7 +1075,7 @@ mod tests {
         assert_eq!(person.app.own_id(), "1");
         assert_eq!(person.token().as_deref(), Some("h.eyJ1c2VySWQiOiIxIn0.new"));
         let asked = server.join().unwrap();
-        assert!(asked[0].starts_with("POST /token/verify ") && asked[0].contains(r#""token":"h.old.s""#) && asked[0].contains(r#""version":"0.5.1""#), "{asked:?}");
+        assert!(asked[0].starts_with("POST /token/verify ") && asked[0].contains(r#""token":"h.old.s""#) && asked[0].contains(r#""version":"0.5.3""#), "{asked:?}");
     }
 
     #[test]

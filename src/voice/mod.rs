@@ -124,11 +124,18 @@ pub struct Dials {
     pub muted: HashSet<String>,
 }
 
+/// Somebody who speaks: the ids of the user and of the sound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Speaker {
+    pub user: String,
+    pub producer: String,
+}
+
 enum Command {
     Want(Wanted),
-    Enter(Asker, String),
+    Enter { asker: Asker, channel: String, me: String, speakers: Option<Vec<Speaker>> },
     Leave,
-    Add { user: String, producer: String },
+    Add(Speaker),
     Remove { producer: String },
 }
 
@@ -148,6 +155,14 @@ impl Voice {
         Self { link: thread.is_ok().then_some((commands, shared)), wanted: Wanted::default() }
     }
 
+    /// Without a thread, and something that says whether the connections were ended since the last time.
+    #[cfg(test)]
+    pub fn watched() -> (Self, impl Fn() -> bool) {
+        let (commands, inbox) = channel();
+        let voice = Self { link: Some((commands, Arc::new(Shared::new(&Context::default())))), wanted: Wanted::default() };
+        (voice, move || inbox.try_iter().any(|command| matches!(command, Command::Leave)))
+    }
+
     pub fn want(&mut self, wanted: Wanted) {
         if self.wanted != wanted {
             self.wanted = wanted.clone();
@@ -165,8 +180,9 @@ impl Voice {
     }
 
     /// The service let the user into a channel, or tells it again after a lost connection.
-    pub fn enter(&self, asker: Asker, channel: &str) {
-        self.send(Command::Enter(asker, channel.to_owned()));
+    /// Newer services also say who speaks there.
+    pub fn enter(&self, asker: Asker, channel: &str, me: String, speakers: Option<Vec<Speaker>>) {
+        self.send(Command::Enter { asker, channel: channel.to_owned(), me, speakers });
     }
 
     pub fn leave(&self) {
@@ -174,8 +190,8 @@ impl Voice {
     }
 
     /// Somebody else in the channel has taken the microphone.
-    pub fn add(&self, user: &str, producer: &str) {
-        self.send(Command::Add { user: user.to_owned(), producer: producer.to_owned() });
+    pub fn add(&self, speaker: Speaker) {
+        self.send(Command::Add(speaker));
     }
 
     pub fn remove(&self, producer: &str) {
@@ -275,9 +291,9 @@ impl Engine {
     fn obey(&mut self, command: Command) {
         match command {
             Command::Want(wanted) => self.want(wanted),
-            Command::Enter(asker, channel) => self.enter(asker, channel),
+            Command::Enter { asker, channel, me, speakers } => self.enter(asker, channel, &me, speakers.as_deref()),
             Command::Leave => self.leave(),
-            Command::Add { user, producer } => self.add(&user, &producer),
+            Command::Add(speaker) => self.add(&speaker),
             Command::Remove { producer } => self.remove(&producer),
         }
         self.tend_speaker();
@@ -343,9 +359,9 @@ impl Engine {
 /// Without the connections there is no channel to talk to.
 #[cfg(not(feature = "voice"))]
 impl Engine {
-    fn enter(&mut self, _: Asker, _: String) {}
+    fn enter(&mut self, _: Asker, _: String, _: &str, _: Option<&[Speaker]>) {}
     fn leave(&mut self) {}
-    fn add(&mut self, _: &str, _: &str) {}
+    fn add(&mut self, _: &Speaker) {}
     fn remove(&mut self, _: &str) {}
     fn change_sending(&mut self, _: &Wanted) {}
     fn check(&mut self) {}

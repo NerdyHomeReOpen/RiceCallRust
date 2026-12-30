@@ -27,7 +27,7 @@ pub use self::socket::{Asker, Signal};
 use crate::app::App;
 
 /// The version of the App this one stands in for. The service refuses versions that are too old.
-pub const APP_VERSION: &str = "0.5.1";
+pub const APP_VERSION: &str = "0.5.3";
 
 type Then = Box<dyn FnOnce(&mut App) + Send>;
 
@@ -61,6 +61,8 @@ pub struct Link {
     outbox: Outbox,
     #[cfg(test)]
     pub sent: std::cell::RefCell<Vec<(&'static str, Vec<Value>)>>,
+    #[cfg(test)]
+    pub asked: std::cell::RefCell<Vec<String>>,
 }
 
 impl Link {
@@ -73,6 +75,8 @@ impl Link {
             outbox: Outbox { sender, ctx: ctx.clone() },
             #[cfg(test)]
             sent: Default::default(),
+            #[cfg(test)]
+            asked: Default::default(),
         };
         (link, inbox)
     }
@@ -102,6 +106,8 @@ impl Link {
     }
 
     pub fn get(&self, path: &'static str, query: Vec<(&'static str, String)>, then: impl FnOnce(&mut App, Result<Value, Failure>) + Send + 'static) {
+        #[cfg(test)]
+        self.asked.borrow_mut().push(path.to_owned());
         self.run(move |service| service.get(path, &query), then);
     }
 
