@@ -257,7 +257,10 @@ fn friend_tab(app: &App, friend: &Friend) -> El {
                         div("flex gap-[2px] items-center cursor-pointer")
                             .child(div("w-[16px] h-[18px] bg-[url('/mylocation.png')] bg-no-repeat bg-center"))
                             .child(div("min-h-[18px] truncate leading-[18px] text-text-friend-server").text(server.name.clone()))
-                            .click(move |app, _| app.join_server(server_id))
+                            .click(move |app, _| {
+                                app.join_server(server_id);
+                                app.select(&format!("friend-{id}"));
+                            })
                     }
                     None => div(line).text(user.signature.clone()),
                 }),
@@ -307,7 +310,7 @@ fn friend_menu(app: &App, id: Id) -> Vec<super::menu::Item> {
         .add_if(is_grouped && friend.group.is_some(), item("remove-from-friend-group", move |app, _| app.store.move_friend(id, None)))
         .add(item(if friend.is_blocked { "unblock" } else { "block" }, move |app, _| app.open(Popup::block_user(app, id))))
         .add_if(is_friend, item("delete-friend", move |app, _| app.open(Popup::delete_friend(app, id))))
-        .add_if(friend.relation == Relation::Pending, item("delete-friend-application", move |app, _| app.store.delete_friend_application(id)))
+        .add_if(friend.relation == Relation::Pending, item("delete-friend-application", move |app, _| app.open(Popup::delete_friend_application(id))))
         .build()
 }
 
@@ -333,6 +336,6 @@ fn activity(activity: &Activity) -> El {
                     .child(div("truncate text-text-username cursor-pointer hover:underline").text(user.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id))))
                     .child(div("shrink-0 ml-auto text-text-color-quinary").text(time::ago(activity.at))),
             )
-            .child(div("min-h-[16px] text-text-color-quaternary").text(activity.content.clone())),
+            .child(div("min-h-[16px] text-text-color-quaternary select-text").text(activity.content.clone())),
     )
 }

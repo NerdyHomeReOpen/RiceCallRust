@@ -116,6 +116,7 @@ impl App {
         let token = data["token"].as_str().unwrap_or_default();
         self.store.set_user(json!({ "userId": user_id_of(token) }));
         if let Some(live) = &mut self.store.live {
+            self.muted = self.muted_names.iter().map(|name| live.ids.number(name)).collect();
             *live.link.service.token.lock().unwrap() = token.to_owned();
             live.link.connect();
         }
@@ -134,6 +135,9 @@ impl App {
             live.link.leave(false);
             self.voice.leave();
             (self.entered, self.news_at) = (None, 0.0);
+            // Whoever signs in next starts online, too.
+            (self.is_idle, self.is_status_chosen, self.known_status) = (false, false, None);
+            self.muted.clear();
             self.awaited.clear();
             self.unanswered.clear();
             self.inbox = None;
@@ -1184,7 +1188,7 @@ mod tests {
 
     #[test]
     fn signing_in_remembers_what_was_ticked() {
-        let (address, server) = answer_with(vec![(200, NEW_TOKEN), (200, NEW_TOKEN)]);
+        let (address, server) = answer_with(vec![(200, NEW_TOKEN); 4]);
         let mut person = Person::come_back(&address, None);
         person.app.main_window_mut().set("remember", 1);
         person.app.main_window_mut().set("auto-login", 1);
@@ -1198,6 +1202,19 @@ mod tests {
         person.app.log_out(&Context::default(), None);
         assert!(person.token().is_none());
         assert_eq!((person.app.inputs.get("login/account"), person.app.inputs.get("login/password")), ("amy", "secret-1"));
+
+        // Who was not to be heard is still not heard the next time.
+        person.log_in_as("amy", "secret-1");
+        person.wait("the login", |app| app.store.is_live() && !app.own_id().is_empty());
+        let loud = person.app.store.live.as_mut().unwrap().ids.number("loud");
+        person.app.toggle_user(loud);
+        person.app.log_out(&Context::default(), None);
+        assert!(person.app.muted.is_empty() && person.app.muted_names == ["loud"]);
+        person.log_in_as("amy", "secret-1");
+        person.wait("the login", |app| app.store.is_live() && !app.own_id().is_empty());
+        let loud = person.app.store.live.as_mut().unwrap().ids.number("loud");
+        assert!(person.app.muted.contains(&loud));
+        person.app.log_out(&Context::default(), None);
 
         // Without the tick the entry goes.
         person.app.main_window_mut().set("remember", 0);

@@ -286,7 +286,7 @@ fn status_list() -> El {
         div("menu-item box-content flex flex-col items-center justify-center w-[13px] h-[13px] px-[5px] py-[3px]")
             .child(div("min-w-[13px] min-h-[13px] bg-[url('/user_state.png')] bg-no-repeat").bg_pos(-13.0 * status.column(), 0.0))
             .click(move |app, _| {
-                app.store.set_status(status);
+                app.choose_status(status);
                 app.win().menu = None;
             })
     }))

@@ -489,11 +489,7 @@ fn person_items(app: &App, id: Id, channel: Id, items: Items, can_move: bool) ->
         .add_if(!rights.is_self && !app.store.is_friend(id), item("add-friend", move |app, _| app.open(Popup::ApplyFriend(id))))
         .add_if(
             !rights.is_self,
-            item(if is_muted { "unmute" } else { "mute" }, move |app, _| {
-                if !app.muted.remove(&id) {
-                    app.muted.insert(id);
-                }
-            }),
+            item(if is_muted { "unmute" } else { "mute" }, move |app, _| app.toggle_user(id)),
         )
         .add_if(rights.can_edit_nickname, item("edit-nickname", move |app, _| app.open(Popup::EditNickname(id))))
         .add(separator())

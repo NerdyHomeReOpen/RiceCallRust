@@ -156,6 +156,8 @@ pub struct App {
     pub selected: String,
     /// What the user is dragging in the channel tree: these members.
     pub dragged: Option<views::Dragged>,
+    /// The names of the same people for the service, also while nobody is signed in.
+    pub muted_names: Vec<String>,
     /// People whose voice the user does not want to hear.
     pub muted: std::collections::HashSet<data::Id>,
     /// Seconds since the program started, as of this frame.
@@ -194,7 +196,11 @@ pub struct App {
     /// When the mouse moved the last time.
     pub last_active: f64,
     /// The status is "idle" because the mouse rested.
-    pub is_auto_idle: bool,
+    pub is_idle: bool,
+    /// The user chose another status than "online".
+    pub is_status_chosen: bool,
+    /// Both and the status, as of the last look.
+    pub known_status: Option<(bool, bool, data::Status)>,
     /// Text colours the user chose, the newest first.
     pub recent_colors: Vec<egui::Color32>,
     /// When to look for changes that belong into it.
@@ -260,6 +266,7 @@ impl App {
             collapsed: Default::default(),
             selected: String::new(),
             dragged: None,
+            muted_names: Vec::new(),
             muted: Default::default(),
             now: 0.0,
             login_done_at: 0.0,
@@ -279,7 +286,9 @@ impl App {
             is_hidden: false,
             is_speaking_key_pressed: false,
             last_active: 0.0,
-            is_auto_idle: false,
+            is_idle: false,
+            is_status_chosen: false,
+            known_status: None,
             recent_colors: Vec::new(),
             save_at: 0.0,
             address: None,
@@ -481,6 +490,7 @@ impl App {
         }
         self.is_disclaimer_hidden = saved["isDisclaimerHidden"] == true;
         self.recent_colors = saved["recentTextColors"].as_array().into_iter().flatten().filter_map(|color| theme::hex(color.as_str()?)).collect();
+        self.muted_names = saved["mutedUsers"].as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_owned)).collect();
         self.place = Place::from_json(&saved["mainWindowState"]);
         self.from_file = Remembered::from_json(&saved);
         self.saved = Some(self.to_json());
@@ -543,6 +553,7 @@ impl App {
             "themes": self.themes.iter().map(storage::theme_to_json).collect::<Vec<_>>(),
             "isDisclaimerHidden": self.is_disclaimer_hidden,
             "mainWindowState": self.place.map(Place::to_json),
+            "mutedUsers": self.muted_names,
             "recentTextColors": self.recent_colors.iter().map(|color| storage::color_text(*color)).collect::<Vec<_>>(),
         });
         saved.as_object_mut().unwrap().extend(others.as_object().unwrap().clone());
@@ -578,6 +589,17 @@ impl App {
 
     pub fn open_channels(&mut self) {
         self.collapsed.retain(|key| !key.starts_with("channel-"));
+    }
+
+    /// Hears somebody no more, or again.
+    pub fn toggle_user(&mut self, id: data::Id) {
+        if !self.muted.remove(&id) {
+            self.muted.insert(id);
+        }
+        if self.store.is_live() {
+            self.muted_names = self.muted.iter().map(|id| self.store.name_of(*id)).collect();
+            self.muted_names.sort_unstable();
+        }
     }
 
     pub fn message_to(&mut self, id: data::Id) {
@@ -843,6 +865,9 @@ impl eframe::App for App {
         self.answer_tray(ctx);
         self.receive();
         self.tell_voice();
+        if self.is_hidden {
+            self.watch_idle(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

@@ -5,7 +5,7 @@ use std::{fs::File, path::Path};
 use eframe::egui::{Context, Event, Key, Modifiers};
 
 use crate::{
-    app::{App, Screen},
+    app::App,
     audio::Sound,
     data::{Id, Status, time},
     popups::{DialogKind, Popup},
@@ -163,30 +163,39 @@ impl App {
         self.save_soon();
     }
 
-    /// Changes the status when the mouse rested long enough, and back when it moves. A status the user chose stays.
+    /// The user chose a status. Everything but "online" stays, whether the mouse moves or not.
+    pub fn choose_status(&mut self, status: Status) {
+        self.is_status_chosen = status != Status::Online;
+        self.is_idle = self.is_status_chosen;
+        self.store.set_status(status);
+    }
+
+    /// Without a chosen status the user is online, and idle when the mouse rested long enough. A status from the last time ends with the login.
     pub fn watch_idle(&mut self, ctx: &Context) {
-        let did_move = ctx.input(|i| i.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::MouseWheel { .. })));
-        if did_move || !self.settings.is("isStatusAutoIdleEnabled") {
+        if ctx.input(|i| i.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::MouseWheel { .. }))) {
             self.last_active = self.now;
-            if self.is_auto_idle {
-                self.is_auto_idle = false;
-                if self.store.user.status == Status::Idle {
-                    self.store.user.status = Status::Online;
-                    ctx.request_repaint();
-                }
-            }
-            return;
+            self.is_idle &= self.is_status_chosen;
         }
-        if matches!(self.screen, Screen::Login | Screen::LoggingIn) || self.store.user.status != Status::Online {
+        if !self.settings.is("isStatusAutoIdleEnabled") {
+            self.last_active = self.now;
+        }
+        if self.screen.is_auth() || self.store.user.id == 0 {
             return;
         }
         let left = self.settings.get("statusAutoIdleMinutes") as f64 * 60.0 - (self.now - self.last_active);
         if left <= 0.0 {
-            self.is_auto_idle = true;
-            self.store.user.status = Status::Idle;
-            ctx.request_repaint();
+            self.is_idle = true;
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.min(3600.0)));
+        }
+        // Only a change says something: the answer of the service takes a while.
+        let now = Some((self.is_idle, self.is_status_chosen, self.store.user.status));
+        if self.known_status != now {
+            self.known_status = now;
+            if !self.is_status_chosen {
+                self.store.set_status(if self.is_idle { Status::Idle } else { Status::Online });
+                ctx.request_repaint();
+            }
         }
     }
 }
@@ -194,6 +203,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Screen;
 
     #[test]
     fn keys_have_the_names_of_the_browser() {
@@ -220,10 +230,30 @@ mod tests {
             app.watch_idle(&ctx);
             assert_eq!(app.store.user.status, status, "after {now} s");
         }
-        app.store.user.status = Status::Dnd;
+        app.choose_status(Status::Dnd);
         app.now = 5000.0;
         app.watch_idle(&ctx);
         assert_eq!(app.store.user.status, Status::Dnd, "a chosen status stays");
+        app.choose_status(Status::Online);
+        app.last_active = app.now;
+        app.watch_idle(&ctx);
+        assert_eq!(app.store.user.status, Status::Online);
+    }
+
+    #[test]
+    fn a_status_from_the_last_time_ends_and_the_service_is_told_once() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.store = crate::data::live::tests::session();
+        app.screen = Screen::Home;
+        app.store.receive("userUpdate", &[serde_json::json!({ "update": { "status": "dnd" } })]);
+        let sent = |app: &App| app.store.live.as_ref().unwrap().link.sent.take();
+        app.watch_idle(&ctx);
+        app.watch_idle(&ctx);
+        assert_eq!(sent(&app), [("editUser", vec![serde_json::json!({ "update": { "status": "online" } })])]);
+        app.store.receive("userUpdate", &[serde_json::json!({ "update": { "status": "online" } })]);
+        app.watch_idle(&ctx);
+        assert!(sent(&app).is_empty());
     }
 
     #[test]

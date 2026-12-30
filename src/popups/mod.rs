@@ -135,6 +135,10 @@ impl Popup {
         Self::confirm(tf("confirm-delete-friend", &[&name]), move |app| app.store.delete_friend(id))
     }
 
+    pub fn delete_friend_application(id: Id) -> Self {
+        Self::confirm(t("confirm-delete-friend-application"), move |app| app.store.delete_friend_application(id))
+    }
+
     /// Blocks a user, or ends the block.
     pub fn block_user(app: &App, id: Id) -> Self {
         let name = app.store.user_by_id(id).map(|user| user.name.clone()).unwrap_or_default();
