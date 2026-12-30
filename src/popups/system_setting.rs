@@ -131,6 +131,10 @@ fn group() -> El {
 fn basic(window: &Window, settings: &Settings) -> El {
     let mut families = fonts::families();
     let font = settings.text("font");
+    // The chosen font may no longer be on this computer. Without its name the menu would show the default font as chosen.
+    if !font.is_empty() && !families.iter().any(|family| family == font) {
+        families.insert(0, font.to_owned());
+    }
     let selected = families.iter().position(|family| family == font).map_or(0, |index| index + 1);
     families.insert(0, t("default-font"));
     let names = families.clone();
@@ -297,14 +301,20 @@ fn key_field(window: &Window, settings: &Settings, index: usize, classes: &'stat
     let shown = if is_listening { format!("> {key} <") } else { key.to_owned() };
     div("field flex items-center cursor-text")
         .class(classes)
-        .class_if(is_listening, "frame-source-[ctrl/edit_focus_bg.png]")
+        .class_if(window.get("focused") == place, "frame-source-[ctrl/edit_focus_bg.png]")
         .text(shown)
         .click(move |app, _| {
             let conflict = app.win().key("conflict");
             app.win().set("listening", place);
+            app.win().set("focused", place);
             app.inputs.set(conflict, "");
         })
-        .when(is_listening, |el| el.outside(|app, _| app.win().set("listening", 0)))
+        .when(window.get("focused") == place, |el| {
+            el.outside(|app, _| {
+                app.win().set("listening", 0);
+                app.win().set("focused", 0);
+            })
+        })
 }
 
 /// Gives a pressed key to the field that waits for one.

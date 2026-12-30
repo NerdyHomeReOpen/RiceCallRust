@@ -20,7 +20,7 @@ mod user_info;
 
 use std::rc::Rc;
 
-use eframe::egui::{Context, Vec2, vec2};
+use eframe::egui::{Context, Key, Modifiers, Vec2, vec2};
 
 pub use forms::Update;
 
@@ -433,6 +433,9 @@ fn window_buttons(window: &Window, has_size_buttons: bool, has_close: bool) -> E
 /// Lets the window that waits for a hot key see the keyboard.
 pub fn listen(app: &mut App, ctx: &Context) {
     system_setting::listen(app, ctx);
+    if matches!(app.shown(), Some(Popup::MembersOnlyServer(_))) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        app.close();
+    }
 }
 
 /// `.popup-wrapper` with its body and the buttons at the bottom; `footer` says how that part looks.
@@ -466,7 +469,7 @@ fn dialog_view(dialog: &Dialog) -> El {
         "",
         div("dialog-content max-h-full overflow-y-auto")
             .child(dialog_icon(dialog.kind))
-            .child(div("dialog-message min-w-0").child(markdown::view(&text))),
+            .child(div("dialog-message min-w-0").child(markdown::without_videos(&text))),
         vec![
             button("confirm", move |app, _| {
                 app.close();

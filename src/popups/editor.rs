@@ -88,10 +88,13 @@ pub fn view(app: &App, window: &Window, old: &str, is_preview: bool, has_video_f
     let sizes = (8..=24).map(|size| format!("{size}px")).collect();
     let size = look.size.map_or(12, |size| size as usize).clamp(8, 24);
     let space = |classes: &'static str| div("shrink-99 min-w-[3px]").class(classes);
+    // The boxes grow with the size of the texts.
+    let em = app.settings.get("fontSize") as f32;
     let toolbar = div("announcement-toolbar")
         // The box grows for the first name, which is long in some languages, but not for the name of a font.
         .child(
-            div("relative shrink-0 w-max min-w-[93px] h-[22px]")
+            div("relative shrink-0 w-max h-[22px]")
+                .min_w(7.75 * em)
                 .title(fonts[current].clone())
                 .child(div("h-0 pr-[20px] pl-[5px] overflow-hidden whitespace-nowrap").text(first))
                 .child(select("absolute! inset-0 w-full! min-w-0!", fonts.to_vec(), current, |app, index| {
@@ -100,10 +103,10 @@ pub fn view(app: &App, window: &Window, old: &str, is_preview: bool, has_video_f
                 })),
         )
         .child(space("w-[8px]"))
-        .child(select("w-[50.4px]! min-w-0!", sizes, size - 8, |app, index| {
+        .child(select("min-w-0!", sizes, size - 8, |app, index| {
             let key = app.win().key("announcement");
             app.inputs.change_look(&key, |look| look.size = Some(index as f32 + 8.0));
-        }))
+        }).w(4.2 * em))
         .child(space("w-[13px]"))
         .child(toggle(look.bold, "bold", "mr-[6px]", |look, is_on| look.bold = is_on))
         .child(toggle(look.italic, "italic", "mr-[7px]", |look, is_on| look.italic = is_on))

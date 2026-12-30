@@ -103,6 +103,7 @@ impl App {
 
     /// Tells the sound's threads how things should be.
     pub fn tell_voice(&mut self) {
+        self.tell_break(self.voice.breaks());
         self.mixing_in = self.mixing_in.filter(|channel| *channel == self.store.channel && self.store.has_microphone());
         let settings = &self.settings;
         // The sound goes on while the user looks at another page.
@@ -127,6 +128,14 @@ impl App {
         });
         if !has_channel && self.recording_since.is_some() {
             self.toggle_recording();
+        }
+    }
+
+    /// Says that the others could not hear the user any more, and how often that has happened.
+    fn tell_break(&mut self, breaks: u32) {
+        if breaks > self.told_breaks {
+            self.told_breaks = breaks;
+            self.open(Popup::RtcDisconnect(breaks));
         }
     }
 
@@ -204,6 +213,19 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::Screen;
+
+    #[test]
+    fn every_break_of_the_voice_is_told_once() {
+        let mut app = App::new(&Context::default());
+        let told = |app: &App| app.popups().map(|(_, popup)| if let Popup::RtcDisconnect(count) = popup { *count } else { 0 }).collect::<Vec<_>>();
+        app.tell_break(0);
+        assert!(told(&app).is_empty());
+        app.tell_break(1);
+        app.tell_break(1);
+        assert_eq!(told(&app), [1]);
+        app.tell_break(2);
+        assert_eq!(told(&app), [2], "in place of the first one");
+    }
 
     #[test]
     fn keys_have_the_names_of_the_browser() {

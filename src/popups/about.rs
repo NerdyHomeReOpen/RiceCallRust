@@ -47,7 +47,7 @@ fn staff_card(staff: &Staff) -> El {
         _ => "badge-staff-default",
     };
     let link = |name: &str, hover: &'static str, url: String| {
-        icon(name, "w-[20px] h-[20px] cursor-pointer").class(hover).title(name.trim_start_matches("Fa")).click(move |_, event| views::open_url(&event.ctx, &url))
+        icon(name, "w-[20px] h-[20px]").class(hover).title(name.trim_start_matches("Fa")).click(move |_, event| views::open_url(&event.ctx, &url))
     };
     let id = staff.ricecall;
     div("flex items-center justify-between w-full p-[3px] mt-[3px] border border-border rounded-[5px] hover:bg-hover")
@@ -60,7 +60,7 @@ fn staff_card(staff: &Staff) -> El {
                 )
                 .child(div("").text(staff.contact))
                 .when(!id.is_empty(), |el| {
-                    el.child(div("mr-[8px] text-text-link text-center cursor-pointer").title("RiceCall").text(format!("(@{id})")).click(move |_, event| event.ctx.copy_text(id.to_owned())))
+                    el.child(div("mr-[8px] text-text-link text-center select-text").title("RiceCall").text(format!("(@{id})")).click(move |_, event| event.ctx.copy_text(id.to_owned())))
                 }),
         )
         .child(

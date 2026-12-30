@@ -635,6 +635,7 @@ impl Store {
         };
         if id == self.user.id {
             let mut recent = list(&|server| server.is_recent);
+            recent.sort_by_key(|server| std::cmp::Reverse(server.last_visit));
             recent.truncate(4);
             return SharedServers {
                 recent: Some(recent),

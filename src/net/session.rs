@@ -166,12 +166,13 @@ impl App {
         let email = field("email");
         let body = json!({ "account": field("account"), "password": self.inputs.get("register/password"), "name": field("name"), "email": email, "locale": i18n::locale() });
         let (link, inbox) = Link::new(address, ctx);
-        link.post("/account/register", body, move |app, answer| match answer {
-            Ok(_) => {
-                app.screen = Screen::Login;
-                app.open(Popup::dialog(DialogKind::Alert, i18n::tf("message:register-success", &[&email])));
+        self.is_registering = true;
+        link.post("/account/register", body, move |app, answer| {
+            app.is_registering = false;
+            match answer {
+                Ok(_) => app.open(Popup::confirm(i18n::tf("message:register-success", &[&email]), |app| app.screen = Screen::Login)),
+                Err(failure) => app.show_failure(&failure),
             }
-            Err(failure) => app.show_failure(&failure),
         });
         self.inbox = Some(inbox);
     }

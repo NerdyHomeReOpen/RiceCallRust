@@ -30,6 +30,8 @@ pub struct Room {
     sending: Option<Sending>,
     receive_tries: Tries,
     send_tries: Tries,
+    /// The connection that sends was broken at the last look.
+    is_broken: bool,
     /// Sounds that the service did not find. If they have not ended by the next look, it has forgotten the connection.
     unknown: Vec<String>,
 }
@@ -102,7 +104,7 @@ impl Engine {
         if self.room.as_ref().is_none_or(|room| room.channel != channel) {
             let factory = self.close().unwrap_or_default();
             self.room =
-                Some(Room { factory, asker, channel, receiving: None, sending: None, receive_tries: Tries::default(), send_tries: Tries::default(), unknown: Vec::new() });
+                Some(Room { factory, asker, channel, receiving: None, sending: None, receive_tries: Tries::default(), send_tries: Tries::default(), unknown: Vec::new(), is_broken: false });
         } else if let Some(room) = &mut self.room {
             (room.asker, room.receive_tries, room.send_tries) = (asker, Tries::default(), Tries::default());
         }
@@ -195,6 +197,12 @@ impl Engine {
         let Some(room) = &mut self.room else { return };
         let now = Instant::now();
         let should_receive = !std::mem::take(&mut room.unknown).is_empty() || room.receive_tries.is_due(room.receiving.as_ref().map(Receiving::state), false, now);
+        let is_broken = room.sending.as_ref().is_some_and(|sending| sending.state() == PeerConnectionState::Disconnected);
+        if is_broken && !std::mem::replace(&mut room.is_broken, is_broken) {
+            self.shared.breaks.fetch_add(1, Relaxed);
+            self.shared.ctx.request_repaint();
+        }
+        room.is_broken = is_broken;
         let should_send = self.wanted.is_taken && room.send_tries.is_due(room.sending.as_ref().map(Sending::state), true, now);
         if should_receive {
             self.receive();

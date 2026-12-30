@@ -30,6 +30,7 @@ mod system {
         requests: Receiver<Request>,
         /// Whether the user is logged in, and the language: what the icon shows.
         shown: (bool, &'static str),
+        title: String,
     }
 
     impl Tray {
@@ -61,10 +62,10 @@ mod system {
                 .with_icon(picture(false)?)
                 .with_menu(Box::new(menu(false)))
                 .with_menu_on_left_click(cfg!(target_os = "macos"))
-                .with_tooltip("RiceCall Rust")
+                .with_tooltip("RiceCall")
                 .build();
             match icon {
-                Ok(icon) => Some(Self { icon, requests, shown }),
+                Ok(icon) => Some(Self { icon, requests, shown, title: String::new() }),
                 Err(error) => {
                     eprintln!("no tray icon: {error}");
                     None
@@ -72,7 +73,11 @@ mod system {
             }
         }
 
-        pub fn update(&mut self, is_logged_in: bool) {
+        pub fn update(&mut self, is_logged_in: bool, title: &str) {
+            if self.title != title {
+                self.title = title.to_owned();
+                let _ = self.icon.set_tooltip(Some(title));
+            }
             let shown = (is_logged_in, i18n::locale());
             if shown != self.shown {
                 self.shown = shown;
@@ -117,7 +122,7 @@ mod system {
             None
         }
 
-        pub fn update(&mut self, _: bool) {}
+        pub fn update(&mut self, _: bool, _: &str) {}
 
         pub fn requests(&self) -> Vec<Request> {
             Vec::new()

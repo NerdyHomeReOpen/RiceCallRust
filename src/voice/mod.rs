@@ -83,6 +83,8 @@ pub struct Shared {
     talking: Mutex<HashSet<String>>,
     /// Milliseconds to the service and back.
     round_trip: AtomicU32,
+    /// How often the connection that sends the user's voice broke.
+    breaks: AtomicU32,
     /// What is said and heard is recorded there.
     tape: Mutex<Option<Tape>>,
     ctx: Context,
@@ -106,6 +108,7 @@ impl Shared {
             is_talking: AtomicBool::new(false),
             talking: Default::default(),
             round_trip: AtomicU32::new(0),
+            breaks: AtomicU32::new(0),
             tape: Default::default(),
             ctx: ctx.clone(),
         }
@@ -233,6 +236,11 @@ impl Voice {
     /// Milliseconds to the service and back for sound; 0 without a connection.
     pub fn round_trip(&self) -> u32 {
         self.link.as_ref().map_or(0, |(_, shared)| shared.round_trip.load(Relaxed))
+    }
+
+    /// How often the connection that sends the user's voice broke since the program started.
+    pub fn breaks(&self) -> u32 {
+        self.link.as_ref().map_or(0, |(_, shared)| shared.breaks.load(Relaxed))
     }
 
     fn send(&self, command: Command) {

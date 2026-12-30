@@ -143,6 +143,10 @@ pub fn view(window: &Window, source: &Source) -> El {
                 if is_start {
                     crop.grab = crop.square.contains(at).then_some(at);
                 }
+                // Whoever leaves the canvas has to take the square again.
+                if !Rect::from_min_size(Pos2::ZERO, Vec2::splat(CANVAS)).contains(at) {
+                    crop.grab = None;
+                }
                 crop.move_to(at);
             });
         })

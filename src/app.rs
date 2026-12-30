@@ -184,6 +184,10 @@ pub struct App {
     saved: Option<Value>,
     pub player: Player,
     pub voice: Voice,
+    /// How many breaks of the connection that sends the user's voice were told.
+    pub told_breaks: u32,
+    pub is_registering: bool,
+    shown_title: String,
     /// When the recording of the channel began.
     pub recording_since: Option<f64>,
     /// The channel in which the sound of the computer is sent, too.
@@ -280,6 +284,9 @@ impl App {
             saved: None,
             player: Player::default(),
             voice: Voice::default(),
+            told_breaks: 0,
+            is_registering: false,
+            shown_title: String::new(),
             recording_since: None,
             mixing_in: None,
             videos: Videos::default(),
@@ -537,10 +544,24 @@ impl App {
     }
 
     /// Does what was chosen in the menu of the tray icon.
+    /// What the task bar and the tray icon say.
+    fn title(&self) -> String {
+        if self.screen.is_auth() || self.store.user.name.is_empty() { format!("RiceCall v{}", env!("CARGO_PKG_VERSION")) } else { format!("{} · RiceCall", self.store.user.name) }
+    }
+
+    /// The popup whose handlers run.
+    pub fn shown(&self) -> Option<&Popup> {
+        self.windows[self.current].1.as_ref()
+    }
+
     fn answer_tray(&mut self, ctx: &Context) {
-        let is_logged_in = !matches!(self.screen, Screen::Login | Screen::LoggingIn);
+        let (is_logged_in, title) = (!self.screen.is_auth(), self.title());
+        if self.shown_title != title {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Title(title.clone()));
+            self.shown_title.clone_from(&title);
+        }
         let Some(tray) = &mut self.tray else { return };
-        tray.update(is_logged_in);
+        tray.update(is_logged_in, &title);
         for request in tray.requests() {
             match request {
                 Request::Open => self.set_hidden(ctx, false),
@@ -800,7 +821,7 @@ impl App {
             let Some(popup) = &self.windows[index].1 else { continue };
             let size = popup.size();
             let viewport = ViewportId::from_hash_of(("popup", id));
-            let mut builder = window_builder(size, popup.is_resizable()).with_title(popup.title(self));
+            let mut builder = window_builder(size, popup.is_resizable()).with_title("RiceCall");
             let window = &mut self.windows[index].0;
             let is_new = !window.was_shown;
             if is_new {
@@ -975,6 +996,28 @@ mod tests {
         frame(&mut app, ctx, 1, vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
         let size = app.windows[1].1.as_ref().unwrap().size();
         (app, field, egui::Pos2::ZERO + size - vec2(125.0, 18.0))
+    }
+
+    #[test]
+    fn the_task_bar_names_the_user() {
+        let mut app = App::new(&Context::default());
+        app.screen = Screen::Login;
+        assert_eq!(app.title(), format!("RiceCall v{}", env!("CARGO_PKG_VERSION")));
+        app.screen = Screen::Home;
+        app.store.user.name = "Amy".into();
+        assert_eq!(app.title(), "Amy · RiceCall");
+    }
+
+    #[test]
+    fn escape_closes_only_the_notice_of_a_closed_voice_group() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.open(Popup::MembersOnlyServer(1));
+        app.open(Popup::SearchUser);
+        for index in [2, 1] {
+            frame(&mut app, &ctx, index, vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        }
+        assert!(app.popups().map(|(_, popup)| popup).eq([&Popup::SearchUser]));
     }
 
     #[test]

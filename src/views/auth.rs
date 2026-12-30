@@ -6,7 +6,7 @@ use crate::{
     app::{App, Screen, Window},
     dom::{El, Event, div, input, txt},
     i18n::{t, tf},
-    popups::{DialogKind, Popup},
+    popups::Popup,
     views::widgets::checkbox,
 };
 
@@ -201,6 +201,12 @@ fn is_email(text: &str) -> bool {
 }
 
 fn register(app: &App, window: &Window) -> El {
+    if app.is_registering {
+        let waiting = div("flex flex-col gap-[10px] items-center my-auto")
+            .child(div("text-[12px] font-bold text-text-auth-loading").text(format!("{}...", t("registering"))))
+            .child(div("w-[256px] h-[12px] bg-[url('/icon_loading.gif')]"));
+        return page(waiting, back_to_login());
+    }
     let body = div("auth-body justify-evenly")
         .child(div("flex flex-col gap-[6px] w-[610px] max-w-full").children(FIELDS.iter().map(|field| register_field(app, window, field))))
         .child(div("auth-button").text(t("register-now")).click(submit_registration));
@@ -257,9 +263,8 @@ fn submit_registration(app: &mut App, event: &Event) {
     if app.address.is_some() {
         return app.register(&event.ctx);
     }
-    app.screen = Screen::Login;
     let text = tf("message:register-success", &[app.inputs.get("register/email")]);
-    app.open(Popup::dialog(DialogKind::Alert, text));
+    app.open(Popup::confirm(text, |app| app.screen = Screen::Login));
 }
 
 fn back_to_login() -> El {
@@ -314,7 +319,7 @@ mod tests {
 
         app.inputs.set("register/confirm", "Secret123");
         submit_registration(&mut app, &event);
-        assert!(app.screen == Screen::Login && app.popups().next().is_some());
+        assert!(app.screen == Screen::Register && app.popups().next().is_some(), "the login page waits until the user has read it");
     }
 
     #[test]

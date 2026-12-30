@@ -51,8 +51,8 @@ fn use_theme(theme: Theme) {
 }
 
 fn add_theme(app: &mut App, theme: Theme) {
+    // Older ones than there is room for come back when one of the shown is removed.
     app.themes.insert(0, theme.clone());
-    app.themes.truncate(OWN_THEMES);
     use_theme(theme);
 }
 

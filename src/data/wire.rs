@@ -304,7 +304,7 @@ pub fn message(ids: &mut Ids, value: &Value) -> Message {
     };
     let sender = value["sender"].is_object().then(|| sender(ids, &value["sender"]));
     // Notices may name any text, people only these.
-    let is_key = |word: &str| if sender.is_none() { word.starts_with("message:") } else { ["message:send-shake-window", "message:receive-shake-window"].contains(&word) };
+    let is_key = |word: &str| if sender.is_none() { word.starts_with("message:") } else { ["guest-send-an-external-link", "message:send-shake-window", "message:receive-shake-window"].contains(&word) };
     let words = value["content"].as_str().unwrap_or_default().split(' ');
     let content = words.map(|word| if is_key(word) { notice(word, &value["parameter"], true) } else { word.to_owned() }).collect::<Vec<_>>().join(" ");
     Message { kind, sender, content, at: seconds(&value["sentAt"]), about: ids.maybe(&value["contentMetadata"]["userId"]) }

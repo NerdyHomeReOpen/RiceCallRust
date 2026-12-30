@@ -51,6 +51,8 @@ pub fn view(app: &App, window: &Window) -> El {
     let target = window.get("target") as Id;
     let title = if is_channel {
         tf("chat-history-channel", &[&views::channel_name(&app.store.current_channel())])
+    } else if target == 0 {
+        String::new()
     } else {
         let name = match app.store.friend(target) {
             Some(friend) if !friend.note.is_empty() => friend.note.clone(),
@@ -73,7 +75,7 @@ pub fn view(app: &App, window: &Window) -> El {
     div("popup-wrapper").child(
         div("flex flex-1 flex-col min-h-0 pb-[2px] frame-[dialog_body_bg2.png,5_fill]").child(filters(window, is_channel, range)).child(
             div("flex flex-1 min-h-0")
-                .child(contacts(app, (!is_channel).then_some(target)).w(sidebar_width(window)))
+                .child(contacts(app, window, (!is_channel).then_some(target)).w(sidebar_width(window)))
                 // Lies on the border of the list.
                 .child(div("resize-handle min-w-px -ml-px").drag(|app, event| app.win().set("sidebar", event.pos.x.clamp(200.0, 400.0).round() as i64)))
                 .child(
@@ -146,22 +148,33 @@ fn filters(window: &Window, is_channel: bool, range: usize) -> El {
 }
 
 /// Friends in their groups; people who are only strangers have no history here.
-fn contacts(app: &App, selected: Option<Id>) -> El {
+fn contacts(app: &App, window: &Window, selected: Option<Id>) -> El {
     let own = |id: Option<Id>| move |friend: &&Friend| !friend.is_blocked && friend.relation == Relation::Friend && friend.group == id;
     let friends = || app.store.friends.iter();
-    let mut groups = vec![contact_group(app, "history-friends".into(), t("my-friends"), friends().filter(own(None)).collect(), selected)];
-    groups.extend(app.store.friend_groups.iter().map(|FriendGroup { id, name }| contact_group(app, format!("history-{id}"), name.clone(), friends().filter(own(Some(*id))).collect(), selected)));
-    groups.push(contact_group(app, "history-blocked".into(), t("blacklist"), friends().filter(|friend| friend.is_blocked).collect(), selected));
+    let mut groups = vec![contact_group(window, MY_FRIENDS, t("my-friends"), friends().filter(own(None)).collect(), selected)];
+    groups.extend(app.store.friend_groups.iter().map(|FriendGroup { id, name }| contact_group(window, *id, name.clone(), friends().filter(own(Some(*id))).collect(), selected)));
+    groups.push(contact_group(window, BLOCKED, t("blacklist"), friends().filter(|friend| friend.is_blocked).collect(), selected));
     div("shrink-0 pt-[5px] overflow-y-auto bg-popup-page border-r border-r-history-line").children(groups)
 }
 
-fn contact_group(app: &App, key: String, name: String, friends: Vec<&Friend>, selected: Option<Id>) -> El {
-    let is_expanded = !app.collapsed.contains(&key);
+/// Stand for the two groups that every user has.
+const MY_FRIENDS: Id = 0;
+const BLOCKED: Id = Id::MAX;
+
+/// All groups are open when the window opens; `window.chosen` has those that the user closed since.
+fn contact_group(window: &Window, group: Id, name: String, friends: Vec<&Friend>, selected: Option<Id>) -> El {
+    let is_expanded = !window.chosen.contains(&group);
     let head = div("friend-item flex gap-[2px] items-center h-[25px] px-[5px] cursor-pointer")
         .child(div("shrink-0 w-[14px] h-[14px] bg-[url('/channel/channelIcon.png')] bg-no-repeat").class(if is_expanded { "bg-position-[-14px_0]" } else { "bg-position-[0_0]" }))
         .child(div("min-w-0 truncate").text(name))
         .child(div("").text(format!("({})", friends.len())))
-        .click(move |app, _| app.toggle_collapsed(&key));
+        .click(move |app, _| {
+            let closed = &mut app.win().chosen;
+            match closed.iter().position(|other| *other == group) {
+                Some(place) => drop(closed.remove(place)),
+                None => closed.push(group),
+            }
+        });
     let rows = friends.into_iter().map(|friend| {
         let id = friend.user.id;
         div("friend-item flex gap-[4px] items-center h-[32px] pr-[5px] pl-[43px] cursor-pointer")
@@ -197,7 +210,7 @@ fn message_item(message: &Message) -> El {
         div("min-w-0 truncate text-text-color-quaternary cursor-pointer hover:underline").text(sender.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id)))
     });
     div("flex flex-col gap-[6px] pt-[4px] pr-[10px] pb-[7px] pl-[12px] hover:bg-history-message-hover")
-        .child(div("flex gap-[10px] leading-[16px]").children(name).child(div("shrink-0 text-text-message-time").text(time::minute(message.at))))
+        .child(div("flex gap-[10px] leading-[16px] select-text").children(name).child(div("shrink-0 text-text-message-time").text(time::minute(message.at))))
         .child(markdown::view(&message.content))
 }
 

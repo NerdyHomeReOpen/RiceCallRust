@@ -39,7 +39,12 @@ pub fn badge_grid(user: &User, max: usize) -> El {
 }
 
 fn badges(user: &User, max: usize, classes: &'static str) -> El {
-    div(classes).children((0..user.badges.len().min(max)).map(|index| badge(user, index)))
+    div(classes).children(shown_badges(user, crate::data::time::now()).take(max).map(|index| badge(user, index)))
+}
+
+/// Places of the badges whose time is not over.
+fn shown_badges(user: &User, now: i64) -> impl Iterator<Item = usize> {
+    user.badges.iter().enumerate().filter(move |(_, badge)| badge.shown_until.is_none_or(|until| until >= now)).map(|(index, _)| index)
 }
 
 /// One badge; resting on it shows what it is.
@@ -100,6 +105,13 @@ pub fn threshold_bar(threshold: f32, loudness: f32, set: impl FnOnce(&mut App, f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badges_are_shown_until_their_time_is_over() {
+        let badge = |shown_until| crate::data::Badge { name: String::new(), description: String::new(), icon: String::new(), nickname: String::new(), shown_until };
+        let user = User { badges: vec![badge(None), badge(Some(9)), badge(Some(10))], ..Default::default() };
+        assert_eq!(shown_badges(&user, 10).collect::<Vec<_>>(), [0, 2]);
+    }
 
     #[test]
     fn the_middle_of_the_thumb_follows_the_pointer() {

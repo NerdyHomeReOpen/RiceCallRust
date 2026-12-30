@@ -30,6 +30,8 @@ struct Style {
     is_fixed: bool,
     /// The text is a line of the messages in a channel.
     is_log: bool,
+    /// Videos are left out.
+    has_no_videos: bool,
     /// Pictures are not wider.
     widest: f32,
 }
@@ -233,6 +235,7 @@ impl Painter {
                     self.runs.push(Style { link: Some(address.to_owned()), ..style.clone() }.run(label.to_owned()));
                 }
             }
+            "yt" | "tw" | "kick" if style.has_no_videos => {}
             "yt" | "tw" | "kick" => {
                 if let Some(video) = Video::from_tag(element) {
                     self.block(video::card(video));
@@ -248,7 +251,7 @@ impl Painter {
                     self.runs.push(style.run(time::local(seconds)));
                 }
             }
-            "a" if element.attribute("href").is_some_and(|url| invites::is_invite(url)) => {
+            "a" if element.attribute("href").is_some_and(invites::is_invite) => {
                 let url = element.attribute("href").unwrap_or_default();
                 match invites::number(url) {
                     Some(number) => self.block(invitation(number)),
@@ -528,6 +531,11 @@ fn tree_of(text: &str) -> Vec<Node> {
 /// A message.
 pub fn view(text: &str) -> El {
     show(&tree_of(text), Style { widest: SMALL, ..Default::default() }, None)
+}
+
+/// The text of a question or an error, which may name what a user wrote.
+pub fn without_videos(text: &str) -> El {
+    show(&tree_of(text), Style { widest: SMALL, has_no_videos: true, ..Default::default() }, None)
 }
 
 /// A notice of the system, whose text cannot be selected.
