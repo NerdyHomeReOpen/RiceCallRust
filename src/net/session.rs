@@ -1761,8 +1761,8 @@ mod tests {
         assert!(person.app.screen == Screen::Register && person.says("example.com"), "the login page waits until the user has read it");
     }
 
-    /// Finds the melody in what was heard: where it starts, how alike it is and how many notes are the same.
-    fn compare(said: &[Frame], heard: &[Frame]) -> (usize, f64, usize) {
+    /// Finds the melody in what was heard: where it starts and how alike the whole is.
+    fn compare(said: &[Frame], heard: &[Frame]) -> (usize, f64) {
         let alike = |start: usize, step: usize| {
             let (mut both, mut a, mut b) = (0.0, 0.0, 0.0);
             for (said, heard) in said.iter().zip(&heard[start..]).step_by(step) {
@@ -1775,16 +1775,11 @@ mod tests {
         };
         let best = |places: std::ops::Range<usize>, by: usize, step: usize| places.step_by(by).max_by(|a, b| alike(*a, step).total_cmp(&alike(*b, step))).unwrap();
         if heard.len() <= said.len() {
-            return (0, 0.0, 0);
+            return (0, 0.0);
         }
         let rough = best(0..heard.len() - said.len(), 12, 60);
         let start = best(rough.saturating_sub(24)..(rough + 24).min(heard.len() - said.len()), 1, 4);
-        // The height of a tone is how often it rises through zero.
-        let length = 12_000;
-        let height = |frames: &[Frame], side: usize| frames.windows(2).filter(|pair| pair[0][side] <= 0.0 && pair[1][side] > 0.0).count();
-        let places = (0..said.len() / length).flat_map(|note| [0, 1].map(|side| (note * length + 1200, side)));
-        let same = places.filter(|(place, side)| height(&said[*place..place + 9600], *side).abs_diff(height(&heard[start + place..start + place + 9600], *side)) <= 1).count();
-        (start, alike(start, 1), same)
+        (start, alike(start, 1))
     }
 
     /// How many notes of the melody, two for each quarter of a second, were heard near their time. A connection plays some moments slower or faster,
@@ -1865,7 +1860,7 @@ mod tests {
         b.wait("the voice of the other", |app| app.is_talking(speaker));
         b.wait("silence again", |app| !app.is_talking(speaker));
         let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
-        let (start, alike, same) = compare(&melody, &heard);
+        let ((start, alike), same) = (compare(&melody, &heard), notes_heard(&melody, &heard));
         println!("heard {:.1} s; the melody starts after {} ms, {:.1} % alike, {same} of 32 notes", heard.len() as f32 / 48_000.0, start / 48, alike * 100.0);
         assert!(same >= 30, "{same} of 32 notes");
         b.app.toggle_recording();
@@ -1873,7 +1868,7 @@ mod tests {
         // The rest is written a moment later.
         thread::sleep(Duration::from_millis(300));
         let recorded = recorder::read(&std::fs::read(&file).unwrap());
-        let (_, alike, same) = compare(&melody, &recorded);
+        let ((_, alike), same) = (compare(&melody, &recorded), notes_heard(&melody, &recorded));
         println!("recorded {:.1} s in {:?}, {:.1} % alike, {same} of 32 notes", recorded.len() as f32 / 48_000.0, file.file_name().unwrap(), alike * 100.0);
         assert!(same >= 30, "{same} of 32 notes");
         std::fs::remove_dir_all(folder).unwrap();
@@ -1944,7 +1939,7 @@ mod tests {
         a.wait("its end", |app| !app.voice.is_talking());
         a.settle();
         let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
-        let (_, alike, same) = compare(&melody, &heard);
+        let ((_, alike), same) = (compare(&melody, &heard), notes_heard(&melody, &heard));
         println!("melody: {:.1} % alike, {same} of 32 notes", alike * 100.0);
         assert!(same >= 30, "{same} of 32 notes");
         a.app.toggle_mixing();
@@ -1981,7 +1976,7 @@ mod tests {
             b.wait("the voice", |app| app.is_talking(speaker));
             b.wait("silence", |app| !app.is_talking(speaker));
             let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
-            let (_, alike, same) = compare(&melody, &heard);
+            let ((_, alike), same) = (compare(&melody, &heard), notes_heard(&melody, &heard));
             println!("{when}: {same} of 16 notes, {:.1} % alike", alike * 100.0);
             assert!(same >= 14, "{when}: {same} of 16 notes");
         };
@@ -2283,6 +2278,8 @@ mod tests {
         let mut b = Person::sign_in_at(two, &middle.address());
 
         // Announcements with pictures
+        // The window does this while it is drawn.
+        b.app.load_news();
         b.wait("the announcement", |app| app.store.announcements.iter().any(|announcement| announcement.image == picture));
         for address in [picture.clone(), format!("{picture}&text")] {
             b.wait("its picture", |_| assets::web_size(&address).is_some_and(|size| size.x == 900.0));

@@ -30,6 +30,8 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | `RICECALL_LOGINS=<帳號:密碼>,<帳號:密碼> cargo test two_people -- --ignored --nocapture` | 兩個帳號在測試用的 Main Service 上互動；第一個帳號要是語音群的群主。預設用群 80000001，`RICECALL_GROUP=<群 ID>` 可以換 |
 | `RICECALL_LOGINS=… cargo test a_voice_reaches -- --ignored --nocapture` | 一個帳號說話、另一個聽，比對聲音；不使用真的麥克風與喇叭 |
 | `RICECALL_LOGINS=… cargo test a_lost_voice -- --ignored --nocapture` | 語音斷線、全部斷線超過 30 秒，再恢復 |
+| `RICECALL_LOGINS=… cargo test both_voices -- --ignored --nocapture` | 兩人都拿麥，全部斷線 5、45、65 秒後再確認兩個方向都聽得到；約 4 分鐘，電腦要空著 |
+| `RICECALL_LOGINS=… cargo test speak_in_turns -- --ignored --nocapture` | 輪流拿麥說話；`ends_at_the_start` 是有人剛進頻道時說話的人放麥，`wrong_sounds` 確認比對聲音的方法分得出錯的聲音 |
 | `RICECALL_LOGINS=… cargo test over_https -- --ignored --nocapture` | 經過本機的 HTTPS 反向代理登入、聊天、語音、重連 |
 | `RICECALL_LOGINS=… cargo test closed_and_opened -- --ignored --nocapture` | 關掉再開，確認自動登入 |
 | `RICECALL_LOGINS=… cargo test seldom_said -- --ignored --nocapture` | 頻道位元率、換發憑證、附圖的公告 |
