@@ -136,7 +136,9 @@ fn outline(font: &FontRef, glyph: GlyphId, size: f32, missing: Missing, is_black
     outlines.get(glyph)?.draw(settings, &mut pen).ok()?;
     let mut path = pen.0;
     if missing.slant {
-        path.apply_affine(Affine::new([1.0, 0.0, -f64::from(SLOPES[usize::from(is_for_chrome)]), 1.0, 0.0, 0.0]));
+        // Without gray, a small move decides in which row the next step begins. With this one the steps are where Windows has them.
+        let left = if is_black { 1.0 / 3.0 } else { 0.0 };
+        path.apply_affine(Affine::new([1.0, 0.0, -f64::from(SLOPES[usize::from(is_for_chrome)]), 1.0, -left, 0.0]));
     }
     // From 1/24 of the size for small characters to 1/32 for those of 36 pixels.
     let part = ((size - 9.0) / 27.0).clamp(0.0, 1.0);
@@ -342,13 +344,14 @@ mod tests {
     #[test]
     fn a_slanted_character_has_steps_instead_of_gray() {
         let glyph = draw(&font(), 0, '飯', 12.0, SLANT).expect("an outline");
-        let bars = [3, 3, 2, 2, 2, 1, 1, 1, 0].map(|left| format!("{}###{}", ".".repeat(left), ".".repeat(3 - left)));
-        let found: Vec<String> = rows(&glyph).iter().map(|row| row[..6].to_owned()).collect();
-        assert_eq!((found, glyph.bitmap.offset_px.x, glyph.advance_px), (bars.to_vec(), 3.0, 12.0));
+        // Where the bar begins in each row, from the top. Upright it begins at 3.
+        let starts: Vec<f32> = rows(&glyph).iter().map(|row| row.find("###").expect("three pixels") as f32 + glyph.bitmap.offset_px.x).collect();
+        assert_eq!((starts, glyph.advance_px), (vec![6.0, 5.0, 5.0, 5.0, 4.0, 4.0, 4.0, 3.0, 3.0], 12.0));
+        assert!(rows(&glyph).iter().all(|row| row.matches('#').count() == 3 && !row.contains('?')));
         // Its picture is not used, because Windows does not do that either.
         assert!(rows(&draw(&font(), 0, '米', 12.0, SLANT).expect("an outline")).iter().all(|row| !row.contains('#')));
         let bold = draw(&font(), 0, '飯', 12.0, Missing { bold: true, slant: true }).expect("an outline");
-        assert_eq!((&rows(&bold)[8][..5], bold.advance_px), ("####.", 13.0));
+        assert_eq!((rows(&bold)[8].trim_matches('.'), bold.advance_px), ("####", 13.0));
     }
 
     #[test]
