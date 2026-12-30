@@ -618,16 +618,15 @@ impl App {
         let roots = self.view(index);
         let id = self.windows[index].0.id;
         let mut dom = std::mem::take(&mut self.windows[index].0.dom);
-        let acts = if self.now < self.windows[index].0.shakes_until {
+        let is_maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        let mut canvas = place::canvas(ui.max_rect(), cfg!(windows), is_maximized, ui.pixels_per_point());
+        if self.now < self.windows[index].0.shakes_until {
             // A new place in each frame, up to five points away.
             let step = (self.now * 60.0) as i32;
-            let offset = vec2((step * 7 % 11 - 5) as f32, (step * 5 % 11 - 5) as f32);
-            let mut shaken = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect().translate(offset)));
+            canvas = canvas.translate(vec2((step * 7 % 11 - 5) as f32, (step * 5 % 11 - 5) as f32));
             ui.ctx().request_repaint();
-            dom.show(&mut shaken, roots, &mut self.inputs)
-        } else {
-            dom.show(ui, roots, &mut self.inputs)
-        };
+        }
+        let acts = dom.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(canvas)), roots, &mut self.inputs);
         self.windows[index].0.dom = dom;
         if let Some((key, picture)) = self.inputs.pasted.take() {
             let [width, height] = picture.resolution().map(|side| side as u32);

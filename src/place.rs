@@ -68,6 +68,13 @@ fn nearest(bounds: Rect, screens: &[Rect]) -> Option<Rect> {
     screens.iter().copied().max_by(|a, b| area(a).total_cmp(&area(b)).then(way(b).total_cmp(&way(a))))
 }
 
+/// Where to draw in a window. On Windows, winit moves the inside of a window without a frame down by one pixel of the screen, because that gives
+/// the window its shadow: a line of the system is above it, and the last row is cut off. Drawing one pixel higher puts everything in its place again.
+pub fn canvas(window: Rect, is_windows: bool, is_maximized: bool, pixels_per_point: f32) -> Rect {
+    let up = if is_windows && !is_maximized { 1.0 / pixels_per_point } else { 0.0 };
+    window.translate(vec2(0.0, -up))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +133,15 @@ mod tests {
         assert_eq!(moved.follow(Some(rect(0.0, 0.0, 900.0, 620.0)), false, true), moved);
         assert_eq!(moved.follow(None, false, false), moved);
         assert_eq!(moved.follow(Some(SCREEN), true, false), Place { is_maximized: true, ..moved });
+    }
+
+    #[test]
+    fn the_title_bar_begins_at_the_edge_of_the_window() {
+        let window = rect(0.0, 0.0, 800.0, 600.0);
+        // One pixel of the screen, however large the texts are.
+        assert_eq!(canvas(window, true, false, 1.0), rect(0.0, -1.0, 800.0, 600.0));
+        assert_eq!(canvas(window, true, false, 1.25), rect(0.0, -0.8, 800.0, 600.0));
+        assert_eq!(canvas(window, true, true, 1.0), window);
+        assert_eq!(canvas(window, false, false, 2.0), window);
     }
 }
