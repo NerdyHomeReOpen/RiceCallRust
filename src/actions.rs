@@ -152,7 +152,7 @@ impl App {
         }
         if self.voice.has_sound() {
             let folder = Path::new(self.settings.text("recordSavePath"));
-            let name = format!("recording-{}.wav", time::date_and_clock(time::now()).replace([' ', ':'], "-"));
+            let name = format!("recording-{}.wav", time::file_name(time::now_ms()));
             let start = std::fs::create_dir_all(folder).and_then(|()| File::create_new(folder.join(name))).and_then(|file| self.voice.record(Some(file)));
             if let Err(error) = start {
                 return self.open(Popup::dialog(DialogKind::Error, error.to_string()));

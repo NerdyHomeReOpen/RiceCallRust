@@ -181,7 +181,7 @@ fn log(run: Option<&(Run, i64)>) -> El {
 }
 
 fn log_line(at: i64, line: &str) -> String {
-    format!("[{}] {line}", time::clock(at))
+    format!("[{}] {line}", time::local_clock(at))
 }
 
 fn report(run: Option<&Run>) -> El {

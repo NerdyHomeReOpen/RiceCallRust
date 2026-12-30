@@ -546,7 +546,12 @@ impl App {
     /// Does what was chosen in the menu of the tray icon.
     /// What the task bar and the tray icon say.
     fn title(&self) -> String {
-        if self.screen.is_auth() || self.store.user.name.is_empty() { format!("RiceCall v{}", env!("CARGO_PKG_VERSION")) } else { format!("{} · RiceCall", self.store.user.name) }
+        let mark = crate::storage::profile_mark();
+        if self.screen.is_auth() || self.store.user.name.is_empty() {
+            format!("RiceCall v{}{mark}", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!("{} · RiceCall{mark}", self.store.user.name)
+        }
     }
 
     /// The popup whose handlers run.

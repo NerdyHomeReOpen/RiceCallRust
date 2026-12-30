@@ -2,7 +2,12 @@
 //!
 //! The folder is the program's own (`RiceCallRust`); it never touches the files of the RiceCall App.
 
-use std::{env, fs, io::{self, Write}, path::PathBuf};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use serde_json::{Map, Value, json};
 
@@ -17,8 +22,65 @@ thread_local! {
     pub static TEST_FOLDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Which of the programs that run at the same time this is: each has its own settings and login. The first one has no name.
+static PROFILE: OnceLock<Profile> = OnceLock::new();
+
+const MOST_PROFILES: u32 = 10;
+
+struct Profile {
+    name: String,
+    /// Locked until the program ends.
+    _lock: Option<fs::File>,
+}
+
+/// Makes this program the one with the name `wanted`, or the first that does not run yet. False when it runs already.
+pub fn take_profile(wanted: Option<String>) -> bool {
+    let Some(folder) = own_folder() else { return true };
+    let Some(profile) = free_profile(&folder, wanted) else { return false };
+    PROFILE.set(profile).is_ok()
+}
+
+fn free_profile(folder: &Path, wanted: Option<String>) -> Option<Profile> {
+    let names = wanted.map_or_else(|| std::iter::once(String::new()).chain((2..=MOST_PROFILES).map(|number| number.to_string())).collect(), |name| vec![name]);
+    names.into_iter().find_map(|name| {
+        let folder = with_name(folder, &name);
+        let lock = fs::create_dir_all(&folder).and_then(|()| fs::File::create(folder.join("running")));
+        match lock {
+            Ok(lock) => match lock.try_lock() {
+                Err(fs::TryLockError::WouldBlock) => None,
+                // Some disks know no locks.
+                _ => Some(Profile { name, _lock: Some(lock) }),
+            },
+            Err(error) => {
+                eprintln!("nothing can be saved in {}: {error}", folder.display());
+                Some(Profile { name, _lock: None })
+            }
+        }
+    })
+}
+
+/// Another program has the folder with its name behind the usual one.
+fn with_name(folder: &Path, name: &str) -> PathBuf {
+    if name.is_empty() {
+        return folder.to_owned();
+    }
+    let mut path = folder.as_os_str().to_owned();
+    path.push(format!("-{name}"));
+    path.into()
+}
+
+/// What stands behind the name of the program in titles, for example " (2)".
+pub fn profile_mark() -> String {
+    PROFILE.get().filter(|profile| !profile.name.is_empty()).map_or_else(String::new, |profile| format!(" ({})", profile.name))
+}
+
 /// The folder of the program, which may not be there yet.
 pub fn folder() -> Option<PathBuf> {
+    let folder = own_folder()?;
+    Some(PROFILE.get().map_or_else(|| folder.clone(), |profile| with_name(&folder, &profile.name)))
+}
+
+fn own_folder() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(folder) = TEST_FOLDER.with_borrow(Clone::clone) {
         return Some(folder);
@@ -131,6 +193,24 @@ mod tests {
         assert!(old.unwrap().header == Header::Image("skin/img_love.jpg".into()));
         assert!(theme_from_json(&json!({ "main": "#123456", "secondary": "#ffffff", "header": "own/12ab" })).is_none());
         assert!(theme_from_json(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn every_program_that_runs_has_its_own_folder() {
+        let folder = std::env::temp_dir().join(format!("ricecall-rust-profiles-{}", std::process::id()));
+        let take = |wanted: Option<&str>| free_profile(&folder, wanted.map(str::to_owned));
+        let first = take(None).unwrap();
+        let second = take(None).unwrap();
+        assert_eq!((first.name.as_str(), second.name.as_str()), ("", "2"));
+        assert!(take(Some("2")).is_none(), "it runs already");
+        drop(first);
+        let again = take(None).unwrap();
+        assert_eq!(again.name, "");
+        let own = take(Some("work")).unwrap();
+        assert!(with_name(&folder, &own.name).ends_with(format!("ricecall-rust-profiles-{}-work", std::process::id())));
+        for name in ["", "2", "work"] {
+            fs::remove_dir_all(with_name(&folder, name)).unwrap();
+        }
     }
 
     /// The login is in the file.

@@ -38,6 +38,8 @@ RiceCall, a trial in Rust
 
   ricecall-rust                                      made-up data, no connection
   ricecall-rust --server [http://localhost:4500]     signs in to a Main Service on this computer
+  ricecall-rust --profile=<name>                     another program beside the first one, with its own login and settings;
+                                                     without it the second to run is \"2\"
   ricecall-rust --start <page> [popup]               opens a page and a popup, e.g. home systemSetting
   ricecall-rust [--server] --shots <folder> <scene>  saves pictures of scenes, see README.md
   ricecall-rust [--server] --film <folder> <scene>   the same in a window that can be seen";
@@ -60,6 +62,11 @@ fn main() -> eframe::Result {
         && matches!(command.as_str(), "--shots" | "--film")
     {
         return shots::run(folder.into(), scenes, address, command == "--film");
+    }
+    let profile = take_profile(&mut arguments);
+    if !storage::take_profile(profile) {
+        eprintln!("RiceCall runs already.");
+        return Ok(());
     }
     let options = eframe::NativeOptions {
         viewport: app::window_builder(app::AUTH_SIZE, false).with_title("RiceCall").with_icon(app::icon()),
@@ -86,6 +93,14 @@ fn main() -> eframe::Result {
         Ok(Box::new(app))
     };
     eframe::run_native("RiceCall", options, Box::new(start))
+}
+
+/// Takes `--profile=name` out of the arguments. The name becomes a part of a folder's name.
+fn take_profile(arguments: &mut Vec<String>) -> Option<String> {
+    let at = arguments.iter().position(|argument| argument.starts_with("--profile="))?;
+    let argument = arguments.remove(at);
+    let name: String = argument["--profile=".len()..].chars().filter(|c| c.is_alphanumeric() || "-_".contains(*c)).collect();
+    Some(if name == "default" { String::new() } else { name })
 }
 
 /// Takes `--server [address]` out of the arguments.
