@@ -1,7 +1,7 @@
 //! Shows messages and announcements the way `.markdown-content` of the App does: Markdown with a few HTML tags.
 
 use eframe::egui::{Color32, vec2};
-use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::open_url;
 use crate::{
@@ -9,9 +9,9 @@ use crate::{
     dom::{El, Run, div, rich},
     i18n::t,
     text::{
-        Emoji, find_emoji, find_url,
+        Emoji, code, find_emoji, find_url,
         html::{self, Builder, Element, Node},
-        rich::{Look, Side, look_of},
+        rich::{Look, Side, language_of, look_of},
     },
     video::{self, Video},
 };
@@ -25,6 +25,8 @@ struct Style {
     is_pre: bool,
     /// Bare addresses become links, and `:1:` stays as it is.
     is_official: bool,
+    /// The user cannot select its text.
+    is_fixed: bool,
     /// The text is a line of the messages in a channel.
     is_log: bool,
     /// Pictures are not wider.
@@ -209,8 +211,14 @@ impl Painter {
             "ul" | "ol" => self.list(element, style, depth),
             "pre" => {
                 let code = text_of(&element.children);
-                let lines = div("font-[monospace] text-[11px] leading-[20px] whitespace-pre-wrap").text(code.trim_end().to_owned());
-                self.block(div("my-[10px] p-[8px] bg-background-secondary border border-border rounded-[4px]").child(lines));
+                let code = code.trim_end();
+                // Long lines do not wrap; the block can be scrolled instead.
+                let look = "shrink-0 font-[monospace] text-[11px] font-bold leading-[20px] whitespace-nowrap";
+                let lines = match code::parts(&language_of(element), code) {
+                    Some(parts) => rich(parts.into_iter().map(|(kind, text)| Run::text(text, kind.class())).collect(), look),
+                    None => div(look).text(code.to_owned()),
+                };
+                self.block(div("flex flex-col my-[10px] p-[8px] max-w-full overflow-x-auto bg-background-secondary border border-border rounded-[4px]").child(lines));
             }
             "table" => self.table(element, style),
             "img" => {
@@ -367,6 +375,7 @@ fn parse(text: &str, options: Options, is_official: bool) -> Vec<Node> {
                     Tag::List(None) => plain("ul"),
                     Tag::List(Some(start)) => ("ol", vec![("start".into(), start.to_string())]),
                     Tag::Item => plain("li"),
+                    Tag::CodeBlock(CodeBlockKind::Fenced(language)) if !language.is_empty() => ("pre", vec![("class".into(), format!("language-{language}"))]),
                     Tag::CodeBlock(_) => plain("pre"),
                     Tag::Strong => plain("strong"),
                     Tag::Emphasis => plain("em"),
@@ -476,7 +485,7 @@ fn show(nodes: &[Node], style: Style, mark: Option<Run>) -> El {
     painter.flush("");
     painter.nodes(rest, &style, 0);
     painter.flush("");
-    div(if style.is_log { "min-w-0 max-w-full" } else { "min-w-0 max-w-full leading-[1.5]" }).children(trimmed(painter.blocks))
+    div(if style.is_log { "min-w-0 max-w-full" } else { "min-w-0 max-w-full leading-[1.5]" }).class_if(!style.is_fixed, "select-text").children(trimmed(painter.blocks))
 }
 
 fn tree_of(text: &str) -> Vec<Node> {
@@ -488,6 +497,11 @@ fn tree_of(text: &str) -> Vec<Node> {
 /// A message.
 pub fn view(text: &str) -> El {
     show(&tree_of(text), Style { widest: SMALL, ..Default::default() }, None)
+}
+
+/// A notice of the system, whose text cannot be selected.
+pub fn fixed(text: &str) -> El {
+    show(&tree_of(text), Style { widest: SMALL, is_fixed: true, ..Default::default() }, None)
 }
 
 /// A message among those of a channel, whose lines are closer.
@@ -528,6 +542,19 @@ mod tests {
                 .collect()
         }
         write(&parse(&html::sanitize(&with_tags(text)), Options::empty(), false))
+    }
+
+    #[test]
+    fn a_code_block_knows_its_language() {
+        let of = |text: &str| match &tree_of(text)[..] {
+            [Node::Element(block)] => (language_of(block), text_of(&block.children)),
+            other => panic!("{} blocks", other.len()),
+        };
+        let code = || "let a = 1;".to_owned();
+        assert_eq!(of("<pre><code class=\"language-js\">let a = 1;</code></pre>"), ("js".into(), code()));
+        assert_eq!(of("<pre><code>let a = 1;</code></pre>"), (String::new(), code()));
+        let (language, text) = of("```rust\nlet a = 1;\n```");
+        assert_eq!((language.as_str(), text.trim_end()), ("rust", "let a = 1;"));
     }
 
     #[test]

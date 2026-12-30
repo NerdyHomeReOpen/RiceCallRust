@@ -9,9 +9,11 @@ mod el;
 mod frame;
 mod place;
 mod run;
+mod select;
 pub mod style;
 mod text;
 
 pub use el::{Anchor, El, Event, Run, div, icon, image, input, rich, select, textarea, txt};
 pub use run::{Dom, Inputs, TextCommand, TextMenu};
+pub use select::COLORS as SELECTION;
 pub use text::{scale, set_base_size, set_metrics};

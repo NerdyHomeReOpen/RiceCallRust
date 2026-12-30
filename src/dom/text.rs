@@ -1,15 +1,16 @@
 //! Measures and places text the way Chrome does with `font-family: arial, sans-serif`.
 
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, ops::Range, sync::Arc};
 
 use eframe::egui::{
-    self, Color32, Context, FontId, Galley, Painter, Rect, Stroke, Vec2,
-    epaint::text::{LayoutJob, TextFormat, TextWrapping},
+    self, Color32, Context, FontId, Galley, Painter, Pos2, Rect, Stroke, Vec2,
+    epaint::text::{LayoutJob, PlacedRow, TextFormat, TextWrapping},
     pos2, vec2,
 };
 
 use super::{
     el::{Act, Run, Stand},
+    select::Line,
     style::{Align, Computed, LineHeight, Scopes, Target, TextStyle, When, sheet},
 };
 use crate::{
@@ -219,13 +220,33 @@ impl Shaped {
         self.offset
     }
 
-    pub fn paint(&self, painter: &Painter, rect: Rect, style: &TextStyle, opacity: f32) {
+    /// Where the galley is drawn in `rect`.
+    fn place(&self, rect: Rect) -> Pos2 {
         let x = match self.align {
             Align::Left => rect.left(),
             Align::Center => rect.center().x,
             Align::Right => rect.right(),
         };
-        let pos = pos2(x, rect.top() + self.offset);
+        pos2(x, rect.top() + self.offset)
+    }
+
+    /// Its lines in `rect`, for selecting. `start` characters of the element come before it.
+    pub fn lines(&self, rect: Rect, start: usize) -> Vec<Line> {
+        let pos = self.place(rect);
+        let height = self.size.y / self.galley.rows.len().max(1) as f32;
+        let mut before = start;
+        let line = |(row, placed): (usize, &PlacedRow)| {
+            let left = pos.x + placed.pos.x;
+            let top = rect.top() + height * row as f32;
+            let line = Line { rect: Rect::from_min_size(pos2(left, top), vec2(placed.row.size.x, height)), start: before, galley: self.galley.clone(), row, pos };
+            before += placed.char_count_including_newline().0;
+            line
+        };
+        self.galley.rows.iter().enumerate().map(line).collect()
+    }
+
+    pub fn paint(&self, painter: &Painter, rect: Rect, style: &TextStyle, opacity: f32) {
+        let pos = self.place(rect);
         if let Some(glow) = style.glow {
             for (radius, strength) in [(4.0f32, 0.05), (3.0, 0.08), (2.0, 0.12), (1.0, 0.18)] {
                 for step in 0..12 {
@@ -279,6 +300,19 @@ pub struct Piece {
     pub rect: Rect,
     run: usize,
     text: Option<(String, TextStyle)>,
+    /// How many characters come before it, see [`string`].
+    start: usize,
+}
+
+/// The text of the runs, as it is copied. Pictures have none.
+pub fn string(runs: &[Run]) -> String {
+    runs.iter()
+        .map(|run| match run {
+            Run::Text { text, .. } => text.as_str(),
+            Run::Break => "\n",
+            Run::Image { .. } => "",
+        })
+        .collect()
 }
 
 pub struct Flow {
@@ -406,17 +440,48 @@ pub fn flow(ctx: &Context, runs: &[Run], base: &TextStyle, width: f32) -> Flow {
                 }
             }
             x += item.size.x;
-            pieces.push(Piece { rect: Rect::from_min_size(corner, size), run: item.run, text: item.text });
+            pieces.push(Piece { rect: Rect::from_min_size(corner, size), run: item.run, text: item.text, start: 0 });
         }
         widest = widest.max(line_width);
         y += above + below;
+    }
+    // The pieces are in the order of the runs. Only line breaks are left out.
+    let whole: Vec<char> = string(runs).chars().collect();
+    let mut next = 0;
+    for piece in &mut pieces {
+        let Some((text, _)) = &piece.text else { continue };
+        while whole.get(next) == Some(&'\n') && !text.starts_with('\n') {
+            next += 1;
+        }
+        piece.start = next;
+        next += text.chars().count();
     }
     Flow { pieces, size: vec2(widest, y) }
 }
 
 impl Flow {
+    /// Its lines, for selecting. A line with several looks has several parts.
+    pub fn lines(&self, ctx: &Context, rect: Rect) -> Vec<Line> {
+        let part = |piece: &Piece| {
+            let (text, style) = piece.text.as_ref()?;
+            let style = TextStyle { align: Align::Left, ..style.clone() };
+            shape(ctx, text, &style, &Limits::NONE).lines(piece.rect.translate(rect.min.to_vec2()), piece.start).pop()
+        };
+        self.pieces.iter().filter_map(part).collect()
+    }
+
     /// Draws the runs and returns the handler of the link that was clicked.
-    pub fn paint(&self, painter: &Painter, rect: Rect, runs: &mut [Run], base: &TextStyle, opacity: f32, pointer: Option<(egui::Pos2, bool)>) -> Option<Act> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        runs: &mut [Run],
+        base: &TextStyle,
+        opacity: f32,
+        pointer: Option<(egui::Pos2, bool)>,
+        selected: Option<&Range<usize>>,
+    ) -> Option<Act> {
         let ctx = painter.ctx();
         let mut clicked = None;
         for piece in &self.pieces {
@@ -435,7 +500,11 @@ impl Flow {
                     if background != Color32::TRANSPARENT {
                         painter.rect_filled(area.expand2(vec2(2.0, 0.0)), 3.0, background);
                     }
-                    shape(ctx, text, &style, &Limits::NONE).paint(painter, area, &style, opacity);
+                    let shaped = shape(ctx, text, &style, &Limits::NONE);
+                    let marks = selected.map(|range| (shaped.lines(area, piece.start), range));
+                    marks.iter().for_each(|(lines, range)| lines.iter().for_each(|line| line.mark(painter, range)));
+                    shaped.paint(painter, area, &style, opacity);
+                    marks.iter().for_each(|(lines, range)| lines.iter().for_each(|line| line.repaint(painter, range)));
                 }
                 (None, Run::Image { name, column, size, .. }) => {
                     if let Some(texture) = assets::photo(ctx, name, false) {

@@ -62,7 +62,7 @@ pub fn view<'a>(messages: impl Iterator<Item = &'a Message>, is_channel: bool) -
 fn sender_name(sender: &Sender, usual: &'static str) -> El {
     let id = sender.id;
     let color = if sender.vip > 0 { "text-text-vip-name hover:text-text-vip-name-hover" } else { usual };
-    div("truncate cursor-pointer hover:underline").class(color).text(sender.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id)))
+    div("truncate cursor-pointer select-text hover:underline").class(color).text(sender.name.clone()).click(move |app, _| app.open(Popup::UserInfo(id)))
 }
 
 fn in_channel(sender: &Sender, group: &Group) -> El {
@@ -75,7 +75,7 @@ fn in_channel(sender: &Sender, group: &Group) -> El {
                 .when(is_moderator, |el| el.child(permission_icon(sender.gender, sender.permission).class("self-start mt-px")))
                 .when(has_vip, |el| el.child(vip_icon(sender.vip).class("self-start mt-[2px] mr-[5px]")))
                 .child(sender_name(sender, "text-text-message-name"))
-                .child(div("shrink-0 ml-[5px] text-text-message-time").text(time::stamp(group.first.at)))
+                .child(div("shrink-0 ml-[5px] text-text-message-time select-text").text(time::stamp(group.first.at)))
                 .menu(move |app, event| {
                     let items = sender_menu(app, id);
                     app.win().menu = Some(Menu::at_pointer(event, items));
@@ -89,7 +89,7 @@ fn in_conversation(sender: &Sender, group: &Group) -> El {
         .child(
             div("flex flex-row gap-[3px] items-center max-w-full overflow-hidden")
                 .child(sender_name(sender, "text-text-username"))
-                .child(div("shrink-0 ml-[5px] text-text-color-quinary").text(time::stamp(group.first.at))),
+                .child(div("shrink-0 ml-[5px] text-text-color-quinary select-text").text(time::stamp(group.first.at))),
         )
         .children(group.contents.iter().map(|content| markdown::view(content)))
 }

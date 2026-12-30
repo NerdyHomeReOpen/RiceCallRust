@@ -341,7 +341,7 @@ impl Reader {
             }
             "pre" => {
                 self.separate(true);
-                self.push("```\n", Look::default());
+                self.push(&format!("```{}\n", language_of(element)), Look::default());
                 self.nodes(&element.children, around, "");
                 self.separate(false);
                 self.push("```", Look::default());
@@ -381,6 +381,13 @@ enum Mark {
 }
 
 /// The Markdown mark at the start of a line, and how many characters it takes.
+/// The language that a code block names, or nothing.
+pub fn language_of(block: &super::html::Element) -> String {
+    let code = block.children.iter().find_map(|node| if let Node::Element(code) = node { Some(code) } else { None });
+    let class = code.or(Some(block)).and_then(|code| code.attribute("class")).unwrap_or_default();
+    class.split_whitespace().find_map(|name| name.strip_prefix("language-")).unwrap_or_default().to_owned()
+}
+
 fn mark(line: &[Char]) -> Option<(Mark, usize)> {
     let text: String = line.iter().take(12).map(|(c, _)| *c).collect();
     let space = text.len() - text.trim_start_matches(' ').len();
@@ -451,7 +458,10 @@ fn blocks(lines: &[&[Char]]) -> String {
                 let inside = &lines[at + 1..];
                 let count = inside.iter().take_while(|line| !matches!(mark(line), Some((Mark::Fence, _)))).count();
                 let code: Vec<String> = inside[..count].iter().map(|line| escape(&line.iter().map(|(c, _)| *c).collect::<String>())).collect();
-                result.push_str(&format!("<pre><code>{}</code></pre>", plain(&code.join("\n"))));
+                let fence: String = lines[at].iter().map(|(c, _)| *c).collect();
+                let language = fence.trim_matches([' ', '`', '~']).split_whitespace().next().unwrap_or_default();
+                let class = if language.is_empty() { String::new() } else { format!(" class=\"language-{}\"", escape(language)) };
+                result.push_str(&format!("<pre><code{class}>{}</code></pre>", plain(&code.join("\n"))));
                 at += count + 2;
             }
             Mark::Quote => {
@@ -670,6 +680,7 @@ mod tests {
             "<p><span style=\"font-family: Georgia, &quot;Times New Roman&quot;, Times, serif\">a</span></p>",
             "<ol><li>a<ul><li>b</li></ul></li><li>c</li></ol>",
             "<pre><code>a\n\nb</code></pre>",
+            "<pre><code class=\"language-js\">a\nb</code></pre>",
         ] {
             assert_eq!(to_html(&from_html(html)), html);
         }

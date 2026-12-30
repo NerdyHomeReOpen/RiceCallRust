@@ -249,7 +249,7 @@ fn notice_window(app: &App, id: i64, since: f64) -> El {
                     }
                 })),
         )
-        .child(div("flex-1 min-h-0 mt-[15px] mb-[5px] px-[15px] overflow-y-auto").key("notice").child(markdown::view(content)))
+        .child(div("flex-1 min-h-0 mt-[15px] mb-[5px] px-[15px] overflow-y-auto").key("notice").child(markdown::fixed(content)))
 }
 
 /// Which notice of the system is shown.

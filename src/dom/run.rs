@@ -18,6 +18,7 @@ use super::{
     el::{Act, Anchor, Change, El, Event, Handlers, InputSpec, Kind, div},
     frame::Frame,
     place,
+    select::{self, Selection, Spot},
     style::{BgSize, Computed, Len, Scopes, Shadow, Sheet, Target, TextStyle, When, sheet},
     text::{self, Limits},
 };
@@ -218,6 +219,13 @@ pub struct Dom {
     pressed: Vec<Id>,
     dragging: Option<Id>,
     scroll: HashMap<Id, Vec2>,
+    selection: Option<Selection>,
+    /// The button is down since the selection began.
+    is_selecting: bool,
+    /// The selected text, and the name of the list in which the selection began.
+    selected: Option<(String, Option<&'static str>)>,
+    /// Which characters of which elements are selected in this frame.
+    marks: HashMap<usize, Range<usize>>,
     /// Elements that slide, or did, see `transition-transform`.
     slides: HashMap<Id, Slide>,
     /// The element that has to come into the middle of its list, and lists that are on their way to an offset.
@@ -362,6 +370,21 @@ impl End {
     }
 }
 
+impl Node {
+    fn is_selectable(&self) -> bool {
+        self.style.text.selectable && !self.style.invisible && self.rect.is_positive() && matches!(self.kind, Kind::Text(_) | Kind::Rich(_))
+    }
+
+    /// The text of this element alone.
+    fn string(&self) -> String {
+        match &self.kind {
+            Kind::Text(text) => text.clone(),
+            Kind::Rich(runs) => text::string(runs),
+            _ => String::new(),
+        }
+    }
+}
+
 struct Inherited {
     text: TextStyle,
     opacity: f32,
@@ -376,6 +399,80 @@ impl Dom {
     /// Whether the user sees the end of a list that has this name.
     pub fn is_near_end(&self, name: &str) -> bool {
         self.ends.get(name).is_none_or(|end| end.is_near)
+    }
+
+    /// The text that the user selected, if the selection began in the list with this name.
+    pub fn selected_in(&self, name: &str) -> Option<&str> {
+        self.selected.as_ref().filter(|(_, list)| *list == Some(name)).map(|(text, _)| text.as_str())
+    }
+
+    /// Follows the button and the keys that select text, and finds out what is selected now.
+    fn select(&mut self, ctx: &Context, tree: &Tree, hit: &[usize]) {
+        let (pos, pressed, down, clicks, has_copy, has_all) = ctx.input(|i| {
+            let p = &i.pointer;
+            let clicks = if p.button_triple_clicked(egui::PointerButton::Primary) { 3 } else if p.button_double_clicked(egui::PointerButton::Primary) { 2 } else { 0 };
+            let has_all = i.modifiers.command && i.key_pressed(Key::A);
+            (p.latest_pos().unwrap_or_default(), p.primary_pressed(), p.primary_down(), clicks, i.events.contains(&egui::Event::Copy), has_all)
+        });
+        let top = hit.first().map(|index| &tree.nodes[*index]);
+        if pressed && self.bar_drag.is_none() {
+            // Elsewhere a press leaves the selection as it is. A text field has its own.
+            if top.is_some_and(|node| matches!(node.kind, Kind::Input(_))) {
+                self.selection = None;
+            } else if top.is_some_and(|node| node.style.text.selectable) {
+                self.selection = spot(ctx, tree, pos).map(|spot| Selection { anchor: spot, focus: spot });
+                self.is_selecting = self.selection.is_some();
+            }
+        }
+        if self.is_selecting
+            && let Some(selection) = &mut self.selection
+        {
+            if down {
+                selection.focus = spot(ctx, tree, pos).unwrap_or(selection.focus);
+            } else if clicks > 0
+                && let Some(node) = tree.nodes.iter().find(|node| node.id == selection.anchor.element)
+            {
+                let text = node.string();
+                let range = if clicks == 2 { select::word(&text, selection.anchor.at) } else { 0..text.chars().count() };
+                (selection.anchor.at, selection.focus) = (range.start, Spot { at: range.end, ..selection.anchor });
+            }
+        }
+        self.is_selecting &= down;
+        let is_writing = ctx.memory(|memory| memory.focused().is_some());
+        if has_all && !is_writing {
+            let mut all = tree.nodes.iter().filter(|node| node.is_selectable());
+            if let Some(first) = all.next() {
+                let last = all.next_back().unwrap_or(first);
+                self.selection = Some(Selection { anchor: Spot { element: first.id, at: 0 }, focus: Spot { element: last.id, at: last.string().chars().count() } });
+            }
+        }
+
+        self.marks.clear();
+        self.selected = None;
+        let Some(Selection { anchor, focus }) = self.selection else { return };
+        let find = |spot: Spot| tree.nodes.iter().position(|node| node.id == spot.element).map(|index| (index, spot.at));
+        let (Some(from), Some(to)) = (find(anchor), find(focus)) else {
+            self.selection = None;
+            return;
+        };
+        let (first, last) = (from.min(to), from.max(to));
+        let mut texts = Vec::new();
+        for (index, node) in tree.nodes.iter().enumerate().take(last.0 + 1).skip(first.0).filter(|(_, node)| node.is_selectable()) {
+            let text = node.string();
+            let start = if index == first.0 { first.1 } else { 0 };
+            let end = if index == last.0 { last.1 } else { text.chars().count() };
+            texts.push(text.chars().take(end).skip(start).collect::<String>());
+            self.marks.insert(index, start..end);
+        }
+        let text = texts.join("\n");
+        if text.is_empty() {
+            return;
+        }
+        if has_copy && !is_writing {
+            ctx.copy_text(text.clone());
+        }
+        let list = std::iter::successors(Some(from.0), |index| tree.nodes[*index].parent).find_map(|index| tree.nodes[index].end);
+        self.selected = Some((text, list));
     }
 
     /// Where an element is on its way to `to`. It is there at once when it is new.
@@ -450,6 +547,7 @@ impl Dom {
         let order = paint_order(&tree);
         let mut clicks = Vec::new();
         let hit = self.events(&ctx, &mut tree, &order, screen, list, inputs, &mut clicks);
+        self.select(&ctx, &tree, &hit);
         // What was typed before a click comes first, even when both are in the same frame.
         let mut acts = Vec::new();
 
@@ -478,6 +576,8 @@ impl Dom {
             && !hit.first().is_some_and(|&i| matches!(tree.nodes[i].kind, Kind::Input(_)))
         {
             ctx.set_cursor_icon(cursor);
+        } else if hit.first().is_some_and(|&i| tree.nodes[i].is_selectable()) && ctx.output(|output| output.cursor_icon == egui::CursorIcon::Default) {
+            ctx.set_cursor_icon(egui::CursorIcon::Text);
         }
         acts.extend(clicks);
         acts
@@ -890,7 +990,9 @@ impl Dom {
                     let node = &nodes[i];
                     node.window_drag || node.on.click.is_some() || node.on.drag.is_some() || matches!(node.kind, Kind::Input(_))
                 });
-                if handler.is_some_and(|&i| nodes[i].window_drag) {
+                // Text in a title bar can be selected instead.
+                let is_text = hit.first().is_some_and(|&i| nodes[i].is_selectable());
+                if handler.is_some_and(|&i| nodes[i].window_drag) && !is_text {
                     if double {
                         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                         ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
@@ -1043,12 +1145,16 @@ impl Dom {
             Kind::Box | Kind::Select { .. } => {}
             Kind::Text(text) => {
                 let limits = Limits { width: content.width(), ellipsis: node.ellipsis, max_lines: node.max_lines };
-                text::shape(&ctx, text, &node.style.text, &limits).paint(&painter, content, &node.style.text, node.opacity);
+                let shaped = text::shape(&ctx, text, &node.style.text, &limits);
+                let marks = self.marks.get(&index).map(|range| (shaped.lines(content, 0), range));
+                marks.iter().for_each(|(lines, range)| lines.iter().for_each(|line| line.mark(&painter, range)));
+                shaped.paint(&painter, content, &node.style.text, node.opacity);
+                marks.iter().for_each(|(lines, range)| lines.iter().for_each(|line| line.repaint(&painter, range)));
             }
             Kind::Rich(runs) => {
                 let flow = text::flow(&ctx, runs, &node.style.text, content.width());
                 let pointer = hit.contains(&index).then(|| ctx.input(|i| (i.pointer.latest_pos().unwrap_or_default(), i.pointer.primary_clicked())));
-                if let Some(act) = flow.paint(&painter, content, runs, &node.style.text, node.opacity, pointer) {
+                if let Some(act) = flow.paint(&painter, content, runs, &node.style.text, node.opacity, pointer, self.marks.get(&index)) {
                     let event = Event { ctx: ctx.clone(), pos: ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default(), rect: node.rect, before: Rect::NOTHING, is_hover: false };
                     acts.push((act, event));
                 }
@@ -1164,6 +1270,27 @@ impl Dom {
         let title = tree.nodes.iter().find(|node| Some(node.id) == self.tip.anchor)?.title.clone()?;
         Some(div("fixed z-20000 pointer-events-none tooltip").text(title).anchor(Anchor::Pointer(pointer)))
     }
+}
+
+/// The place in a text that is next to the pointer.
+fn spot(ctx: &Context, tree: &Tree, pointer: Pos2) -> Option<Spot> {
+    let far = |node: &&Node| select::distance(node.rect, pointer);
+    let node = tree.nodes.iter().filter(|node| node.is_selectable()).min_by(|a, b| far(a).partial_cmp(&far(b)).unwrap_or(std::cmp::Ordering::Equal))?;
+    // The elements with a text of their own are leaves of the layout.
+    let layout = tree.taffy.layout(node.taffy).ok()?;
+    let content = Rect::from_min_max(
+        node.rect.min + vec2(layout.border.left + layout.padding.left, layout.border.top + layout.padding.top),
+        node.rect.max - vec2(layout.border.right + layout.padding.right, layout.border.bottom + layout.padding.bottom),
+    );
+    let lines = match &node.kind {
+        Kind::Text(text) => {
+            let limits = Limits { width: content.width(), ellipsis: node.ellipsis, max_lines: node.max_lines };
+            text::shape(ctx, text, &node.style.text, &limits).lines(content, 0)
+        }
+        Kind::Rich(runs) => text::flow(ctx, runs, &node.style.text, content.width()).lines(ctx, content),
+        _ => return None,
+    };
+    Some(Spot { element: node.id, at: select::place(&lines, pointer) })
 }
 
 fn edit_id(id: Id) -> Id {
@@ -1749,6 +1876,7 @@ fn paint_image(painter: &Painter, rect: Rect, style: &Computed, texture: assets:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::el::{Run, rich};
 
     const RED: Look = Look { bold: true, ..PLAIN };
     const PLAIN: Look = Look { size: None, color: None, font: None, bold: false, italic: false, underline: false, strike: false, code: false, side: None };
@@ -2001,6 +2129,45 @@ mod tests {
     }
 
     #[test]
+    fn text_is_selected_with_the_mouse_and_copied() {
+        let (ctx, mut dom) = (Context::default(), Dom::default());
+        let mut now = 0.0;
+        let mut copied = None;
+        // Lines of 20 pixels: a name, two lines of a message with a link in it, something that cannot be selected, and another message.
+        let mut act = |events: Vec<egui::Event>, dom: &mut Dom| {
+            for event in events {
+                now += 0.05;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), time: Some(now), events: vec![event], ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let runs = vec![Run::text("first ", ""), Run::link("link", "", |_, _| {}), Run::Break, Run::text("second", "")];
+                    let list = div("flex flex-col select-text leading-[20px]").keep_at_end("list");
+                    let list = list.child(div("").text("Name")).child(rich(runs, "")).child(div("select-none").text("no")).child(div("").text("last"));
+                    dom.show(ui, vec![div("").child(list)], &mut Inputs::default());
+                });
+                output.textures_delta.clear();
+                copied = output.platform_output.commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None }).or(copied.take());
+            }
+            dom.selected_in("list").map(str::to_owned)
+        };
+        let to = |x: f32, y: f32| egui::Event::PointerMoved(pos2(x, y));
+        let button = |x: f32, y: f32, pressed: bool| egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        assert_eq!(act(vec![to(0.0, 30.0), button(0.0, 30.0, true), to(250.0, 30.0)], &mut dom).as_deref(), Some("first link"));
+        assert_eq!(act(vec![to(250.0, 50.0), button(250.0, 50.0, false), to(10.0, 150.0)], &mut dom).as_deref(), Some("first link\nsecond"), "over two lines, and no further than the button");
+        act(vec![egui::Event::Copy], &mut dom);
+        // Upwards, over several elements and past the one that cannot be selected.
+        assert_eq!(act(vec![to(250.0, 90.0), button(250.0, 90.0, true), to(0.0, 10.0), button(0.0, 10.0, false)], &mut dom).as_deref(), Some("Name\nfirst link\nsecond\nlast"));
+        // A press on what cannot be selected changes nothing, and one on a text ends the selection.
+        assert!(act(vec![to(5.0, 70.0), button(5.0, 70.0, true), button(5.0, 70.0, false)], &mut dom).is_some());
+        assert_eq!(act(vec![to(5.0, 10.0), button(5.0, 10.0, true), button(5.0, 10.0, false)], &mut dom), None);
+        // Again and again at the same place: a word, and then everything.
+        act(vec![to(5.0, 50.0), to(5.0, 50.0), to(5.0, 50.0), to(5.0, 50.0), to(5.0, 50.0), to(5.0, 50.0), to(5.0, 50.0), to(5.0, 50.0)], &mut dom);
+        let twice = vec![button(5.0, 50.0, true), button(5.0, 50.0, false), button(5.0, 50.0, true), button(5.0, 50.0, false)];
+        assert_eq!(act(twice, &mut dom).as_deref(), Some("second"));
+        assert_eq!(act(vec![button(5.0, 50.0, true), button(5.0, 50.0, false)], &mut dom).as_deref(), Some("first link\nsecond"));
+        assert_eq!(copied.as_deref(), Some("first link\nsecond"));
+    }
+
+    #[test]
     fn a_bar_slides_to_its_new_place() {
         let (ctx, mut dom) = (Context::default(), Dom::default());
         let mut top = |now: f64, is_open: bool| {
@@ -2010,8 +2177,8 @@ mod tests {
                 dom.show(ui, vec![div("pt-[50px]").child(bar)], &mut Inputs::default());
             });
             output.textures_delta.clear();
-            let tops = output.shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = &shape.shape { Some(rect.rect.top()) } else { None });
-            tops.last().unwrap()
+            let mut tops = output.shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = &shape.shape { Some(rect.rect.top()) } else { None });
+            tops.next_back().unwrap()
         };
         assert_eq!(top(0.0, false), 30.0, "at first it is where it belongs");
         assert_eq!([top(1.0, true), top(1.25, true), top(1.5, true), top(3.0, true)], [30.0, 40.0, 50.0, 50.0]);

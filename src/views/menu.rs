@@ -30,6 +30,12 @@ pub fn item(key: &str, action: impl Fn(&mut App, &Event) + 'static) -> Item {
     Item { label: t(key), action: Some(Rc::new(action)), ..Default::default() }
 }
 
+/// Copies the text that is selected in a list of messages; nothing without one.
+pub fn copy_selected(app: &App, list: &str) -> Option<Item> {
+    let text = app.window().dom.selected_in(list)?.to_owned();
+    Some(item("copy", move |_, event| event.ctx.copy_text(text.clone())))
+}
+
 /// An item for something that does not exist yet: gray, and nothing happens.
 pub fn planned(key: &str) -> Item {
     Item { label: t(key), is_disabled: true, ..Default::default() }

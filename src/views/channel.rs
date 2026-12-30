@@ -3,7 +3,7 @@
 use super::{
     emoji::{self, Tools},
     markdown,
-    menu::{Items, Menu, item, separator},
+    menu::{self, Items, Menu, item, separator},
     messages,
     server::{has_three_columns, sidebar_width},
     widgets::{threshold_bar, volume_slider},
@@ -103,6 +103,8 @@ fn center(app: &App, window: &Window) -> El {
 fn message_menu(app: &mut App, event: &Event) {
     let is_hidden = app.win().is("announcement-hidden");
     let items = Items::default()
+        .add_some(menu::copy_selected(app, messages::LIST))
+        .add(separator())
         .add(item("clean-up-message", |app, _| {
             app.store.messages.clear();
             app.store.action_message = None;
@@ -593,7 +595,7 @@ mod tests {
             page(&mut app, &ctx, vec![]);
             let shapes = page(&mut app, &ctx, vec![]);
             let first = text.lines().next().unwrap_or_default().to_owned();
-            shapes.iter().filter_map(|shape| match shape { Shape::Text(text) if !first.is_empty() && text.galley.text().starts_with(&first) => Some(text.pos.y), _ => None }).last()
+            shapes.iter().filter_map(|shape| match shape { Shape::Text(text) if !first.is_empty() && text.galley.text().starts_with(&first) => Some(text.pos.y), _ => None }).next_back()
         };
         let (short, long) = (end_of_messages("one line").unwrap(), end_of_messages(&["a line"; 12].join("\n")).unwrap());
         assert!(short - long > 60.0, "{short} {long}");

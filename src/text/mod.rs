@@ -1,5 +1,6 @@
 //! What people write: HTML with a few allowed tags, Markdown, and the text of the editors.
 
+pub mod code;
 pub mod html;
 pub mod rich;
 

@@ -54,6 +54,8 @@ pub struct TextStyle {
     pub align: Align,
     pub nowrap: bool,
     pub break_all: bool,
+    /// The user can select it and copy it.
+    pub selectable: bool,
     /// `text-shadow: 0 0 4px <colour>`.
     pub glow: Option<Color32>,
     /// `text-shadow: 0 1px 0 <colour>`.
@@ -74,6 +76,7 @@ impl Default for TextStyle {
             line_height: LineHeight::Normal,
             align: Align::Left,
             nowrap: false,
+            selectable: false,
             break_all: false,
             glow: None,
             shadow: None,
@@ -990,6 +993,8 @@ fn keyword(name: &str) -> Option<fn(&mut Computed)> {
         },
         "[scrollbar-gutter:stable]" => |c| c.has_scrollbar_room = true,
         "text-ellipsis" => |c| c.ellipsis = true,
+        "select-text" => |c| c.text.selectable = true,
+        "select-none" => |c| c.text.selectable = false,
         "whitespace-nowrap" => |c| c.text.nowrap = true,
         "whitespace-normal" => |c| c.text.nowrap = false,
         "break-all" => |c| c.text.break_all = true,
