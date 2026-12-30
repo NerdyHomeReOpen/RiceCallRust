@@ -1774,6 +1774,9 @@ mod tests {
             both / (a * b).sqrt().max(1e-9)
         };
         let best = |places: std::ops::Range<usize>, by: usize, step: usize| places.step_by(by).max_by(|a, b| alike(*a, step).total_cmp(&alike(*b, step))).unwrap();
+        if heard.len() <= said.len() {
+            return (0, 0.0, 0);
+        }
         let rough = best(0..heard.len() - said.len(), 12, 60);
         let start = best(rough.saturating_sub(24)..(rough + 24).min(heard.len() - said.len()), 1, 4);
         // The height of a tone is how often it rises through zero.
@@ -1782,6 +1785,47 @@ mod tests {
         let places = (0..said.len() / length).flat_map(|note| [0, 1].map(|side| (note * length + 1200, side)));
         let same = places.filter(|(place, side)| height(&said[*place..place + 9600], *side).abs_diff(height(&heard[start + place..start + place + 9600], *side)) <= 1).count();
         (start, alike(start, 1), same)
+    }
+
+    /// How many notes of the melody, two for each quarter of a second, were heard near their time. A connection plays some moments slower or faster,
+    /// above all when it is new, so every note is looked for by itself, up to a quarter of a second beside its time after the first sound.
+    fn notes_heard(said: &[Frame], heard: &[Frame]) -> usize {
+        const NOTE: usize = 12_000;
+        const PART: usize = 4_800;
+        let begin = |frames: &[Frame]| frames.iter().position(|frame| frame.iter().any(|side| side.abs() > 0.05));
+        let (Some(first), Some(own)) = (begin(heard), begin(said)) else { return 0 };
+        let is_heard = |note: usize, side: usize| {
+            let from = note * NOTE + (NOTE - PART) / 2;
+            let part: Vec<f32> = said[from..from + PART].iter().step_by(8).map(|frame| frame[side]).collect();
+            let place = (first + from).saturating_sub(own);
+            (place.saturating_sub(NOTE)..place + NOTE).step_by(8).take_while(|at| at + PART <= heard.len()).any(|at| {
+                let (mut both, mut a, mut b) = (0.0, 0.0, 0.0);
+                for (said, heard) in part.iter().zip(heard[at..].iter().step_by(8)) {
+                    (both, a, b) = (both + said * heard[side], a + said * said, b + heard[side] * heard[side]);
+                }
+                both / (a * b).sqrt().max(1e-6) > 0.8
+            })
+        };
+        (0..said.len() / NOTE).flat_map(|note| [0, 1].map(|side| is_heard(note, side))).filter(|is_heard| *is_heard).count()
+    }
+
+    #[test]
+    fn notes_are_heard_when_they_are_there() {
+        let melody = devices::melody(2.0);
+        let quiet = vec![[0.0; 2]; 24_000];
+        let around = |sound: &[Frame]| [&quiet, sound, &quiet].concat();
+        assert_eq!(notes_heard(&melody, &around(&melody)), 16);
+        // Some moments are left out and others are played twice.
+        let uneven = [&melody[..20_000], &melody[21_500..50_000], &melody[48_000..70_000], &melody[72_000..]].concat();
+        assert!(notes_heard(&melody, &around(&uneven)) >= 15);
+        // Silence, only one side, the second half missing, and other notes are something else.
+        assert_eq!(notes_heard(&melody, &around(&vec![[0.0; 2]; melody.len()])), 0);
+        let left: Vec<Frame> = melody.iter().map(|frame| [frame[0], 0.0]).collect();
+        assert_eq!(notes_heard(&melody, &around(&left)), 8);
+        let half = [&melody[..48_000], &vec![[0.0; 2]; 48_000]].concat();
+        assert!((7..=9).contains(&notes_heard(&melody, &around(&half))));
+        let swapped: Vec<Frame> = melody.iter().map(|frame| [frame[1], frame[0]]).collect();
+        assert!(notes_heard(&melody, &around(&swapped)) <= 8, "{}", notes_heard(&melody, &around(&swapped)));
     }
 
     /// `cargo test a_voice_reaches -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`.
@@ -1998,11 +2042,20 @@ mod tests {
         };
         // The first one speaks and the second one hears it, or the other way round.
         let reaches = |a: &mut Person, b: &mut Person, from: usize, when: &str| {
-            for person in [&mut *a, &mut *b] {
-                person.wait_long("the connection for sound", 30, |app| app.voice.round_trip() > 0);
+            let (speaker, hearer) = if from == 0 { (a, b) } else { (b, a) };
+            let id = hearer.app.member_named(&names[from]).unwrap().user.id;
+            // Speaks until somebody hears it: that is how long the way back takes.
+            let start = Instant::now();
+            while !hearer.app.is_talking(id) {
+                assert!(start.elapsed() < Duration::from_secs(10), "{when}: {} is not heard", names[from]);
+                *sounds[from].says.lock().unwrap() = devices::melody(0.25);
+                speaker.turn();
+                hearer.turn();
+                thread::sleep(Duration::from_millis(5));
             }
-            let hearer = if from == 0 { b } else { a };
-            let speaker = hearer.app.member_named(&names[from]).unwrap().user.id;
+            println!("{when}, {} is heard after {} ms of speaking", names[from], start.elapsed().as_millis());
+            let speaker = id;
+            sounds[from].says.lock().unwrap().clear();
             hearer.wait("silence before", |app| !app.is_talking(speaker));
             sounds[1 - from].heard.as_ref().unwrap().lock().unwrap().clear();
             let melody = devices::melody(2.0);
@@ -2010,7 +2063,7 @@ mod tests {
             hearer.wait_long("the voice", 20, |app| app.is_talking(speaker));
             hearer.wait("silence", |app| !app.is_talking(speaker));
             let heard = std::mem::take(&mut *sounds[1 - from].heard.as_ref().unwrap().lock().unwrap());
-            let (_, alike, same) = compare(&melody, &heard);
+            let (same, alike) = (notes_heard(&melody, &heard), compare(&melody, &heard).1);
             println!("{when}, {} is heard: {same} of 16 notes, {:.1} % alike", names[from], alike * 100.0);
             assert!(same >= 14, "{when}: {same} of 16 notes");
         };
@@ -2033,7 +2086,7 @@ mod tests {
                 person.wait_long("the connection", 30, |app| app.offline_since.is_none());
             }
             // What the service has to say about the time without a connection
-            pass(a, b, 3);
+            pass(a, b, 1);
         };
         enter_and_speak(&mut a, &mut b);
         reaches(&mut a, &mut b, 0, "before");
@@ -2063,6 +2116,157 @@ mod tests {
         enter_and_speak(&mut a, &mut b);
         reaches(&mut a, &mut b, 0, "in the voice group again after 65 s");
         reaches(&mut a, &mut b, 1, "in the voice group again after 65 s");
+    }
+
+    /// `cargo test speak_in_turns -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`: whoever comes back to the microphone is heard again,
+    /// also when nobody else speaks.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn people_speak_in_turns() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
+        let (_hears, says) = (a.talk(&[]), b.talk(&[]));
+        a.enter(&group());
+        make_channels(&mut a);
+        b.enter(&group());
+        for person in [&mut a, &mut b] {
+            let channel = person.app.channel_named("聊天");
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        }
+        let name = b.app.store.user.name.clone();
+        a.wait("the other one", |app| app.member_named(&name).is_some());
+        let id = a.app.member_named(&name).unwrap().user.id;
+        for turn in 1..=4 {
+            b.app.store.toggle_mic();
+            b.wait("the microphone", |app| app.store.has_microphone());
+            let start = Instant::now();
+            while !a.app.is_talking(id) {
+                assert!(start.elapsed() < Duration::from_secs(10), "turn {turn}: nothing is heard");
+                *says.says.lock().unwrap() = devices::melody(0.25);
+                a.turn();
+                b.turn();
+                thread::sleep(Duration::from_millis(5));
+            }
+            println!("turn {turn}: heard after {} ms", start.elapsed().as_millis());
+            says.says.lock().unwrap().clear();
+            b.app.store.toggle_mic();
+            b.wait("being without the microphone", |app| !app.store.has_microphone());
+            a.wait("silence", |app| !app.is_talking(id));
+            a.settle();
+        }
+    }
+
+    /// `cargo test ends_at_the_start -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`: somebody comes into the channel and the only
+    /// voice there ends while the connection is being made. Whoever speaks next is heard all the same.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn a_voice_that_ends_at_the_start() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
+        let (_hears, says) = (a.talk(&[]), b.talk(&[]));
+        a.enter(&group());
+        make_channels(&mut a);
+        b.enter(&group());
+        let go = |person: &mut Person, name: &str| {
+            let channel = person.app.channel_named(name);
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        };
+        go(&mut b, "聊天");
+        let name = b.app.store.user.name.clone();
+        a.wait("the other one", |app| app.member_named(&name).is_some());
+        let id = a.app.member_named(&name).unwrap().user.id;
+        for after in (0..100).step_by(5) {
+            go(&mut a, "遊戲");
+            b.app.store.toggle_mic();
+            b.wait("the microphone", |app| app.store.has_microphone() && app.voice.round_trip() > 0);
+            go(&mut a, "聊天");
+            let pass = |a: &mut Person, b: &mut Person, ms: u64| {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_millis(ms) {
+                    a.turn();
+                    b.turn();
+                    thread::sleep(Duration::from_millis(1));
+                }
+            };
+            pass(&mut a, &mut b, after);
+            b.app.store.toggle_mic();
+            b.wait("being without the microphone", |app| !app.store.has_microphone());
+            pass(&mut a, &mut b, 300);
+            b.app.store.toggle_mic();
+            b.wait("the microphone", |app| app.store.has_microphone());
+            let start = Instant::now();
+            while !a.app.is_talking(id) {
+                // Less than the time after which a connection is made anew.
+                assert!(start.elapsed() < Duration::from_secs(8), "it ended after {after} ms: nobody is heard");
+                *says.says.lock().unwrap() = devices::melody(0.25);
+                a.turn();
+                b.turn();
+                thread::sleep(Duration::from_millis(5));
+            }
+            println!("it ended after {after} ms: heard after {} ms", start.elapsed().as_millis());
+            says.says.lock().unwrap().clear();
+            b.app.store.toggle_mic();
+            b.wait("being without the microphone", |app| !app.store.has_microphone());
+            a.wait("silence", |app| !app.is_talking(id));
+        }
+    }
+
+    /// `cargo test wrong_sounds -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`: [`notes_heard`] knows over a real connection that
+    /// silence, half of the notes and notes in another order are not the melody.
+    #[test]
+    #[ignore = "needs the test stack"]
+    fn wrong_sounds_are_told_apart() {
+        let logins = std::env::var("RICECALL_LOGINS").expect("RICECALL_LOGINS");
+        let (one, two) = logins.split_once(',').expect("two accounts");
+        let (mut a, mut b) = (Person::sign_in(one), Person::sign_in(two));
+        let (says, hears) = (a.talk(&[]), b.talk(&[]));
+        for person in [&mut a, &mut b] {
+            person.enter(&group());
+            let channel = person.app.channel_named("聊天");
+            person.app.store.enter_channel(channel, None);
+            person.wait("the channel", |app| app.store.channel == channel);
+        }
+        a.app.store.toggle_mic();
+        a.wait("the microphone", |app| app.store.has_microphone());
+        let id = {
+            let name = a.app.store.user.name.clone();
+            b.wait("the other one", |app| app.member_named(&name).is_some());
+            b.app.member_named(&name).unwrap().user.id
+        };
+        let start = Instant::now();
+        while !b.app.is_talking(id) {
+            assert!(start.elapsed() < Duration::from_secs(10), "nothing is heard");
+            *says.says.lock().unwrap() = devices::melody(0.25);
+            a.turn();
+            b.turn();
+            thread::sleep(Duration::from_millis(5));
+        }
+        says.says.lock().unwrap().clear();
+        b.wait("silence before", |app| !app.is_talking(id));
+
+        let melody = devices::melody(2.0);
+        let notes: Vec<&[Frame]> = melody.chunks(12_000).collect();
+        let silence = vec![[0.0; 2]; 12_000];
+        let half = notes.iter().enumerate().flat_map(|(place, note)| if place % 2 == 0 { note.to_vec() } else { silence.clone() }).collect();
+        let shuffled = [4, 2, 7, 0, 6, 1, 3, 5].iter().flat_map(|place| notes[*place].to_vec()).collect();
+        for (what, sound, is_right) in [("the melody", melody.clone(), true), ("silence", silence.repeat(8), false), ("half of the notes", half, false), ("another order", shuffled, false)] {
+            hears.heard.as_ref().unwrap().lock().unwrap().clear();
+            *says.says.lock().unwrap() = sound;
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                a.turn();
+                b.turn();
+                thread::sleep(Duration::from_millis(5));
+            }
+            let heard = std::mem::take(&mut *hears.heard.as_ref().unwrap().lock().unwrap());
+            let same = notes_heard(&melody, &heard);
+            println!("{what}: {same} of 16 notes");
+            assert_eq!(same >= 14, is_right, "{what}: {same} of 16 notes");
+        }
     }
 
     /// `cargo test seldom_said -- --ignored --nocapture`, with two accounts in `RICECALL_LOGINS`: the bit rate of a channel,

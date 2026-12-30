@@ -108,11 +108,20 @@ pub struct Asker {
 }
 
 impl Asker {
-    pub fn ask(&self, event: &'static str, payload: Value) -> Result<Value, Failure> {
+    /// Gives up as soon as `is_wanted` says no.
+    pub fn ask(&self, event: &'static str, payload: Value, is_wanted: impl Fn() -> bool) -> Result<Value, Failure> {
+        const LOOK_EVERY: Duration = Duration::from_millis(20);
         let (sender, answer) = mpsc::channel();
         let _ = self.commands.send(Command::Emit(event, vec![payload], Some(Box::new(move |value| drop(sender.send(value))))));
         // A lost connection forgets its questions, which ends the wait early.
-        match answer.recv_timeout(ANSWER_TIMEOUT) {
+        let end = Instant::now() + ANSWER_TIMEOUT;
+        let answer = loop {
+            match answer.recv_timeout(LOOK_EVERY) {
+                Err(RecvTimeoutError::Timeout) if is_wanted() && Instant::now() < end => {}
+                other => break other,
+            }
+        };
+        match answer {
             Ok(mut answer) if answer["ok"] == true => Ok(answer["data"].take()),
             Ok(answer) => Err(Failure::from_body(answer["error"]["status"].as_u64().unwrap_or(0) as u16, &answer["error"])),
             Err(_) => Err(Failure::no_answer("message:request-timeout")),
@@ -161,6 +170,8 @@ fn write(inbox: &Receiver<Command>, answers: &Answers, tell: &Arc<Tell>) {
                     let _ = stream.send(Message::text(text));
                 }
             }
+            // Whoever waits for an answer asks again. Questions from the time without a connection would only keep the service busy later.
+            Command::Emit(_, _, Some(answer)) if stream.is_none() => drop(answer),
             Command::Emit(event, payloads, answer) => {
                 let id = answer.map(|answer| {
                     next_id += 1;
@@ -361,6 +372,22 @@ mod tests {
     }
 
     #[test]
+    fn a_question_does_not_wait_for_a_connection_or_when_nobody_wants_the_answer() {
+        // Nobody listens at this port.
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let socket = Socket::connect(Address::parse(&format!("http://localhost:{port}")).unwrap(), Default::default(), "", |_| ());
+        let start = Instant::now();
+        assert!(socket.asker().ask("createSfuTransport", json!({}), || true).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1), "no connection: {:?}", start.elapsed());
+
+        // A connection that never answers
+        let (commands, _inbox) = mpsc::channel();
+        let start = Instant::now();
+        assert!(Asker { commands }.ask("createSfuTransport", json!({}), || start.elapsed() < Duration::from_millis(100)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1), "not wanted: {:?}", start.elapsed());
+    }
+
+    #[test]
     fn requests_can_use_the_token_while_connected() {
         let token: Token = Arc::new(Mutex::new("a".to_owned()));
         let (listener, _socket, told) = start_with(token.clone());
@@ -401,7 +428,7 @@ mod tests {
         stream.send(Message::text(r#"40{"sid":"y"}"#)).unwrap();
         assert_eq!(told.recv_timeout(WAIT), Ok(Signal::Connected));
         let asker = socket.asker();
-        let answers = thread::spawn(move || [1, 2, 3].map(|number| asker.ask("question", json!(number))));
+        let answers = thread::spawn(move || [1, 2, 3].map(|number| asker.ask("question", json!(number), || true)));
         // The heartbeat asks too.
         let question = |stream: &mut Stream| loop {
             if let Some((id, _)) = text(stream).split_once("[\"question\"") {

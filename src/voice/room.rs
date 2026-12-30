@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     pin::Pin,
-    sync::atomic::Ordering::Relaxed,
+    sync::{Arc, atomic::Ordering::Relaxed},
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -12,7 +12,7 @@ use futures_core::Stream;
 use libwebrtc::{peer_connection::PeerConnectionState, peer_connection_factory::PeerConnectionFactory};
 
 use super::{
-    Engine, Frame, Speaker, Wanted,
+    Engine, Frame, Shared, Speaker, Wanted,
     devices::BLOCK,
     mixer::Talker,
     sfu::{self, Receiving, Sending, Trouble},
@@ -42,12 +42,24 @@ struct Tries {
     broken: u32,
     failed: u32,
     next: Option<Instant>,
+    /// Since when both sides try to agree.
+    connecting: Option<Instant>,
 }
+
+/// So long a connection may take to get ready.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 impl Tries {
     /// Looks at the state of a connection, or at none when it could not even be made; true when it is time to make it anew.
     fn is_due(&mut self, state: Option<PeerConnectionState>, is_endless: bool, now: Instant) -> bool {
         use PeerConnectionState::*;
+        if state != Some(Connecting) {
+            self.connecting = None;
+        } else if now.duration_since(*self.connecting.get_or_insert(now)) >= PATIENCE && self.broken < MAX_TRIES {
+            (self.connecting, self.next) = (None, None);
+            self.broken += 1;
+            return true;
+        }
         match state {
             Some(Connected) => *self = Self::default(),
             Some(New | Connecting) => self.failed = 0,
@@ -141,7 +153,7 @@ impl Engine {
         if self.mixer.talkers.lock().unwrap().iter().any(|talker| talker.producer == *producer) {
             return true;
         }
-        match receiving.listen(&asks(&room.asker), producer) {
+        match receiving.listen(&asks(&room.asker, &self.shared), producer) {
             Ok((place, mut stream)) => {
                 let source = move |waiting: &mut VecDeque<Frame>| {
                     while let Poll::Ready(Some(piece)) = Pin::new(&mut stream).poll_next(&mut Context::from_waker(Waker::noop())) {
@@ -223,7 +235,7 @@ impl Engine {
         let Some(room) = &mut self.room else { return };
         room.receiving = None;
         room.unknown.clear();
-        match Receiving::start(&room.factory, &asks(&room.asker), &room.channel) {
+        match Receiving::start(&room.factory, &asks(&room.asker, &self.shared), &room.channel) {
             Ok((receiving, speakers)) => {
                 room.receiving = Some(receiving);
                 for speaker in &speakers {
@@ -237,7 +249,7 @@ impl Engine {
     fn send(&mut self) {
         self.stop_sending();
         let Some(room) = &mut self.room else { return };
-        match Sending::start(&room.factory, &asks(&room.asker), &room.channel, self.wanted.bitrate) {
+        match Sending::start(&room.factory, &asks(&room.asker, &self.shared), &room.channel, self.wanted.bitrate) {
             Ok(sending) => {
                 let give = sending.give();
                 *self.outlet.lock().unwrap() = Some(Box::new(move |block: &[Frame; BLOCK]| give(block)));
@@ -263,9 +275,11 @@ impl Engine {
     }
 }
 
-fn asks(asker: &Asker) -> impl Fn(&'static str, serde_json::Value) -> Result<serde_json::Value, Trouble> + use<> {
-    let asker = asker.clone();
-    move |event, payload| asker.ask(event, payload).map_err(|failure| Trouble { text: format!("{event}: {}", failure.message), is_unknown: failure.status == 404 })
+/// Asks the service, until the user is let into a channel anew: that begins from the start and does not wait for old answers.
+fn asks(asker: &Asker, shared: &Arc<Shared>) -> impl Fn(&'static str, serde_json::Value) -> Result<serde_json::Value, Trouble> + use<> {
+    let (asker, shared) = (asker.clone(), shared.clone());
+    let entry = shared.entries.load(Relaxed);
+    move |event, payload| asker.ask(event, payload, || shared.entries.load(Relaxed) == entry).map_err(|failure| Trouble { text: format!("{event}: {}", failure.message), is_unknown: failure.status == 404 })
 }
 
 #[cfg(test)]
@@ -295,6 +309,18 @@ mod tests {
         assert!(!tries.is_due(Some(Connected), true, start + Duration::from_secs(1)));
         assert!(!tries.is_due(Some(Disconnected), true, start + Duration::from_secs(2)));
         assert!(tries.is_due(Some(Disconnected), true, start + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn a_connection_that_does_not_get_ready_is_made_anew() {
+        assert_eq!(times(Some(Connecting)), [10, 20, 31]);
+        // One that nobody speaks to waits for its first sound.
+        assert!(times(Some(New)).is_empty());
+        let start = Instant::now();
+        let mut tries = Tries::default();
+        assert!(!tries.is_due(Some(Connecting), false, start));
+        assert!(!tries.is_due(Some(Connected), false, start + Duration::from_secs(9)));
+        assert!(!tries.is_due(Some(Connecting), false, start + Duration::from_secs(11)));
     }
 
     #[test]

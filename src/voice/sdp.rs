@@ -51,15 +51,17 @@ impl Remote {
 
     /// The server offers the sound of others.
     pub fn offer(&self, version: u32, incoming: &[Incoming]) -> String {
-        let mut sdp = self.head(version, incoming.iter().filter(|incoming| incoming.is_open).map(|incoming| &incoming.mid));
-        for Incoming { mid, consumer, parameters, is_open } in incoming {
-            if !is_open {
+        // The first place only rests, as in mediasoup-client: closing it ends the connection of all others.
+        let is_closed = |place: usize| place > 0 && !incoming[place].is_open;
+        let mut sdp = self.head(version, (0..incoming.len()).filter(|place| !is_closed(*place)).map(|place| &incoming[place].mid));
+        for (place, Incoming { mid, consumer, parameters, is_open }) in incoming.iter().enumerate() {
+            if is_closed(place) {
                 let _ = write!(sdp, "m=audio 0 UDP/TLS/RTP/SAVPF 0\r\nc=IN IP4 127.0.0.1\r\na=inactive\r\na=mid:{mid}\r\n");
                 continue;
             }
             let codec = &parameters["codecs"][0];
             let payload = &codec["payloadType"];
-            self.section(&mut sdp, mid, payload, "actpass", "sendonly");
+            self.section(&mut sdp, mid, payload, "actpass", if *is_open { "sendonly" } else { "inactive" });
             let _ = write!(sdp, "a=msid:{consumer} {consumer}\r\n");
             let settings: Vec<String> = codec["parameters"].as_object().into_iter().flatten().map(|(name, value)| format!("{name}={value}")).collect();
             let _ = write!(sdp, "a=fmtp:{payload} {}\r\n", settings.join(";"));
@@ -217,6 +219,18 @@ mod tests {
         }
     }
 
+    /// libwebrtc gives up the whole connection with its first section, and the server knows nothing of that.
+    #[test]
+    fn the_first_place_is_never_closed() {
+        let remote = Remote::read(&json!({ "iceParameters": { "usernameFragment": "u", "password": "p", "iceLite": true }, "iceCandidates": [], "dtlsParameters": { "fingerprints": [] } }));
+        let incoming = |mid: &str, is_open| Incoming { mid: mid.into(), consumer: mid.into(), parameters: json!({ "codecs": [{ "payloadType": 100 }], "encodings": [{ "ssrc": 1 }] }), is_open };
+        let parts = |incoming: &[Incoming]| remote.offer(1, incoming).split("m=").skip(1).map(|part| (part[..7].to_owned(), part.contains("a=inactive"))).collect::<Vec<_>>();
+        let gone = [incoming("a", false), incoming("b", false), incoming("c", true)];
+        assert_eq!(parts(&gone), [("audio 7".into(), true), ("audio 0".into(), true), ("audio 7".into(), false)]);
+        assert!(remote.offer(1, &gone).contains("a=group:BUNDLE a c\r\n"));
+        assert_eq!(parts(&gone[..1]), [("audio 7".into(), true)]);
+    }
+
     #[test]
     fn who_left_keeps_the_place_in_the_offer() {
         let parameters = json!({
@@ -226,8 +240,8 @@ mod tests {
             "rtcp": { "cname": "other" },
         });
         let incoming = |mid: &str, is_open| Incoming { mid: mid.into(), consumer: format!("c{mid}"), parameters: parameters.clone(), is_open };
-        let offer = remote().offer(1, &[incoming("0", false), incoming("1", true)]);
-        assert!(offer.contains("a=group:BUNDLE 1\r\n"));
+        let offer = remote().offer(1, &[incoming("9", true), incoming("0", false), incoming("1", true)]);
+        assert!(offer.contains("a=group:BUNDLE 9 1\r\n"));
         assert!(offer.contains("m=audio 0 UDP/TLS/RTP/SAVPF 0\r\n"));
         assert!(offer.contains("a=msid:c1 c1\r\n"));
         assert!(offer.contains("a=rtcp-fb:100 nack\r\n"));

@@ -83,6 +83,8 @@ pub struct Shared {
     talking: Mutex<HashSet<String>>,
     /// Milliseconds to the service and back.
     round_trip: AtomicU32,
+    /// How often the service has let the user into a channel. What is being asked for the time before is no longer wanted.
+    entries: AtomicU32,
     /// How often the connection that sends the user's voice broke.
     breaks: AtomicU32,
     /// What is said and heard is recorded there.
@@ -108,6 +110,7 @@ impl Shared {
             is_talking: AtomicBool::new(false),
             talking: Default::default(),
             round_trip: AtomicU32::new(0),
+            entries: AtomicU32::new(0),
             breaks: AtomicU32::new(0),
             tape: Default::default(),
             ctx: ctx.clone(),
@@ -185,6 +188,9 @@ impl Voice {
     /// The service let the user into a channel, or tells it again after a lost connection.
     /// Newer services also say who speaks there.
     pub fn enter(&self, asker: Asker, channel: &str, me: String, speakers: Option<Vec<Speaker>>) {
+        if let Some((_, shared)) = &self.link {
+            shared.entries.fetch_add(1, Relaxed);
+        }
         self.send(Command::Enter { asker, channel: channel.to_owned(), me, speakers });
     }
 
