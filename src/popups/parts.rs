@@ -49,13 +49,15 @@ pub fn choice(is_on: bool, text: String, act: impl FnOnce(&mut App) + 'static) -
     row(radio(is_on, move |app, _| act(app)), text)
 }
 
-/// `<input type="number">`: what is not a number in the range is corrected while typing, as in the App.
+/// `<input type="number">`. `act` always gets a number in the range; the text itself is corrected when the user leaves the field.
+/// In the App that happens while typing, and so nobody can type a 12 where 10 is the least.
 pub fn number(window: &Window, name: &str, classes: &'static str, range: RangeInclusive<i64>, act: impl FnOnce(&mut App, i64) + 'static) -> El {
     let key = window.key(name);
-    input(key.clone(), "field").class(classes).change(move |app, text| {
-        let value = text.trim().parse().unwrap_or(0).clamp(*range.start(), *range.end());
+    let within = move |text: &str| text.trim().parse().unwrap_or(0).clamp(*range.start(), *range.end());
+    let corrected = within.clone();
+    input(key.clone(), "field").class(classes).change(move |app, text| act(app, within(text))).blur(move |app, _| {
+        let value = corrected(app.inputs.get(&key));
         app.inputs.set(key, value.to_string());
-        act(app, value);
     })
 }
 

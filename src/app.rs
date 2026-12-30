@@ -843,6 +843,71 @@ mod tests {
         output.viewport_output[&ViewportId::ROOT].repaint_delay.is_zero()
     }
 
+    /// Runs one frame of a window in which all of this happens.
+    fn frame(app: &mut App, ctx: &Context, index: usize, events: Vec<egui::Event>) {
+        app.now += 0.1;
+        let size = app.windows[index].1.as_ref().map_or(MAIN_SIZE, Popup::size);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(app.now), events, ..Default::default() };
+        ctx.run_ui(input, |ui| app.show(ui, index)).textures_delta.clear();
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    fn click(pos: egui::Pos2, button: egui::PointerButton) -> [egui::Event; 3] {
+        let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+        [egui::Event::PointerMoved(pos), press(true), press(false)]
+    }
+
+    /// The system settings with the size of the texts selected, and the place of the button that saves.
+    fn settings_with_size_selected(ctx: &Context) -> (App, String, egui::Pos2) {
+        let mut app = App::new(ctx);
+        app.settings.set("fontSize", 14);
+        app.open(Popup::SystemSetting);
+        frame(&mut app, ctx, 1, vec![]);
+        let field = app.windows[1].0.key("fontSize");
+        app.inputs.focus(&field);
+        frame(&mut app, ctx, 1, vec![]);
+        frame(&mut app, ctx, 1, vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
+        let size = app.windows[1].1.as_ref().unwrap().size();
+        (app, field, egui::Pos2::ZERO + size - vec2(125.0, 18.0))
+    }
+
+    #[test]
+    fn a_number_is_not_corrected_while_it_is_typed() {
+        let ctx = Context::default();
+        let (mut app, field, save) = settings_with_size_selected(&ctx);
+        for digit in ["1", "2"] {
+            frame(&mut app, &ctx, 1, vec![egui::Event::Text(digit.to_owned())]);
+        }
+        assert_eq!(app.inputs.get(&field), "12");
+        frame(&mut app, &ctx, 1, click(save, egui::PointerButton::Primary).to_vec());
+        assert_eq!((app.windows.len(), app.settings.get("fontSize")), (1, 12));
+    }
+
+    #[test]
+    fn a_number_is_corrected_when_its_field_is_left() {
+        let ctx = Context::default();
+        let (mut app, field, save) = settings_with_size_selected(&ctx);
+        frame(&mut app, &ctx, 1, vec![egui::Event::Text("3".to_owned())]);
+        frame(&mut app, &ctx, 1, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        frame(&mut app, &ctx, 1, vec![]);
+        assert_eq!(app.inputs.get(&field), "10");
+        frame(&mut app, &ctx, 1, click(save, egui::PointerButton::Primary).to_vec());
+        assert_eq!((app.windows.len(), app.settings.get("fontSize")), (1, 10));
+    }
+
+    #[test]
+    fn what_is_typed_just_before_a_click_counts() {
+        let ctx = Context::default();
+        let (mut app, _, save) = settings_with_size_selected(&ctx);
+        let mut events = vec![egui::Event::Text("12".to_owned())];
+        events.extend(click(save, egui::PointerButton::Primary));
+        frame(&mut app, &ctx, 1, events);
+        assert_eq!((app.windows.len(), app.settings.get("fontSize")), (1, 12));
+    }
+
     #[test]
     fn a_second_window_waits_until_the_main_one_is_there() {
         let ctx = Context::default();

@@ -8,7 +8,7 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, Id, Key, KeyboardShortcut, Mesh, Modifiers, Painter, Pos2, Rect, Sense,
+    self, Color32, Context, CornerRadius, Id, Key, KeyboardShortcut, Mesh, Modifiers, Painter, Pos2, Rect, Sense, SurrenderFocusOn,
     Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, scroll_area::ScrollBarVisibility,
     text::{CCursor, CCursorRange}, vec2,
 };
@@ -359,6 +359,8 @@ impl Dom {
     pub fn show(&mut self, ui: &mut Ui, roots: Vec<El>, inputs: &mut Inputs) -> Vec<(Act, Event)> {
         let ctx = ui.ctx().clone();
         text::set_scale(ctx.pixels_per_point());
+        // egui would take a field its focus before it gets what was typed in the same frame, see below.
+        ctx.options_mut(|options| options.input_options.surrender_focus_on = SurrenderFocusOn::Never);
         let screen = ui.max_rect();
         let mut tree = Tree { nodes: Vec::new(), taffy: TaffyTree::new(), roots: Vec::new() };
         tree.taffy.disable_rounding();
@@ -383,8 +385,10 @@ impl Dom {
         }
 
         let order = paint_order(&tree);
+        let mut clicks = Vec::new();
+        let hit = self.events(&ctx, &mut tree, &order, screen, list, inputs, &mut clicks);
+        // What was typed before a click comes first, even when both are in the same frame.
         let mut acts = Vec::new();
-        let hit = self.events(&ctx, &mut tree, &order, screen, list, inputs, &mut acts);
 
         let mut focus = HashSet::new();
         for &step in &order {
@@ -397,6 +401,13 @@ impl Dom {
             self.focus = focus;
             ctx.request_repaint();
         }
+        let pressed_field = hit.first().map(|&i| edit_id(tree.nodes[i].id));
+        if ctx.input(|i| i.pointer.any_pressed())
+            && let Some(field) = ctx.memory(|memory| memory.focused()).filter(|field| Some(*field) != pressed_field)
+        {
+            ctx.memory_mut(|memory| memory.surrender_focus(field));
+            ctx.request_repaint();
+        }
         self.follow_tip(&ctx, &tree, &hit);
         self.places = places(&tree, &order);
 
@@ -405,6 +416,7 @@ impl Dom {
         {
             ctx.set_cursor_icon(cursor);
         }
+        acts.extend(clicks);
         acts
     }
 
