@@ -290,6 +290,16 @@ fn inside(lines: &[[Point; 2]], y: f64) -> Vec<(f64, f64)> {
     parts
 }
 
+/// For which sizes a font wants steps, gray or both, the sizes of its pictures, and the sizes with whole widths.
+#[cfg(test)]
+pub fn rules(font: &[u8], index: u32) -> String {
+    let Ok(font) = FontRef::from_index(font, index) else { return "the font cannot be read".into() };
+    let ranges: Vec<String> = font.gasp().iter().flat_map(|gasp| gasp.gasp_ranges()).map(|range| format!("to {} {:?}", range.range_max_ppem(), range.range_gasp_behavior())).collect();
+    let pictures: Vec<f32> = font.bitmap_strikes().iter().map(|strike| strike.ppem()).collect();
+    let whole: Vec<u16> = (6..=60).filter(|size| has_whole_widths(&font, f32::from(*size))).collect();
+    format!("gasp {ranges:?}, pictures {pictures:?}, whole widths {whole:?}")
+}
+
 /// What a font has for a character, for a test that finds something wrong on another computer.
 #[cfg(test)]
 pub fn describe(font: &[u8], index: u32, c: char, size: f32) -> String {

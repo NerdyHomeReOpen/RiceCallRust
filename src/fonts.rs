@@ -320,8 +320,11 @@ mod tests {
                     wrong.push(format!("{name} {size}, bold {is_bold}, slanted {is_slanted}: {c:?} has {drawn:?} gray pixels, or is not drawn; {}", font.unwrap_or("without a font".into())));
                 }
                 // There are no pictures for this size, but the widths are the same kind. Large characters are left to egui.
-                let widths: Vec<f32> = "語RiceCall 09".chars().map(|c| fonts.draw(&c.to_string(), &family, 18.0, name).expect("an outline").advance_px).collect();
-                assert!(widths[0] == 18.0 + f32::from(is_bold) && widths.iter().all(|width| width.fract() == 0.0), "{name} {widths:?}");
+                let widths: Vec<Option<f32>> = "語RiceCall 09".chars().map(|c| fonts.draw(&c.to_string(), &family, 18.0, name).map(|glyph| glyph.advance_px)).collect();
+                if widths[0] != Some(18.0 + f32::from(is_bold)) || !widths.iter().all(|width| width.is_some_and(|width| width.fract() == 0.0)) {
+                    let rules = fonts.font_of("語", &family, name).map(|(font, _)| strikes::rules(font.blob.as_ref(), font.index));
+                    wrong.push(format!("{name} 18, bold {is_bold}, slanted {is_slanted}: {widths:?} wide; {rules:?}"));
+                }
                 assert_eq!(fonts.draw("語", &family, 60.0, name).is_some(), is_bold || is_slanted);
             }
         }
