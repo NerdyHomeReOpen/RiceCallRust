@@ -6,7 +6,7 @@ use eframe::egui::{Context, Event, Key};
 
 use super::{
     button,
-    parts::{check, choice, label, locked, number, pages, title},
+    parts::{check, choice, label, locked, number, number_with_buttons, pages, title},
 };
 use crate::{
     actions,
@@ -121,7 +121,9 @@ fn later_choice(key: &str) -> El {
 }
 
 fn number_of(window: &Window, name: &'static str, classes: &'static str, range: std::ops::RangeInclusive<i64>) -> El {
-    number(window, name, classes, range, move |app, value| change(app, |settings| settings.set(name, value)))
+    let act = move |app: &mut App, value| change(app, |settings| settings.set(name, value));
+    // The App shows no buttons where the number stands in a sentence.
+    if name == "statusAutoIdleMinutes" { number(window, name, classes, range, act) } else { number_with_buttons(window, name, classes, range, act) }
 }
 
 fn group() -> El {

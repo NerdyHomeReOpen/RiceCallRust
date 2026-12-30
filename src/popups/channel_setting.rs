@@ -2,7 +2,7 @@
 
 use super::{
     button, button_if, editor,
-    parts::{Table, check, choice, label, locked, number, pages, title},
+    parts::{Table, check, choice, label, locked, number, number_with_buttons, pages, title},
     server_setting::{BLOCKED, FOOTER, LIST_PAGE, MEMBERS, announcement, blocked_table, member_table, numbered},
 };
 use crate::{
@@ -111,13 +111,13 @@ fn info(window: &Window, channel: &Channel, is_read_only: bool) -> El {
     let limit = if is_fixed {
         fixed("user-limit", "w-[70px] h-[23px]")
     } else {
-        number(window, "user-limit", "w-[70px] h-[23px]", 0..=999, |app, value| change(app, |channel| channel.user_limit = value as u32))
+        number_with_buttons(window, "user-limit", "w-[70px] h-[23px]", 0..=999, |app, value| change(app, |channel| channel.user_limit = value as u32))
     };
     let seconds = || {
         if is_read_only {
             locked(window, "queue-seconds", "w-[128px] h-[24px]")
         } else {
-            number(window, "queue-seconds", "w-[128px] h-[24px]", 10..=3600, |app, value| change(app, |channel| channel.queue_seconds = value as u32))
+            number_with_buttons(window, "queue-seconds", "w-[128px] h-[24px]", 10..=3600, |app, value| change(app, |channel| channel.queue_seconds = value as u32))
         }
     };
     let mode = select("tall w-full!", modes.map(|mode| t(mode.key())).to_vec(), mode, move |app, index| change(app, |channel| channel.voice_mode = modes[index]))

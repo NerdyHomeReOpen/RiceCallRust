@@ -1213,6 +1213,9 @@ impl Dom {
                     let act: Change = change;
                     acts.push((Box::new(move |app, _| act(app, &text)), event.clone()));
                 }
+                if result.step != 0 && let Some(step) = node.on.step.take() {
+                    acts.push((Box::new(move |app, _| step(app, result.step)), event.clone()));
+                }
                 if result.entered && let Some(enter) = node.on.enter.take() {
                     acts.push((enter, event));
                 }
@@ -1302,6 +1305,8 @@ struct EditResult {
     has_focus: bool,
     changed: bool,
     entered: bool,
+    /// How much larger the number in the field shall be.
+    step: i64,
 }
 
 /// The keys that change how the text looks, and emoji in what is pasted.
@@ -1370,6 +1375,12 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Optio
     let mut shown = shown.as_str();
     let buffer: &mut dyn egui::TextBuffer = if spec.read_only { &mut shown } else { text };
     let has_enter = node.on.enter.is_some();
+    let step = if has_focus && node.on.step.is_some() {
+        let presses = |key: Key| ui.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key)) as i64;
+        presses(Key::ArrowUp) - presses(Key::ArrowDown)
+    } else {
+        0
+    };
 
     // The caret and the text stand where the same words would stand outside a field.
     let sample = if buffer.as_str().is_empty() { "a" } else { buffer.as_str() };
@@ -1404,7 +1415,7 @@ fn edit(ui: &mut Ui, node: &Node, spec: &InputSpec, content: Rect, scroll: Optio
         height = layouter(ui, &*buffer, room.x).size().y + line.offset().max(0.0);
     }
     let builder = UiBuilder::new().max_rect(place).id_salt(node.id);
-    let mut result = EditResult { area: Area::default(), has_focus: false, changed: false, entered: false };
+    let mut result = EditResult { area: Area::default(), has_focus: false, changed: false, entered: false, step };
     ui.scope_builder(builder, |ui| {
         ui.shrink_clip_rect(node.clip);
         ui.shrink_clip_rect(place.union(content).expand(1.0));

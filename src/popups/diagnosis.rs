@@ -171,7 +171,7 @@ fn steps(run: Option<&Run>) -> El {
 }
 
 fn log(run: Option<&(Run, i64)>) -> El {
-    let box_ = div("flex flex-1 flex-col min-h-0 p-[12px] overflow-y-auto font-[monospace] text-[10px] text-text-color-secondary bg-popup-background border border-border rounded-[6px]");
+    let box_ = div("select-text flex flex-1 flex-col min-h-0 p-[12px] overflow-y-auto font-[monospace] text-[10px] text-text-color-secondary bg-popup-background border border-border rounded-[6px]");
     match run {
         None => box_.child(div("text-text-color-quaternary").text("Click \"Start Test\" to begin...")),
         Some((run, at)) => {
@@ -191,7 +191,7 @@ fn report(run: Option<&Run>) -> El {
             .child(div("").text(t("diagnosis-in-progress")));
     };
     let title = |name: &str, text: &str| div("flex shrink-0 gap-[8px] items-center mb-[10px] text-[10px] font-semibold text-text-color-tertiary").child(icon(name, "w-[10px] h-[10px]")).text(text);
-    div("flex flex-1 flex-col min-h-0 overflow-y-auto rounded-[6px]")
+    div("flex flex-1 flex-col min-h-0 overflow-y-auto select-text rounded-[6px]")
         .child(title("FaCloud", "API / WEBSOCKET SERVER"))
         .child(table(&SERVICE))
         .when(run.has_voice, |el| el.child(title("FaServer", "SFU (VOICE/VIDEO) SERVER").class("mt-[18px]")).child(table(&VOICE)))

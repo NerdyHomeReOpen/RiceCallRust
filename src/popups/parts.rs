@@ -51,14 +51,46 @@ pub fn choice(is_on: bool, text: String, act: impl FnOnce(&mut App) + 'static) -
 
 /// `<input type="number">`. `act` always gets a number in the range; the text itself is corrected when the user leaves the field.
 /// In the App that happens while typing, and so nobody can type a 12 where 10 is the least.
-pub fn number(window: &Window, name: &str, classes: &'static str, range: RangeInclusive<i64>, act: impl FnOnce(&mut App, i64) + 'static) -> El {
+pub fn number(window: &Window, name: &str, classes: &'static str, range: RangeInclusive<i64>, act: impl Fn(&mut App, i64) + 'static) -> El {
     let key = window.key(name);
-    let within = move |text: &str| text.trim().parse().unwrap_or(0).clamp(*range.start(), *range.end());
-    let corrected = within.clone();
-    input(key.clone(), "field").class(classes).change(move |app, text| act(app, within(text))).blur(move |app, _| {
-        let value = corrected(app.inputs.get(&key));
-        app.inputs.set(key, value.to_string());
-    })
+    let (least, most) = range.into_inner();
+    let within = move |text: &str| text.trim().parse().unwrap_or(0).clamp(least, most);
+    let act = std::rc::Rc::new(act);
+    let changed = act.clone();
+    let (left, stepped) = (key.clone(), key.clone());
+    input(key, "field")
+        .class(classes)
+        .change(move |app, text| changed(app, within(text)))
+        .blur(move |app, _| {
+            let value = within(app.inputs.get(&left));
+            app.inputs.set(left, value.to_string());
+        })
+        .step(move |app, by| step(app, stepped, by, (least, most), &*act))
+}
+
+/// Makes the number in a field larger or smaller.
+fn step(app: &mut App, key: String, by: i64, (least, most): (i64, i64), act: &dyn Fn(&mut App, i64)) {
+    let value = (app.inputs.get(&key).trim().parse().unwrap_or(0) + by).clamp(least, most);
+    app.inputs.set(key, value.to_string());
+    act(app, value);
+}
+
+/// A [`number`] with the two small buttons that a browser shows at its end while the pointer is on it.
+pub fn number_with_buttons(window: &Window, name: &str, classes: &'static str, range: RangeInclusive<i64>, act: impl Fn(&mut App, i64) + Clone + 'static) -> El {
+    let limits = (*range.start(), *range.end());
+    let button = |by: i64, corners: [(f32, f32); 3]| {
+        let (key, act) = (window.key(name), act.clone());
+        div("flex-1 min-h-0 bg-[#f0f0f0] hover:bg-[#dadada]")
+            .paint(move |painter, rect| {
+                let corners = corners.map(|(x, y)| rect.center() + vec2(x, y)).to_vec();
+                painter.add(Shape::convex_polygon(corners, eframe::egui::Color32::from_gray(0x50), Stroke::NONE));
+            })
+            .click(move |app, _| step(app, key, by, limits, &act))
+    };
+    let buttons = div("invisible group-hover:visible absolute right-[4px] inset-y-[3px] flex flex-col w-[15px]")
+        .child(button(1, [(-3.0, 1.5), (0.0, -1.5), (3.0, 1.5)]))
+        .child(button(-1, [(-3.0, -1.5), (3.0, -1.5), (0.0, 1.5)]));
+    div("group relative flex shrink-0 w-fit").child(number(window, name, classes, range, act.clone())).child(buttons)
 }
 
 /// A field that only shows its text.

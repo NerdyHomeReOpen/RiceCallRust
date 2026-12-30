@@ -1073,6 +1073,24 @@ mod tests {
     }
 
     #[test]
+    fn the_arrow_keys_change_a_number() {
+        let ctx = Context::default();
+        let (mut app, field, save) = settings_with_size_selected(&ctx);
+        let press = |arrow| vec![key(arrow, egui::Modifiers::NONE)];
+        assert_eq!(app.inputs.get(&field), "14");
+        for expected in ["13", "12"] {
+            frame(&mut app, &ctx, 1, press(egui::Key::ArrowDown));
+            assert_eq!(app.inputs.get(&field), expected);
+        }
+        for _ in 0..5 {
+            frame(&mut app, &ctx, 1, press(egui::Key::ArrowUp));
+        }
+        assert_eq!(app.inputs.get(&field), "14", "no more than the App allows");
+        frame(&mut app, &ctx, 1, click(save, egui::PointerButton::Primary).to_vec());
+        assert_eq!(app.settings.get("fontSize"), 14);
+    }
+
+    #[test]
     fn a_number_is_corrected_when_its_field_is_left() {
         let ctx = Context::default();
         let (mut app, field, save) = settings_with_size_selected(&ctx);

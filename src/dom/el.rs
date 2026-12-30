@@ -105,6 +105,7 @@ pub(super) struct Handlers {
     pub drop: Option<Act>,
     pub outside: Option<Act>,
     pub enter: Option<Act>,
+    pub step: Option<Box<dyn FnOnce(&mut App, i64)>>,
     pub focus: Option<Act>,
     pub blur: Option<Act>,
     pub change: Option<Change>,
@@ -322,6 +323,12 @@ impl El {
     /// Enter in a text field.
     pub fn enter(mut self, act: impl FnOnce(&mut App, &Event) + 'static) -> Self {
         self.on.enter = Some(Box::new(act));
+        self
+    }
+
+    /// The up and down keys in a text field, which make its number larger or smaller by one.
+    pub fn step(mut self, act: impl FnOnce(&mut App, i64) + 'static) -> Self {
+        self.on.step = Some(Box::new(act));
         self
     }
 

@@ -96,11 +96,12 @@ struct Habit {
     joint: &'static str,
 }
 
+/// What a date begins with.
 #[derive(Clone, Copy)]
 enum Order {
-    YearFirst,
-    DayFirst,
-    MonthFirst,
+    Year,
+    Day,
+    Month,
 }
 
 impl Habit {
@@ -112,16 +113,16 @@ impl Habit {
         let habit = |order, sign, is_even, halves: Option<_>, joint| Self { order, sign, is_even, has_even_hours: halves.is_none() && !["ja", "es"].contains(&language), halves, joint };
         const CHINESE: Option<([&str; 2], bool)> = Some((["上午", "下午"], true));
         match language {
-            "zh" if has("HK") || has("MO") => habit(Order::DayFirst, '/', false, CHINESE, " "),
-            "zh" if has("TW") || has("Hant") => habit(Order::YearFirst, '/', false, CHINESE, " "),
-            "zh" => habit(Order::YearFirst, '/', false, None, " "),
-            "ja" => habit(Order::YearFirst, '/', false, None, " "),
-            "es" => habit(Order::DayFirst, '/', false, None, ", "),
-            "pt" => habit(Order::DayFirst, '/', true, None, ", "),
-            "en" if has("GB") => habit(Order::DayFirst, '/', true, None, ", "),
-            "ru" => habit(Order::DayFirst, '.', true, None, ", "),
-            "tr" => habit(Order::DayFirst, '.', true, None, " "),
-            _ => habit(Order::MonthFirst, '/', false, Some((["AM", "PM"], false)), ", "),
+            "zh" if has("HK") || has("MO") => habit(Order::Day, '/', false, CHINESE, " "),
+            "zh" if has("TW") || has("Hant") => habit(Order::Year, '/', false, CHINESE, " "),
+            "zh" => habit(Order::Year, '/', false, None, " "),
+            "ja" => habit(Order::Year, '/', false, None, " "),
+            "es" => habit(Order::Day, '/', false, None, ", "),
+            "pt" => habit(Order::Day, '/', true, None, ", "),
+            "en" if has("GB") => habit(Order::Day, '/', true, None, ", "),
+            "ru" => habit(Order::Day, '.', true, None, ", "),
+            "tr" => habit(Order::Day, '.', true, None, " "),
+            _ => habit(Order::Month, '/', false, Some((["AM", "PM"], false)), ", "),
         }
     }
 
@@ -134,9 +135,9 @@ impl Habit {
         let [month, day] = [month, day].map(|number| if self.is_even { format!("{number:02}") } else { number.to_string() });
         let sign = self.sign;
         match self.order {
-            Order::YearFirst => format!("{year}{sign}{month}{sign}{day}"),
-            Order::DayFirst => format!("{day}{sign}{month}{sign}{year}"),
-            Order::MonthFirst => format!("{month}{sign}{day}{sign}{year}"),
+            Order::Year => format!("{year}{sign}{month}{sign}{day}"),
+            Order::Day => format!("{day}{sign}{month}{sign}{year}"),
+            Order::Month => format!("{month}{sign}{day}{sign}{year}"),
         }
     }
 
