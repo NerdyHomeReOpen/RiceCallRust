@@ -122,14 +122,20 @@ impl SystemFonts {
 
     /// Draws a character like Windows, or nothing when egui does that, too.
     fn draw(&self, cluster: &str, family: &FontFamily, size: f32, chosen: &str) -> Option<RasterizedGlyph> {
+        let (font, c) = self.font_of(cluster, family, chosen)?;
+        let missing = strikes::Missing { bold: font.synthesis.embolden(), slant: font.synthesis.skew().is_some() };
+        strikes::draw(font.blob.as_ref(), font.index, c, size, missing)
+    }
+
+    /// The font for a character that is not left to egui.
+    fn font_of(&self, cluster: &str, family: &FontFamily, chosen: &str) -> Option<(QueryFont, char)> {
         let mut chars = cluster.chars();
         // egui knows the width of special spaces and the characters without any.
         let c = chars.next().filter(|c| (matches!(c, ' ' | '\u{3000}') || !is_empty(*c)) && chars.next().is_none())?;
         // The same font that egui takes: one of the two that a family starts with, or another one.
         let usual = [('a', LATIN), ('語', CHINESE)].into_iter().filter_map(|(c, names)| self.query(c, family, names, chosen));
         let (font, _) = usual.into_iter().find(|(font, _)| can_render(font, c)).or_else(|| self.query(c, family, CHINESE, chosen))?;
-        let missing = strikes::Missing { bold: font.synthesis.embolden(), slant: font.synthesis.skew().is_some() };
-        strikes::draw(font.blob.as_ref(), font.index, c, size, missing)
+        Some((font, c))
     }
 
     /// The heights of the fonts for Latin and for Chinese texts.
@@ -286,6 +292,7 @@ mod tests {
     #[test]
     fn texts_in_the_fonts_of_windows_have_no_gray_and_whole_widths() {
         let fonts = SystemFonts::new();
+        let mut wrong = Vec::new();
         for name in ["PMingLiU", "MingLiU", "SimSun"] {
             for (size, is_bold, is_slanted) in [12.0, 15.0].into_iter().flat_map(|size| [(false, false), (true, false), (false, true), (true, true)].map(|(bold, slanted)| (size, bold, slanted))) {
                 let family = family(false, None, is_bold, is_slanted);
@@ -301,14 +308,16 @@ mod tests {
                     count += 1;
                     assert_eq!(glyph.advance_px, size + f32::from(is_bold), "{name} {c}");
                 }
-                let letters: Vec<RasterizedGlyph> = (' '..='~').filter_map(|c| fonts.draw(&c.to_string(), &family, size, name)).filter(is_clear).collect();
+                let clear = |c: char| fonts.draw(&c.to_string(), &family, size, name).filter(is_clear);
+                let letters: Vec<RasterizedGlyph> = (' '..='~').filter_map(clear).collect();
                 println!("{name} {size} {is_bold} {is_slanted}: {count} Chinese characters, {} letters and signs", letters.len());
                 assert!(count > 2900, "{name} {size}: only {count}");
                 // Some versions of SimSun have no pictures of letters.
-                if letters.len() == 95 {
-                    assert!(letters.iter().all(|glyph| glyph.advance_px.fract() == 0.0), "{name} {size}");
-                } else {
-                    assert_eq!(name, "SimSun", "{size}: only {}", letters.len());
+                assert!(letters.iter().all(|glyph| glyph.advance_px.fract() == 0.0), "{name} {size}");
+                for c in (' '..='~').filter(|c| name != "SimSun" && clear(*c).is_none()) {
+                    let font = fonts.font_of(&c.to_string(), &family, name).map(|(font, _)| strikes::describe(font.blob.as_ref(), font.index, c, size));
+                    let drawn = fonts.draw(&c.to_string(), &family, size, name).map(|glyph| glyph.bitmap.image.pixels().iter().filter(|pixel| ![0, 255].contains(&pixel.a())).count());
+                    wrong.push(format!("{name} {size}, bold {is_bold}, slanted {is_slanted}: {c:?} has {drawn:?} gray pixels, or is not drawn; {}", font.unwrap_or("without a font".into())));
                 }
                 // There are no pictures for this size, but the widths are the same kind. Large characters are left to egui.
                 let widths: Vec<f32> = "語RiceCall 09".chars().map(|c| fonts.draw(&c.to_string(), &family, 18.0, name).expect("an outline").advance_px).collect();
@@ -316,6 +325,7 @@ mod tests {
                 assert_eq!(fonts.draw("語", &family, 60.0, name).is_some(), is_bold || is_slanted);
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Lines with Chinese are as high as the font they are drawn with needs.

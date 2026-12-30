@@ -290,6 +290,24 @@ fn inside(lines: &[[Point; 2]], y: f64) -> Vec<(f64, f64)> {
     parts
 }
 
+/// What a font has for a character, for a test that finds something wrong on another computer.
+#[cfg(test)]
+pub fn describe(font: &[u8], index: u32, c: char, size: f32) -> String {
+    let Ok(font) = FontRef::from_index(font, index) else { return "the font cannot be read".into() };
+    let Some(glyph) = font.charmap().map(c) else { return "no glyph".into() };
+    let (outlines, usual) = (font.outline_glyphs(), LocationRef::default());
+    let advance = font.glyph_metrics(Size::unscaled(), usual).advance_width(glyph);
+    let picture = font.bitmap_strikes().glyph_for_size(Size::new(size), glyph).map(|found| (found.width, found.height, found.advance));
+    let options = HintingOptions { engine: Engine::Interpreter, target: Target::Mono };
+    let hinting = HintingInstance::new(&outlines, Size::new(size), usual, options);
+    let draw = |settings: DrawSettings| {
+        let mut pen = Pen(BezPath::new());
+        outlines.get(glyph).map(|outline| outline.draw(settings, &mut pen).map(|_| (pen.0.elements().len(), pen.0.control_box())).map_err(|error| error.to_string()))
+    };
+    let hinted = hinting.as_ref().map(|hinting| draw(DrawSettings::hinted(hinting, false))).map_err(ToString::to_string);
+    format!("glyph {glyph}, {advance:?} wide, picture {picture:?}, hinted {hinted:?}, unhinted {:?}", draw(DrawSettings::unhinted(Size::new(size), usual)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
