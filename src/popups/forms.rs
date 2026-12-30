@@ -24,7 +24,10 @@ pub fn prepare(popup: &Popup, app: &mut App, window: &mut Window) {
         Popup::EditChannelName(id) => store.channel_by_id(*id).map(|channel| channel.name.clone()).unwrap_or_default(),
         Popup::EditFriendGroupName(id) => store.friend_groups.iter().find(|group| group.id == *id).map(|group| group.name.clone()).unwrap_or_default(),
         Popup::EditFriendNote(id) => store.friend(*id).map(|friend| friend.note.clone()).unwrap_or_default(),
-        Popup::EditNickname(id) => store.member(*id).and_then(|member| member.nickname.clone()).unwrap_or_default(),
+        Popup::EditNickname(id) => store.member_of(app.here(), *id).and_then(|member| member.nickname.clone()).unwrap_or_default(),
+        Popup::ApplyFriend(id) => store.asked.get(id).cloned().unwrap_or_default(),
+        Popup::ApplyMember(id) => store.applied.get(id).cloned().unwrap_or_default(),
+        Popup::InviteMember(id) => store.invited.get(&(app.here(), *id)).cloned().unwrap_or_default(),
         Popup::MemberApplicationSetting(id) => store.server_by_id(*id).map(|server| server.apply_notice.clone()).unwrap_or_default(),
         _ => return,
     };
@@ -321,7 +324,10 @@ fn kick(app: &App, window: &Window, id: Id, is_from_server: bool) -> El {
                         let window = app.win();
                         window.set("has-unit", 1);
                         window.set("unit", index as i64);
-                        window.set("count", 0);
+                        // The number stays as long as the unit has so many.
+                        if window.get("count") >= TIME_UNITS[index].1 as i64 {
+                            window.set("count", 0);
+                        }
                     })),
             )
             .child(label(t("kick-reason")).class("mt-[5px] ml-[154px] py-[3px]"))
@@ -352,7 +358,7 @@ fn member_application_setting(app: &App, window: &Window, id: Id) -> El {
         "small",
         div("dialog-form px-[40px] pt-[15px]")
             .child(label(t("apply-member-note")).class("py-[3px]"))
-            .child(textarea(window.key("text"), "field w-[336px] h-[76px]").max_len(100))
+            .child(textarea(window.key("text"), "field w-[336px] h-[76px]").max_len(NOTE_MAX))
             // A translation that takes two lines pushes the check box down.
             .child(hint(t("apply-member-note-description")).class("w-[350px] min-h-[25px] pb-0 mt-[-1px] mb-[-5px]"))
             .child(
@@ -439,7 +445,7 @@ fn sending(app: &App, window: &Window, stage: Stage, label: &str, submit: impl F
 
 fn apply_friend(app: &App, window: &Window, id: Id) -> El {
     let Some(user) = app.store.user_by_id(id) else { return div("popup-wrapper") };
-    let stage = stage(window, app.store.friend(id).is_some_and(|friend| friend.relation == Relation::Pending));
+    let stage = stage(window, app.store.has_asked(id));
     let group = chosen_group(app, window);
     let mut buttons = sending(app, window, stage, "send-request", move |app, note| {
         app.store.apply_friend(id, &note, group);
@@ -489,7 +495,7 @@ const SENDING_FOOTER: &str = "small gap-[22px] pr-[22px] pb-0";
 
 fn apply_member(app: &App, window: &Window, id: Id) -> El {
     let Some(server) = app.store.server_by_id(id) else { return div("popup-wrapper") };
-    let stage = stage(window, app.store.applied.contains(&id));
+    let stage = stage(window, app.store.applied.contains_key(&id));
     let notice = if server.apply_notice.is_empty() { t("none") } else { server.apply_notice.clone() };
     let buttons = sending(app, window, stage, "send-application", move |app, note| {
         app.store.apply_member(id, &note);
@@ -507,7 +513,7 @@ fn apply_member(app: &App, window: &Window, id: Id) -> El {
 fn invite_member(app: &App, window: &Window, id: Id) -> El {
     let server = app.here();
     let Some(member) = app.store.member_of(server, id) else { return div("popup-wrapper") };
-    let stage = stage(window, false);
+    let stage = stage(window, app.store.invited.contains_key(&(server, id)));
     let buttons = sending(app, window, stage, "send-invitation", move |app, note| {
         app.store.invite_member(server, id, &note);
         app.say_sent("message:send-member-invitation-success");
@@ -530,7 +536,7 @@ fn invite_friend(app: &App, window: &Window, server: Id) -> El {
     let chosen: Vec<&Friend> = window.chosen.iter().filter_map(|id| app.store.friends.iter().filter(available).find(|friend| friend.user.id == *id)).collect();
     let row = |friend: &Friend, is_selected: bool| {
         let id = friend.user.id;
-        let name = if friend.note.is_empty() { friend.user.name.clone() } else { friend.note.clone() };
+        let name = if friend.note.is_empty() { friend.user.name.clone() } else { format!("{} ({})", friend.note, friend.user.name) };
         div("invite-row friend-item")
             .key(id)
             .class_if(is_selected, "selected")

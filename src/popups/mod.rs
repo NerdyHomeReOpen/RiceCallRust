@@ -151,7 +151,9 @@ impl Popup {
         let server = app.store.server_by_id(server).cloned().unwrap_or_default();
         Self::confirm(tf("invite-friend-to-server-confirm", &[&friends.len().to_string(), &server.name]), move |app| {
             for &friend in &friends {
-                app.store.send_direct_message(friend, &format!("https://ricecall.com/join?serverDisplayId={}", server.display_id));
+                // The App shows such a link as a button that leads into the voice group.
+                let link = format!("{}/join?serverDisplayId={}", views::WEBSITE, server.display_id);
+                app.store.send_direct_message(friend, &format!("<a href='{link}' type='invitation' customLink='true' >{link}</a>"));
             }
             then(app);
         })
@@ -335,8 +337,13 @@ impl Popup {
         Self::samples(app).iter().map(|popup| popup.config().0).collect()
     }
 
+    /// There is one window of each kind, but one for each conversation and each profile.
     pub fn is_same(&self, other: &Self) -> bool {
-        self == other
+        match (self, other) {
+            (Self::DirectMessage(a), Self::DirectMessage(b)) | (Self::UserInfo(a), Self::UserInfo(b)) => a == b,
+            (Self::Dialog(a), Self::Dialog(b)) => a.kind == b.kind,
+            _ => self.config().0 == other.config().0,
+        }
     }
 
     pub fn size(&self) -> Vec2 {

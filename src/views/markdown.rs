@@ -11,6 +11,7 @@ use crate::{
     text::{
         Emoji, code, find_emoji, find_url,
         html::{self, Builder, Element, Node},
+        invites,
         rich::{Look, Side, language_of, look_of},
     },
     video::{self, Video},
@@ -247,6 +248,13 @@ impl Painter {
                     self.runs.push(style.run(time::local(seconds)));
                 }
             }
+            "a" if element.attribute("href").is_some_and(|url| invites::is_invite(url)) => {
+                let url = element.attribute("href").unwrap_or_default();
+                match invites::number(url) {
+                    Some(number) => self.block(invitation(number)),
+                    None => self.runs.push(style.run(url.to_owned())),
+                }
+            }
             // `span`, `strong` and the like, and what is out of place.
             _ => self.nodes(&element.children, &style.inside(element), depth),
         }
@@ -324,6 +332,29 @@ impl Painter {
         }
         self.block(div("flex flex-col my-[10px] max-w-full overflow-x-auto bg-background border border-border").children(rows));
     }
+}
+
+/// Leads into a voice group.
+fn invitation(number: String) -> El {
+    let server = invites::get(&number);
+    let id = server.as_ref().map(|(id, _)| *id);
+    let content = vec![
+        Run::text(t("server-invitation-content.prefix"), ""),
+        Run::text(server.map(|(_, name)| name).unwrap_or_default(), "text-text-link"),
+        Run::text(t("server-invitation-content.suffix"), ""),
+        Run::link(t("join-server"), "font-bold text-text-link hover:text-text-link-hover", move |app, _| {
+            if let Some(id) = id {
+                app.join_server(id);
+            }
+        }),
+    ];
+    div("relative flex flex-col p-[5px] bg-background border border-border rounded-[10px] shadow-card")
+        .child(
+            div("flex flex-row items-center justify-start")
+                .child(div("w-[15px] h-[15px] bg-[url('/im/invitenotify.png')] bg-no-repeat bg-center bg-contain"))
+                .child(div("ml-[5px] text-[14px] text-text-color-quinary").text(t("join-server-invitation"))),
+        )
+        .child(rich(content, "px-[25px] py-[10px]"))
 }
 
 fn text_of(nodes: &[Node]) -> String {

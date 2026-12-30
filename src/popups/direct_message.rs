@@ -10,6 +10,7 @@ use crate::{
     views::{
         self, channel,
         emoji::{self, Tools},
+        menu::{self, Menu},
         messages,
         widgets::{badge_grid, level_icon},
     },
@@ -58,6 +59,7 @@ fn head(app: &App, window: &Window, user: &User) -> El {
         (false, true) => tool("im/BlockUser.png", "block"),
         (false, false) => tool("im/blacklist.png", "block"),
     };
+    let address = format!("https://ricecall.com/report?type=user&id={}", app.store.name_of(id));
     let report = div("tool-button px-0! w-[32px] h-[32px] bg-[url('/im/report.png')] bg-no-repeat bg-center").title(t("report"));
     let buttons = div("flex gap-[5px]")
         .child(
@@ -67,7 +69,7 @@ fn head(app: &App, window: &Window, user: &User) -> El {
                 .child(block.click(move |app, _| app.open(Popup::block_user(app, id))))
                 .when(is_friend, |el| el.child(missing("im/InviteTempGroup.png", "temporary-chat"))),
         )
-        .child(report.click(|_, event| views::open_url(&event.ctx, "https://ricecall.com/report?type=user")));
+        .child(report.click(move |_, event| views::open_url(&event.ctx, &address)));
     let window_button = |picture: &'static str, key: &str, act: fn(&mut App, &Event)| {
         div("shrink-0 w-[19px] h-[19px] cursor-pointer bg-no-repeat bg-position-[0_0] hover:bg-position-[-19px_0] active:bg-position-[-38px_0]").bg_image(picture).title(t(key)).click(act)
     };
@@ -147,6 +149,11 @@ fn conversation(app: &App, window: &Window, id: Id) -> El {
     let conversation = app.store.direct_messages.iter().filter(|(with, _)| *with == id).map(|(_, message)| message);
     let list = div("flex flex-1 flex-col min-h-0 mt-[10px] ml-[5px] px-[5px] overflow-x-hidden overflow-y-scroll")
         .keep_at_end(messages::LIST)
+        .menu(|app, event| {
+            if let Some(copy) = menu::copy_selected(app, messages::LIST) {
+                app.win().menu = Some(Menu::at_pointer(event, vec![copy]));
+            }
+        })
         .child(messages::view(conversation, false).class("shrink-0"))
         .child(div("shrink-0 min-h-[10px]"));
     let unread = window.unread.view(|app, _| {

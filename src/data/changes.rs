@@ -122,8 +122,7 @@ impl Store {
     // Friends
 
     pub fn create_friend_group(&mut self, name: String) {
-        let order = self.friend_groups.len();
-        if !self.send("createFriendGroup", |_| vec![json!({ "preset": { "name": name, "order": order } })]) {
+        if !self.send("createFriendGroup", |_| vec![json!({ "preset": { "name": name } })]) {
             let id = self.next_id();
             self.friend_groups.push(FriendGroup { id, name });
         }
@@ -184,8 +183,14 @@ impl Store {
         }
     }
 
+    /// Whether the user already wants to be a friend of this one.
+    pub fn has_asked(&self, id: Id) -> bool {
+        self.asked.contains_key(&id) || self.friend(id).is_some_and(|friend| friend.relation == Relation::Pending)
+    }
+
     pub fn apply_friend(&mut self, id: Id, description: &str, group: Option<Id>) {
-        let is_sent = self.friend(id).is_some_and(|friend| friend.relation == Relation::Pending);
+        let is_sent = self.has_asked(id);
+        self.asked.insert(id, description.to_owned());
         let is_live = if is_sent {
             self.send("editFriendApplication", |live| vec![json!({ "receiverId": live.ids.name(id), "update": { "description": description } })])
         } else {
@@ -226,6 +231,13 @@ impl Store {
         if !self.send("shakeWindow", |live| vec![json!({ "targetId": live.ids.name(id) })]) {
             let content = crate::i18n::t("message:send-shake-window");
             self.direct_messages.push((id, Message { kind: MessageKind::Event, sender: None, content, at: time::now(), about: None }));
+        }
+    }
+
+    /// Main Service keeps a list of the people with whom the user talks without being their friend.
+    pub fn mark_stranger(&mut self, id: Id) {
+        if !self.is_friend(id) && id != self.user.id {
+            self.send("markStranger", |live| vec![json!({ "targetId": live.ids.name(id) })]);
         }
     }
 
@@ -467,7 +479,9 @@ impl Store {
             self.last_message_at = 0;
             self.queue.retain(|id| *id != user);
         }
-        self.channel_events.insert(0, ChannelEvent { kind: EventKind::Move, member: user, from, to: Some(to), at: time::now() });
+        if let Some(member) = self.member(user).cloned() {
+            self.channel_events.insert(0, ChannelEvent { kind: EventKind::Move, member, from, to: Some(to), at: time::now() });
+        }
     }
 
     pub fn move_members(&mut self, users: &[Id], to: Id) {
@@ -608,7 +622,7 @@ impl Store {
     }
 
     pub fn apply_member(&mut self, server: Id, description: &str) {
-        if self.applied.insert(server) {
+        if self.applied.insert(server, description.to_owned()).is_none() {
             self.send("sendMemberApplication", |live| vec![json!({ "serverId": live.ids.name(server), "preset": { "description": description } })]);
         } else {
             self.send("editMemberApplication", |live| vec![json!({ "serverId": live.ids.name(server), "update": { "description": description } })]);
@@ -616,7 +630,9 @@ impl Store {
     }
 
     pub fn invite_member(&mut self, server: Id, id: Id, description: &str) {
-        self.send("sendMemberInvitation", |live| vec![json!({ "receiverId": live.ids.name(id), "serverId": live.ids.name(server), "preset": { "description": description } })]);
+        let is_new = self.invited.insert((server, id), description.to_owned()).is_none();
+        let (event, part) = if is_new { ("sendMemberInvitation", "preset") } else { ("editMemberInvitation", "update") };
+        self.send(event, |live| vec![json!({ "receiverId": live.ids.name(id), "serverId": live.ids.name(server), part: { "description": description } })]);
     }
 
     /// Answers the invitations of these voice groups to become a member.

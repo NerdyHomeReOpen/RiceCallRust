@@ -99,6 +99,8 @@ pub struct Window {
     pub is_maximized: bool,
     /// It does not take the keyboard when it opens.
     is_quiet: bool,
+    /// Its place in the task bar shines until the user looks at it.
+    wants_attention: bool,
     /// When it stops to shake after a nudge.
     shakes_until: f64,
     /// Keys for the next frame.
@@ -349,17 +351,20 @@ impl App {
         &mut self.windows[0].0
     }
 
-    /// Opens a popup, or brings back the one that already shows the same thing.
+    /// Opens a popup in place of an open one of the same kind. It does not take the keyboard, so that somebody who speaks by holding a key goes on.
     pub fn open(&mut self, popup: Popup) {
-        if let Some(index) = self.windows.iter().position(|(_, open)| open.as_ref().is_some_and(|open| open.is_same(&popup))) {
-            self.windows[index].0.was_shown = false;
-            return;
-        }
         let server = if let Popup::ServerSetting(id) | Popup::MemberApplicationSetting(id) = popup { id } else { self.here() };
         let mut window = Window { id: self.next_id, server, ..Default::default() };
         self.next_id += 1;
+        // Whoever enters a channel wants to type its password at once.
+        window.is_quiet = !matches!(popup, Popup::ChannelPassword(_));
+        window.wants_attention = true;
+        let old = self.windows.iter().position(|(_, open)| open.as_ref().is_some_and(|open| open.is_same(&popup)));
+        if let Some(old) = old {
+            self.drop_window(old);
+        }
         popup.prepare(self, &mut window);
-        self.load_for(&popup);
+        self.load_for(&popup, window.id);
         self.windows.push((window, Some(popup)));
     }
 
@@ -387,11 +392,9 @@ impl App {
 
     /// Opens a popup that the user did not ask for: it does not take the keyboard, and one that is open stays where it is.
     pub fn open_behind(&mut self, popup: Popup) {
-        if !self.popups().any(|(_, open)| open.is_same(&popup)) {
-            self.open(popup);
-            if let Some((window, _)) = self.windows.last_mut() {
-                window.is_quiet = true;
-            }
+        match self.windows.iter_mut().find(|(_, open)| open.as_ref().is_some_and(|open| open.is_same(&popup))) {
+            Some((window, _)) => window.wants_attention = true,
+            None => self.open(popup),
         }
     }
 
@@ -405,9 +408,20 @@ impl App {
 
     pub fn close_window(&mut self, id: u64) {
         if let Some(index) = self.windows.iter().position(|(window, _)| window.id == id && id != 0) {
-            self.windows.remove(index);
+            self.drop_window(index);
+        }
+    }
+
+    fn drop_window(&mut self, index: usize) {
+        if let (_, Some(Popup::DirectMessage(with))) = self.windows.remove(index) {
+            // What was said is in the history of the conversation.
+            self.store.direct_messages.retain(|(other, _)| *other != with);
+        }
+        if self.current == index {
             // The rest of this frame's handlers go to the main window.
             self.current = 0;
+        } else if self.current > index {
+            self.current -= 1;
         }
     }
 
@@ -797,6 +811,11 @@ impl App {
                     builder = builder.with_position((main.center() - size / 2.0 + vec2(offset, offset)).max(egui::Pos2::ZERO));
                 }
             }
+            if ctx.input_for(viewport, |i| i.focused) {
+                window.wants_attention = false;
+            } else if !is_new && std::mem::take(&mut window.wants_attention) {
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
             let is_closed = ctx.show_viewport_immediate(viewport, builder, |ui, class| {
                 if class == ViewportClass::EmbeddedWindow {
                     return false;
@@ -956,6 +975,41 @@ mod tests {
         frame(&mut app, ctx, 1, vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
         let size = app.windows[1].1.as_ref().unwrap().size();
         (app, field, egui::Pos2::ZERO + size - vec2(125.0, 18.0))
+    }
+
+    #[test]
+    fn there_is_one_window_of_each_kind() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        let shown = |app: &App| app.popups().map(|(window, popup)| (window.id, popup.title(app))).collect::<Vec<_>>();
+        app.open(Popup::EditNickname(2));
+        app.open(Popup::UserInfo(2));
+        app.open(Popup::UserInfo(3));
+        let before = shown(&app);
+        assert_eq!(before.len(), 3);
+        app.open(Popup::EditNickname(3));
+        let after = shown(&app);
+        assert_eq!(after.len(), 3);
+        assert!(after[..2] == before[1..] && after[2].0 > before[2].0, "a new window, in front");
+        // A question and an error stand beside each other.
+        app.open(Popup::confirm("a", |_| {}));
+        app.open(Popup::dialog(DialogKind::Error, "b"));
+        app.open(Popup::confirm("c", |_| {}));
+        assert_eq!(app.popups().filter_map(|(_, popup)| popup.dialog_text()).collect::<Vec<_>>(), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_conversation_is_empty_when_its_window_opens_again() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.store.direct_messages.clear();
+        app.open(Popup::DirectMessage(2));
+        for with in [2, 3] {
+            app.store.send_direct_message(with, "hi");
+        }
+        let id = app.popups().next().unwrap().0.id;
+        app.close_window(id);
+        assert_eq!(app.store.direct_messages.iter().map(|(with, _)| *with).collect::<Vec<_>>(), [3]);
     }
 
     #[test]

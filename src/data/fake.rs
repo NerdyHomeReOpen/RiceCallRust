@@ -312,7 +312,10 @@ pub fn store() -> Store {
         announcement("系統維護通知", "system", 9, "維護期間無法連線，造成不便敬請見諒。"),
     ];
 
-    let event = |kind, member, from, to, ago: i64| ChannelEvent { kind, member, from, to, at: now() - ago };
+    let event = |kind, member: Id, from, to, ago: i64| {
+        let member = members.iter().find(|other| other.user.id == member).expect("a member").clone();
+        ChannelEvent { kind, member, from, to, at: now() - ago }
+    };
     let channel_events = vec![
         event(EventKind::Join, 15, None, Some(1), 2 * MINUTE),
         event(EventKind::Move, 12, Some(1), Some(3), 6 * MINUTE),

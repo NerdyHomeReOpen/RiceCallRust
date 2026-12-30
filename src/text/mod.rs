@@ -2,6 +2,7 @@
 
 pub mod code;
 pub mod html;
+pub mod invites;
 pub mod rich;
 
 use std::ops::Range;

@@ -3,13 +3,12 @@
 use super::Popup;
 use crate::{
     app::{App, Window},
-    data::{ChannelEvent, EventKind, Id, time},
+    data::{ChannelEvent, EventKind, Id, permission, time},
     dom::{El, div, input},
     i18n::{t, tf},
     views::{
         self,
         menu::{Items, Menu, item},
-        server::Rights,
         widgets::permission_icon,
     },
 };
@@ -20,8 +19,8 @@ pub fn view(app: &App, window: &Window) -> El {
     let query = app.inputs.get(&window.key("query")).to_lowercase();
     let is_wanted = |event: &&ChannelEvent| {
         let is_here = is_all || [event.from, event.to].contains(&Some(here));
-        let member = app.store.member(event.member);
-        is_here && member.is_some_and(|member| member.user.name.to_lowercase().contains(&query) || member.display_name().to_lowercase().contains(&query))
+        let member = &event.member;
+        is_here && (member.user.name.to_lowercase().contains(&query) || member.display_name().to_lowercase().contains(&query))
     };
     let mut events: Vec<&ChannelEvent> = app.store.channel_events.iter().filter(is_wanted).collect();
     events.sort_by_key(|event| std::cmp::Reverse(event.at));
@@ -62,8 +61,8 @@ fn action(app: &App, event: &ChannelEvent, is_all: bool) -> (String, bool) {
 }
 
 fn row(app: &App, event: &ChannelEvent, is_all: bool) -> El {
-    let Some(member) = app.store.member(event.member) else { return div("") };
-    let id = event.member;
+    let member = &event.member;
+    let (id, level) = (member.user.id, member.permission);
     let (text, is_in) = action(app, event, is_all);
     // Each row has its own columns. The hidden words make them as wide as those of the other rows.
     let words = ["join-current-channel", "leave-current-channel"].map(|key| div("whitespace-nowrap").text(t(key)));
@@ -82,7 +81,8 @@ fn row(app: &App, event: &ChannelEvent, is_all: bool) -> El {
         .child(action)
         .child(div("text-text-color-quinary").title(time::date_and_clock(event.at)).text(time::clock(event.at)))
         .menu(move |app, event| {
-            let can_kick = Rights::over(app, id, app.store.channel).can_kick_from_server;
+            let own = app.store.level_in(app.store.channel);
+            let can_kick = id != app.store.user.id && level < own && own >= permission::SERVER_ADMIN;
             let items = Items::default()
                 .add(item("view-profile", move |app, _| app.open(Popup::UserInfo(id))))
                 .add_if(can_kick, item("kick-server", move |app, _| app.open(Popup::KickFromServer(id))))

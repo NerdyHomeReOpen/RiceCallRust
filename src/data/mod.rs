@@ -361,7 +361,8 @@ pub enum EventKind {
 #[derive(Clone, Debug)]
 pub struct ChannelEvent {
     pub kind: EventKind,
-    pub member: Id,
+    /// As they were then; they may have left since.
+    pub member: Member,
     pub from: Option<Id>,
     pub to: Option<Id>,
     pub at: i64,
@@ -437,8 +438,11 @@ pub struct Store {
     /// What other people show on their profile.
     pub shared: std::collections::HashMap<Id, SharedServers>,
     pub member_applications: Vec<Application>,
-    /// Voice groups that have an application of the user to become a member.
-    pub applied: std::collections::HashSet<Id>,
+    /// What the user wrote with applications and invitations that wait for an answer: to become a member of a voice group, to become the friend of a
+    /// user, and to invite a user into a voice group.
+    pub applied: std::collections::HashMap<Id, String>,
+    pub asked: std::collections::HashMap<Id, String>,
+    pub invited: std::collections::HashMap<(Id, Id), String>,
     /// The page of old messages that is shown, with a service.
     pub history: Option<History>,
     pub channel_events: Vec<ChannelEvent>,

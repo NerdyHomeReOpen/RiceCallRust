@@ -417,12 +417,10 @@ impl Store {
             _ => return,
         };
         if let Some(member) = live.find(Members, id).or(payload.get("data")).cloned() {
-            let user = wire::user(&mut live.ids, &member);
-            self.others.retain(|other| other.id != user.id);
+            let member = wire::member(&mut live.ids, &member, None);
             let mut place = |name: &str| Some(live.ids.number(name)).filter(|id| *id != 0);
             let (from, to) = (place(&old.unwrap_or_default()), place(&new));
-            self.channel_events.insert(0, ChannelEvent { kind, member: user.id, from, to, at: time::now() });
-            self.others.push(user);
+            self.channel_events.insert(0, ChannelEvent { kind, member, from, to, at: time::now() });
         }
     }
 
@@ -594,7 +592,7 @@ pub mod tests {
         assert!(store.member(b).is_none());
         let kinds: Vec<EventKind> = store.channel_events.iter().map(|event| event.kind).collect();
         assert_eq!(kinds, [EventKind::Leave, EventKind::Move, EventKind::Join]);
-        assert_eq!(store.user_by_id(b).unwrap().name, "b", "the events still know who it was");
+        assert_eq!(store.channel_events[0].member.display_name(), "Bee", "the events still know who it was");
     }
 
     #[test]

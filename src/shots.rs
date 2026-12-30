@@ -449,7 +449,10 @@ impl Shooter {
                     (member.permission, member.nickname, member.channel) = (permission, None, None);
                     store.members.push(member);
                 }
-                let event = |kind, member: Id, seconds: i64, from: Option<Id>, to: Option<Id>| ChannelEvent { kind, member: 6000 + member, from, to, at: crate::data::sample::AT - seconds };
+                let event = |kind, member: Id, seconds: i64, from: Option<Id>, to: Option<Id>| {
+                    let member = store.members.iter().find(|other| other.user.id == 6000 + member).unwrap().clone();
+                    ChannelEvent { kind, member, from, to, at: crate::data::sample::AT - seconds }
+                };
                 store.channel_events = vec![
                     event(EventKind::Move, 0, 1, Some(lobby), Some(here)),
                     event(EventKind::Move, 1, 8, Some(here), Some(lobby)),
@@ -526,7 +529,7 @@ impl Shooter {
                     self.app.store.friends.push(crate::data::Friend { user, note: String::new(), relation: crate::data::Relation::Pending, is_blocked: false, group: None, server: None });
                 }
             }
-            "applied" => drop(self.app.store.applied.insert(number(1) as crate::data::Id)),
+            "applied" => drop(self.app.store.applied.insert(number(1) as crate::data::Id, String::new())),
             "announcement" => {
                 let id = self.app.store.server;
                 let text = format!("親愛的使用者您好：\n\n\u{3000}\u{3000}感謝各位玩家的支持和喜愛。\n第二行\n\n{}", "再次感謝您多年來的支持與陪伴，".repeat(20));

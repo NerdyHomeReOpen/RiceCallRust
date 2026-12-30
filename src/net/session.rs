@@ -14,7 +14,7 @@ use crate::{
     i18n,
     keys::Keys,
     popups::{DialogKind, Popup},
-    text::rich,
+    text::{invites, rich},
     voice::Speaker,
 };
 
@@ -142,6 +142,8 @@ impl App {
             self.unanswered.clear();
             self.inbox = None;
             self.store = Store::signed_out(std::mem::take(&mut self.store));
+            // The numbers in it were those of the session.
+            invites::forget();
         }
         assets::forget_missing();
         self.joining = None;
@@ -189,6 +191,9 @@ impl App {
 
     /// Handles everything that came since the last frame.
     pub fn receive(&mut self) {
+        if self.inbox.is_none() {
+            self.load_invited();
+        }
         // A handler may end the session and with it the inbox.
         while let Some(inbox) = &self.inbox {
             match inbox.try_recv() {
@@ -198,6 +203,7 @@ impl App {
             }
         }
         self.load_history();
+        self.load_invited();
         if let Some(live) = &self.store.live {
             for address in assets::wanted() {
                 live.link.run({ let address = address.clone(); move |service| service.file(&address) }, move |app, data| {
@@ -594,7 +600,7 @@ impl App {
     }
 
     /// Reads what a popup shows and the App does not have yet.
-    pub fn load_for(&mut self, popup: &Popup) {
+    pub fn load_for(&mut self, popup: &Popup, window: u64) {
         if !self.store.is_live() {
             return;
         }
@@ -625,18 +631,51 @@ impl App {
                     app.store.shared.insert(id, shared);
                 });
             }
-            Popup::DirectMessage(id) | Popup::ApplyFriend(id) | Popup::ChatHistory(id) if id != 0 && self.store.user_by_id(id).is_none() => self.know_user(id),
+            Popup::DirectMessage(id) => {
+                self.store.mark_stranger(id);
+                if self.store.user_by_id(id).is_none() {
+                    self.know_user(id);
+                }
+            }
+            Popup::ChatHistory(id) if id != 0 && self.store.user_by_id(id).is_none() => self.know_user(id),
+            Popup::ApplyFriend(id) => {
+                if self.store.user_by_id(id).is_none() {
+                    self.know_user(id);
+                }
+                let query = vec![("senderId", self.own_id()), ("receiverId", self.name_of(id))];
+                self.read_note("/friend-application", query, window, move |store, text| match text {
+                    Some(text) => drop(store.asked.insert(id, text)),
+                    None => drop(store.asked.remove(&id)),
+                });
+            }
+            Popup::InviteMember(id) => {
+                let server = self.here();
+                let query = vec![("receiverId", self.name_of(id)), ("serverId", self.name_of(server))];
+                self.read_note("/member-invitation", query, window, move |store, text| match text {
+                    Some(text) => drop(store.invited.insert((server, id), text)),
+                    None => drop(store.invited.remove(&(server, id))),
+                });
+            }
             Popup::ApplyMember(id) => {
-                self.read("/member-application", vec![("serverId", self.name_of(id)), ("userId", self.own_id())], move |app, application| {
-                    if application.is_object() {
-                        app.store.applied.insert(id);
-                    } else {
-                        app.store.applied.remove(&id);
-                    }
+                let query = vec![("serverId", self.name_of(id)), ("userId", self.own_id())];
+                self.read_note("/member-application", query, window, move |store, text| match text {
+                    Some(text) => drop(store.applied.insert(id, text)),
+                    None => drop(store.applied.remove(&id)),
                 });
             }
             _ => {}
         }
+    }
+
+    /// Reads an application or invitation of the user and hands its text to `keep`, or `None` when there is none. The popup shows it, too.
+    fn read_note(&mut self, path: &'static str, query: Query, window: u64, keep: impl FnOnce(&mut Store, Option<String>) + Send + 'static) {
+        self.read(path, query, move |app, note| {
+            let text = note.is_object().then(|| note["description"].as_str().unwrap_or_default().to_owned());
+            if let Some(text) = &text {
+                app.inputs.set(format!("{window}/text"), text.clone());
+            }
+            keep(&mut app.store, text);
+        });
     }
 
     // Searching
@@ -675,6 +714,27 @@ impl App {
             Err(failure) if failure.is_session() => self.end_session(Some(&failure)),
             Err(failure) if !is_silent => self.show_failure(&failure),
             Err(_) => {}
+        }
+    }
+
+    /// Looks for the voice groups that invitations on the screen lead into.
+    fn load_invited(&mut self) {
+        for number in invites::wanted() {
+            if !self.store.is_live() {
+                let server = self.store.servers.iter().find(|server| server.display_id == number);
+                invites::put(number, server.map(|server| (server.id, server.name.clone())));
+                continue;
+            }
+            self.read("/server/search", vec![("query", number.clone())], move |app, servers| {
+                let Some(live) = &mut app.store.live else { return };
+                let found = servers.get(0).map(|server| wire::server(&mut live.ids, server));
+                invites::put(number, found.as_ref().map(|server| (server.id, server.name.clone())));
+                if let (Some(server), Some(entry)) = (found, servers.get(0))
+                    && app.store.server_by_id(server.id).is_none()
+                {
+                    app.store.put_all(List::OtherServers, json!([entry]));
+                }
+            });
         }
     }
 
@@ -1064,9 +1124,9 @@ mod tests {
         app.join_server(t);
         hear(&mut app, "userUpdate", json!({ "update": { "currentServerId": "t" } }));
         let question = app.store.live.as_ref().unwrap().last_question_for(Part::CurrentServer);
-        let windows = app.popups().count();
+        app.close_popups();
         app.show_server(t, question, Err(Failure::no_answer("message:request-timeout")));
-        assert_eq!((app.joining, app.popups().count()), (None, windows + 1));
+        assert_eq!((app.joining, app.popups().count()), (None, 1));
     }
 
     /// After a long break only this says that the user is out of the channel.
