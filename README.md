@@ -79,6 +79,7 @@ cargo run --release -- --server     # 登入 http://localhost:4500 的 Main Serv
 | eframe / egui | 視窗、繪圖、輸入 | MIT 或 Apache-2.0 |
 | taffy | Flexbox 排版 | MIT |
 | fontique、skrifa | 找系統字型、讀字型裡的點陣字 | MIT 或 Apache-2.0 |
+| vello_cpu | 在 Windows 上把字的外框畫成粗體與斜體；egui 也用同一個 | MIT 或 Apache-2.0 |
 | image | 讀 PNG、JPEG、WebP、GIF | MIT 或 Apache-2.0 |
 | pulldown-cmark | 解析 Markdown | MIT |
 | rfd | 系統的選檔、存檔視窗 | MIT |

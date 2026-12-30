@@ -1,57 +1,251 @@
-//! Old Chinese fonts have small pictures of their characters for some sizes, made by hand and without gray. Chrome shows those on Windows,
-//! where the outlines of the same characters would be gray and blurred.
+//! Draws characters the way the App does on Windows, where egui would do something else.
+//!
+//! Old Chinese fonts have small pictures of their characters for some sizes, made by hand and without gray. Chrome shows those, also for letters
+//! and digits; the outlines of the same characters would be gray and blurred. These fonts have no bold and no slanted characters either.
+//! Windows makes them out of the usual ones. For fonts without any pictures Chrome does that itself, a little differently.
 
 use eframe::egui::{
     Color32, ColorImage,
-    epaint::text::{GlyphBitmap, RasterizedGlyph},
+    epaint::text::{GlyphBitmap, HintingTarget, RasterizedGlyph},
     vec2,
 };
 use skrifa::{
-    FontRef, MetadataProvider as _,
-    bitmap::BitmapData,
+    FontRef, GlyphId, MetadataProvider as _,
+    bitmap::{BitmapData, BitmapStrike},
     instance::{LocationRef, Size},
+    outline::{DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, Target},
+};
+use vello_cpu::{
+    Pixmap, RenderContext, RenderSettings, Resources,
+    color::{OpaqueColor, Srgb},
+    kurbo::{Affine, BezPath, PathEl, Point, Rect, Stroke, flatten},
 };
 
-/// Whether the character belongs to a Chinese text, with its punctuation: letters and digits keep their outlines.
-pub fn is_chinese(c: char) -> bool {
-    matches!(c, '\u{2010}'..='\u{2027}' | '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}')
+/// What a font has no characters of its own for.
+#[derive(Clone, Copy, Debug)]
+pub struct Missing {
+    pub bold: bool,
+    pub slant: bool,
 }
 
-/// Draws a character with the picture that the font has for exactly this size in pixels, as wide as its outline.
-/// `is_bold` makes it bold, like Windows does it: drawn a second time one pixel further right.
-pub fn draw(font: &[u8], index: u32, c: char, size: f32, is_bold: bool) -> Option<RasterizedGlyph> {
-    let font = FontRef::from_index(font, index).ok()?;
-    let strike = font.bitmap_strikes().iter().find(|strike| (strike.ppem() - size).abs() < 0.01)?;
-    let glyph = font.charmap().map(c)?;
-    let picture = strike.get(glyph)?;
-    let BitmapData::Mask(mask) = &picture.data else { return None };
-    let old = mask.decode(picture.width, picture.height).ok()?;
-    let mut pixels = Vec::new();
-    for row in old.chunks(picture.width.max(1) as usize) {
-        if is_bold {
-            pixels.extend((0..=row.len()).map(|x| row.get(x).copied().unwrap_or(0).max(if x > 0 { row[x - 1] } else { 0 })));
-        } else {
-            pixels.extend(row);
-        }
+/// How far a slanted character leans to the right for each pixel it is high, when Windows makes it and when Chrome does.
+const SLOPES: [f32; 2] = [0.364, 0.25];
+
+/// The strength of each pixel, and where the picture begins: to the right of the start of the character, and above the line on which letters stand.
+struct Picture {
+    width: usize,
+    pixels: Vec<u8>,
+    left: f32,
+    top: f32,
+}
+
+impl Picture {
+    /// egui wants at least one pixel, also for a space.
+    const BLANK: Self = Self { width: 1, pixels: Vec::new(), left: 0.0, top: 0.0 };
+
+    fn new(bounds: Rect, pixels: Vec<u8>) -> Self {
+        Self { width: bounds.width() as usize, pixels, left: bounds.x0 as f32, top: -bounds.y0 as f32 }
     }
-    let width = picture.width as usize + usize::from(is_bold);
+
+    /// Draws every pixel a second time beside itself.
+    fn bold(self) -> Self {
+        let mut pixels = Vec::new();
+        for row in self.pixels.chunks(self.width) {
+            pixels.extend((0..=row.len()).map(|x| row.get(x).copied().unwrap_or(0).max(if x > 0 { row[x - 1] } else { 0 })));
+        }
+        Self { width: self.width + 1, pixels, ..self }
+    }
+}
+
+/// Draws a character with the picture that the font has for exactly this size in pixels.
+/// Windows never slants the pictures. For the sizes with pictures it draws the outlines without gray, too, and as wide as whole pixels.
+/// At other sizes a character is drawn only when something is missing: egui draws the usual ones.
+pub fn draw(font: &[u8], index: u32, c: char, size: f32, missing: Missing) -> Option<RasterizedGlyph> {
+    let font = FontRef::from_index(font, index).ok()?;
+    let (glyph, strikes) = (font.charmap().map(c)?, font.bitmap_strikes());
+    let is_colored = strikes.glyph_for_size(Size::new(size), glyph).is_some_and(|found| !matches!(found.data, BitmapData::Mask(_)));
+    if is_colored || font.color_glyphs().get(glyph).is_some() {
+        return None;
+    }
+    let strike = strikes.iter().find(|strike| (strike.ppem() - size).abs() < 0.01);
+    let found = strike.as_ref().filter(|_| !missing.slant).and_then(|strike| self::picture(strike, glyph));
+    let (mut picture, mut advance_px) = match found {
+        Some(found) => found,
+        None if strike.is_some() || missing.bold || missing.slant => outline(&font, glyph, size, missing, strike.is_some())?,
+        None => return None,
+    };
+    if missing.bold && !strikes.is_empty() {
+        picture = picture.bold();
+        advance_px += 1.0;
+    }
+    picture.pixels.resize(picture.pixels.len().max(picture.width), 0);
     let bitmap = GlyphBitmap {
-        image: ColorImage::new([width, picture.height as usize], pixels.into_iter().map(Color32::from_white_alpha).collect()),
-        offset_px: vec2(picture.inner_bearing_x, -picture.inner_bearing_y),
+        image: ColorImage::new([picture.width, picture.pixels.len() / picture.width], picture.pixels.into_iter().map(Color32::from_white_alpha).collect()),
+        offset_px: vec2(picture.left, -picture.top),
         is_color: false,
     };
-    // In this way egui, too, finds how wide an outline is.
-    let units = font.metrics(Size::unscaled(), LocationRef::default()).units_per_em;
-    let advance_px = font.glyph_metrics(Size::unscaled(), LocationRef::default()).advance_width(glyph)? * (size / f32::from(units));
     Some(RasterizedGlyph { bitmap, advance_px })
+}
+
+/// The picture of the font, and how wide the character is.
+fn picture(strike: &BitmapStrike, glyph: GlyphId) -> Option<(Picture, f32)> {
+    let found = strike.get(glyph)?;
+    let BitmapData::Mask(mask) = &found.data else { return None };
+    let picture = match found.width {
+        0 => Picture::BLANK,
+        width => Picture { width: width as usize, pixels: mask.decode(width, found.height).ok()?, left: found.inner_bearing_x, top: found.inner_bearing_y },
+    };
+    Some((picture, found.advance?))
+}
+
+struct Pen(BezPath);
+
+impl OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to((x, -y));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to((x, -y));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.0.quad_to((x1, -y1), (x, -y));
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.0.curve_to((x1, -y1), (x2, -y2), (x, -y));
+    }
+
+    fn close(&mut self) {
+        self.0.close_path();
+    }
+}
+
+/// The outline of a character, and how wide it is. It is made bold here only when Chrome does that.
+fn outline(font: &FontRef, glyph: GlyphId, size: f32, missing: Missing, is_black: bool) -> Option<(Picture, f32)> {
+    let is_for_chrome = font.bitmap_strikes().is_empty();
+    let (outlines, usual) = (font.outline_glyphs(), LocationRef::default());
+    let units = font.metrics(Size::unscaled(), usual).units_per_em;
+    let advance = font.glyph_metrics(Size::unscaled(), usual).advance_width(glyph)? * (size / f32::from(units));
+    // Without instructions in the font, egui looks at all of its characters to find some. That takes too long for a single one.
+    let options = HintingOptions { engine: Engine::Interpreter, target: if is_black { Target::Mono } else { HintingTarget::default().into() } };
+    let hinting = outlines.prefer_interpreter().then(|| HintingInstance::new(&outlines, Size::new(size), usual, options).ok()).flatten();
+    let settings = hinting.as_ref().map_or(DrawSettings::unhinted(Size::new(size), usual), |hinting| DrawSettings::hinted(hinting, false));
+    let mut pen = Pen(BezPath::new());
+    outlines.get(glyph)?.draw(settings, &mut pen).ok()?;
+    let mut path = pen.0;
+    if missing.slant {
+        path.apply_affine(Affine::new([1.0, 0.0, -f64::from(SLOPES[usize::from(is_for_chrome)]), 1.0, 0.0, 0.0]));
+    }
+    // From 1/24 of the size for small characters to 1/32 for those of 36 pixels.
+    let part = ((size - 9.0) / 27.0).clamp(0.0, 1.0);
+    let line = if missing.bold && is_for_chrome { f64::from(size * (1.0 / 24.0 - part * (1.0 / 24.0 - 1.0 / 32.0))) } else { 0.0 };
+    Some(if is_black { (black(&path), advance.round()) } else { (gray(&path, line), advance) })
+}
+
+/// Draws an outline like egui does it, with a line of this width around it.
+fn gray(path: &BezPath, line: f64) -> Picture {
+    let bounds = path.control_box().inflate(line / 2.0, line / 2.0).expand();
+    let (width, height) = (bounds.width() as u16, bounds.height() as u16);
+    if path.is_empty() || width == 0 || height == 0 {
+        return Picture::BLANK;
+    }
+    let mut context = RenderContext::new_with(width, height, RenderSettings { num_threads: 0, ..Default::default() });
+    context.set_transform(Affine::translate((-bounds.x0, -bounds.y0)));
+    context.set_paint(OpaqueColor::<Srgb>::WHITE);
+    context.fill_path(path);
+    if line > 0.0 {
+        context.set_stroke(Stroke::new(line));
+        context.stroke_path(path);
+    }
+    context.flush();
+    let mut pixels = Pixmap::new(width, height);
+    context.render(&mut pixels, &mut Resources::new());
+    Picture::new(bounds, pixels.data_as_u8_slice().as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect())
+}
+
+/// Draws an outline without gray, like Windows: a pixel is black when its center is inside.
+/// Where a thin line passes between two centers, the pixel in its middle is black, so that no line has gaps.
+fn black(path: &BezPath) -> Picture {
+    let bounds = path.control_box().expand();
+    let (width, height) = (bounds.width() as usize, bounds.height() as usize);
+    if path.is_empty() || width == 0 || height == 0 {
+        return Picture::BLANK;
+    }
+    let mut lines: Vec<[Point; 2]> = Vec::new();
+    let (mut start, mut last) = (Point::ZERO, Point::ZERO);
+    let origin = bounds.origin().to_vec2();
+    flatten(path, 0.02, |part| {
+        let next = match part {
+            PathEl::MoveTo(point) => {
+                start = point - origin;
+                last = start;
+                return;
+            }
+            PathEl::LineTo(point) => point - origin,
+            _ => start,
+        };
+        lines.push([last, next]);
+        last = next;
+    });
+    let mut pixels = vec![0; width * height];
+    for y in 0..height {
+        for (from, to) in inside(&lines, y as f64 + 0.5) {
+            let (first, end) = ((from - 0.5).ceil() as usize, (to - 0.5).ceil() as usize);
+            let (first, end) = if first < end { (first, end) } else { (middle(from, to, width), middle(from, to, width) + 1) };
+            pixels[y * width + first..y * width + end].fill(255);
+        }
+    }
+    // The same from top to bottom, only for the thin lines.
+    lines.iter_mut().flatten().for_each(|point| *point = Point::new(point.y, point.x));
+    for x in 0..width {
+        for (from, to) in inside(&lines, x as f64 + 0.5) {
+            if (from - 0.5).ceil() >= (to - 0.5).ceil() {
+                pixels[middle(from, to, height) * width + x] = 255;
+            }
+        }
+    }
+    Picture::new(bounds, pixels)
+}
+
+fn middle(from: f64, to: f64, end: usize) -> usize {
+    (f64::midpoint(from, to) as usize).min(end - 1)
+}
+
+/// The parts of a row at the height `y` that are inside of the outline.
+fn inside(lines: &[[Point; 2]], y: f64) -> Vec<(f64, f64)> {
+    let crosses = lines.iter().filter(|[a, b]| (a.y <= y) != (b.y <= y));
+    let mut crossings: Vec<(f64, i32)> = crosses.map(|[a, b]| (a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x), if a.y < b.y { 1 } else { -1 })).collect();
+    crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut parts, mut from, mut depth) = (Vec::new(), 0.0, 0);
+    for (x, turn) in crossings {
+        if depth == 0 {
+            from = x;
+        }
+        depth += turn;
+        if depth == 0 {
+            parts.push((from, x));
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vello_cpu::kurbo::Shape as _;
 
-    /// A font with 米, 飯 and 國. Only 米 has a picture, of 3 x 2 pixels for the size 12.
+    const NONE: Missing = Missing { bold: false, slant: false };
+    const BOLD: Missing = Missing { bold: true, slant: false };
+    const SLANT: Missing = Missing { bold: false, slant: true };
+
+    /// A font with 米, a, a space, 飯 and 國. The first three have pictures for the size 12, 米 one of 3 x 2 pixels. 飯 has only an outline, and 國 nothing.
     fn font() -> Vec<u8> {
+        make_font(true)
+    }
+
+    fn make_font(has_pictures: bool) -> Vec<u8> {
         let words = |words: &[u16]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>();
         let longs = |longs: &[u32]| longs.iter().flat_map(|long| long.to_be_bytes()).collect::<Vec<u8>>();
         // 1000 units are as high as a line. The first glyph stands for all characters that are missing.
@@ -61,20 +255,32 @@ mod tests {
         head[18..20].copy_from_slice(&words(&[1000]));
         let mut hhea = vec![0; 36];
         hhea[..4].copy_from_slice(&[0, 1, 0, 0]);
-        hhea[34..].copy_from_slice(&words(&[4]));
-        let maxp = [longs(&[0x5000]), words(&[4])].concat();
-        let hmtx = words(&[1000, 0].repeat(4));
-        let groups = [('國', 3), ('米', 1), ('飯', 2)].map(|(c, glyph)| longs(&[c.into(), c.into(), glyph])).concat();
-        let cmap = [words(&[0, 1, 3, 10]), longs(&[12]), words(&[12, 0]), longs(&[16 + 36, 0, 3]), groups].concat();
-        // One size with one group of pictures, for the glyph 1 only.
-        let size = [longs(&[56, 8 + 16, 1, 0]), vec![0; 24], words(&[1, 1]), vec![12, 12, 1, 1]].concat();
-        let group = [words(&[1, 1]), longs(&[8]), words(&[1, 1]), longs(&[4, 0, 7])].concat();
+        hhea[34..].copy_from_slice(&words(&[6]));
+        let maxp = [longs(&[0x1_0000]), words(&[6, 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])].concat();
+        // The outlines of a and of the space are a little narrower than their pictures.
+        let hmtx = words(&[1000, 0, 1000, 0, 460, 0, 240, 0, 1000, 250, 960, 0]);
+        // An upright bar, from 250 to 500 units and 750 high.
+        let bar = [words(&[1, 250, 0, 500, 750, 3, 0]), vec![1; 4], words(&[250, 250, 0, 0u16.wrapping_sub(250)]), words(&[0, 0, 750, 0])].concat();
+        // Places in pairs of bytes: only the fifth glyph has an outline.
+        let end = bar.len() as u16 / 2;
+        let loca = words(&[0, 0, 0, 0, 0, end, end]);
+        let groups = [(' ', 3), ('a', 2), ('國', 5), ('米', 1), ('飯', 4)].map(|(c, glyph)| longs(&[c.into(), c.into(), glyph])).concat();
+        let cmap = [words(&[0, 1, 3, 10]), longs(&[12]), words(&[12, 0]), longs(&[16 + 60, 0, 5]), groups].concat();
+        // One size with one group of pictures, for the glyphs 1 to 3.
+        let size = [longs(&[56, 8 + 24, 1, 0]), vec![0; 24], words(&[1, 3]), vec![12, 12, 1, 1]].concat();
+        let group = [words(&[1, 3]), longs(&[8]), words(&[1, 1]), longs(&[4, 0, 7, 14, 19])].concat();
         let eblc = [longs(&[0x2_0000, 1]), size, group].concat();
         // Height, width, how far it is to the right and above the line, the width of the character, and the pixels: # . # and . # #
-        let ebdt = [longs(&[0x2_0000]), vec![2, 3, 1, 9, 12, 0b1010_0000, 0b0110_0000]].concat();
+        let rice = vec![2, 3, 1, 9, 12, 0b1010_0000, 0b0110_0000];
+        let a = vec![2, 2, 0, 5, 6, 0b0100_0000, 0b1100_0000];
+        let ebdt = [longs(&[0x2_0000]), rice, a, vec![0, 0, 0, 0, 3]].concat();
 
-        let tables: [(&[u8; 4], Vec<u8>); 7] = [(b"EBDT", ebdt), (b"EBLC", eblc), (b"cmap", cmap), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"maxp", maxp)];
-        let mut font = [longs(&[0x1_0000]), words(&[7, 64, 2, 48])].concat();
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> =
+            vec![(b"EBDT", ebdt), (b"EBLC", eblc), (b"cmap", cmap), (b"glyf", bar), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
+        if !has_pictures {
+            tables.drain(..2);
+        }
+        let mut font = [longs(&[0x1_0000]), words(&[tables.len() as u16, 0, 0, 0])].concat();
         let mut place = 12 + 16 * tables.len();
         for (name, table) in &tables {
             font.extend([name.to_vec(), longs(&[0, place as u32, table.len() as u32])].concat());
@@ -100,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_character_is_drawn_with_the_picture_for_its_size() {
-        let glyph = draw(&font(), 0, '米', 12.0, false).expect("a picture");
+        let glyph = draw(&font(), 0, '米', 12.0, NONE).expect("a picture");
         assert_eq!(rows(&glyph), ["#.#", ".##"]);
         // The picture begins one pixel to the right, and nine above the line.
         assert_eq!((glyph.bitmap.offset_px.x, glyph.bitmap.offset_px.y), (1.0, -9.0));
@@ -108,25 +314,90 @@ mod tests {
     }
 
     #[test]
-    fn a_bold_character_is_drawn_twice_beside_itself() {
-        let glyph = draw(&font(), 0, '米', 12.0, true).expect("a picture");
+    fn letters_and_spaces_are_as_wide_as_their_pictures_say() {
+        let glyph = draw(&font(), 0, 'a', 12.0, NONE).expect("a picture");
+        assert_eq!((rows(&glyph), glyph.advance_px), (vec![".#".to_owned(), "##".to_owned()], 6.0));
+        // egui wants at least one pixel.
+        let space = draw(&font(), 0, ' ', 12.0, NONE).expect("a picture");
+        assert_eq!((rows(&space), space.advance_px), (vec![".".to_owned()], 3.0));
+    }
+
+    #[test]
+    fn a_bold_character_is_drawn_twice_and_takes_one_pixel_more() {
+        let glyph = draw(&font(), 0, '米', 12.0, BOLD).expect("a picture");
         assert_eq!(rows(&glyph), ["####", ".###"]);
-        assert_eq!((glyph.bitmap.offset_px.x, glyph.advance_px), (1.0, 12.0));
+        assert_eq!((glyph.bitmap.offset_px.x, glyph.advance_px), (1.0, 13.0));
     }
 
     #[test]
-    fn without_a_picture_for_the_size_the_outline_is_left_to_others() {
+    fn at_a_size_with_pictures_the_other_characters_are_black_too() {
+        let glyph = draw(&font(), 0, '飯', 12.0, NONE).expect("an outline");
+        assert_eq!((rows(&glyph), glyph.advance_px), (vec!["###".to_owned(); 9], 12.0));
+        assert_eq!((glyph.bitmap.offset_px.x, glyph.bitmap.offset_px.y), (3.0, -9.0));
+        // Nothing to see, but as wide as whole pixels.
+        let empty = draw(&font(), 0, '國', 12.0, BOLD).expect("its room");
+        assert_eq!((rows(&empty), empty.advance_px), (vec!["..".to_owned()], 13.0));
+    }
+
+    #[test]
+    fn a_slanted_character_has_steps_instead_of_gray() {
+        let glyph = draw(&font(), 0, '飯', 12.0, SLANT).expect("an outline");
+        let bars = [3, 3, 2, 2, 2, 1, 1, 1, 0].map(|left| format!("{}###{}", ".".repeat(left), ".".repeat(3 - left)));
+        let found: Vec<String> = rows(&glyph).iter().map(|row| row[..6].to_owned()).collect();
+        assert_eq!((found, glyph.bitmap.offset_px.x, glyph.advance_px), (bars.to_vec(), 3.0, 12.0));
+        // Its picture is not used, because Windows does not do that either.
+        assert!(rows(&draw(&font(), 0, '米', 12.0, SLANT).expect("an outline")).iter().all(|row| !row.contains('#')));
+        let bold = draw(&font(), 0, '飯', 12.0, Missing { bold: true, slant: true }).expect("an outline");
+        assert_eq!((&rows(&bold)[8][..5], bold.advance_px), ("####.", 13.0));
+    }
+
+    #[test]
+    fn thin_lines_do_not_vanish_between_the_pixels() {
+        let line = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            let picture = black(&Rect::new(x0, y0, x1, y1).to_path(0.1));
+            picture.pixels.iter().filter(|pixel| **pixel == 255).count()
+        };
+        assert_eq!(line(0.0, 0.6, 5.0, 0.9), 5);
+        assert_eq!(line(1.1, 0.0, 1.4, 7.0), 7);
+        assert_eq!(line(0.0, 0.0, 4.0, 3.0), 12);
+    }
+
+    #[test]
+    fn an_outline_becomes_bold_like_a_picture() {
+        let glyph = draw(&font(), 0, '飯', 8.0, BOLD).expect("an outline");
+        assert_eq!(rows(&glyph), ["###"; 6]);
+        assert_eq!((glyph.bitmap.offset_px.x, glyph.bitmap.offset_px.y, glyph.advance_px), (2.0, -6.0, 9.0));
+    }
+
+    #[test]
+    fn an_outline_leans_to_the_right() {
+        let glyph = draw(&font(), 0, '飯', 8.0, SLANT).expect("an outline");
+        let rows = rows(&glyph);
+        assert!(rows[0].ends_with('?') && rows[0].starts_with("."), "{rows:?}");
+        assert!(rows[5].ends_with("..") && !rows[5].starts_with('.'), "{rows:?}");
+        assert_eq!((glyph.bitmap.offset_px.x, glyph.advance_px), (2.0, 8.0));
+    }
+
+    #[test]
+    fn a_font_without_any_pictures_gets_the_looks_of_chrome() {
+        let font = make_font(false);
+        assert!(draw(&font, 0, '飯', 8.0, NONE).is_none());
+        // The outline grows by a sixth of a pixel to all sides, and the character stays as wide as it was.
+        let bold = draw(&font, 0, '飯', 8.0, BOLD).expect("an outline");
+        assert_eq!((bold.bitmap.offset_px.x, bold.bitmap.offset_px.y, bold.advance_px), (1.0, -7.0, 8.0));
+        assert!(rows(&bold)[1..7].iter().all(|row| row == "?##?"), "{:?}", rows(&bold));
+        // One pixel to the right for four up.
+        let width = |font: &[u8]| rows(&draw(font, 0, '飯', 8.0, SLANT).expect("an outline"))[0].len();
+        assert_eq!((width(&font), width(&self::font())), (4, 5));
+    }
+
+    #[test]
+    fn what_is_not_missing_is_left_to_others() {
         let font = font();
-        assert!(draw(&font, 0, '米', 12.0, false).is_some());
-        // Another size, one between two sizes, no picture, not in the font, and no font.
-        assert!([18.0, 12.4].iter().all(|size| draw(&font, 0, '米', *size, false).is_none()));
-        assert!(['飯', '國', '家'].iter().all(|c| draw(&font, 0, *c, 12.0, false).is_none()));
-        assert!(draw(&font[..40], 0, '米', 12.0, false).is_none());
-    }
-
-    #[test]
-    fn letters_and_digits_keep_their_outlines() {
-        assert!("窗終層龜〇，。、！（）「」…—".chars().all(is_chinese));
-        assert!(!"aZ09 .,!?()éßЖ가😀".chars().any(is_chinese));
+        assert!(draw(&font, 0, '米', 12.0, NONE).is_some());
+        // Another size, one between two sizes, not in the font, and no font.
+        assert!([18.0, 12.4].iter().all(|size| draw(&font, 0, '米', *size, NONE).is_none()));
+        assert!([NONE, BOLD, SLANT].iter().all(|missing| draw(&font, 0, '家', 12.0, *missing).is_none()));
+        assert!(draw(&font[..40], 0, '米', 12.0, NONE).is_none());
     }
 }

@@ -92,7 +92,12 @@ fn baseline(text: &str, style: &TextStyle) -> f32 {
 }
 
 pub fn font_id(style: &TextStyle) -> FontId {
-    FontId::new(style.size, fonts::family(style.mono, style.font, style.bold))
+    FontId::new(style.size, fonts::family(style.mono, style.font, style.bold, style.italic && fonts::LIKE_WINDOWS))
+}
+
+/// Whether egui makes the letters slanted. Otherwise their font does.
+fn leans(style: &TextStyle) -> bool {
+    style.italic && !fonts::LIKE_WINDOWS
 }
 
 pub struct Shaped {
@@ -119,7 +124,7 @@ pub fn shape(ctx: &Context, text: &str, style: &TextStyle, limits: &Limits) -> S
         font_id: font_id(style),
         color: Color32::PLACEHOLDER,
         line_height: Some(height),
-        italics: style.italic,
+        italics: leans(style),
         underline: if style.underline { Stroke::new(1.0, style.color) } else { Stroke::NONE },
         strikethrough: if style.strike { Stroke::new(1.0, style.color) } else { Stroke::NONE },
         ..Default::default()
@@ -152,7 +157,7 @@ pub fn shape(ctx: &Context, text: &str, style: &TextStyle, limits: &Limits) -> S
 /// The text of an input field. Its lines are as high as elsewhere, but the widest one may grow past the field.
 pub fn shape_for_edit(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> Arc<Galley> {
     let sample = if text.is_empty() { "a" } else { text };
-    let format = TextFormat { font_id: font_id(style), color: style.color, line_height: Some(line_height(sample, style)), italics: style.italic, ..Default::default() };
+    let format = TextFormat { font_id: font_id(style), color: style.color, line_height: Some(line_height(sample, style)), italics: leans(style), ..Default::default() };
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     job.wrap = TextWrapping { max_width: width, ..Default::default() };
     job.break_on_newline = width.is_finite();
@@ -180,7 +185,7 @@ pub fn shape_rich(ctx: &Context, chars: &[(char, Look)], base: &TextStyle, width
             font_id: font_id(&style),
             color: style.color,
             line_height: Some(picture(run[0].0).unwrap_or_else(|| line_height(&text, &style))),
-            italics: style.italic,
+            italics: leans(&style),
             underline: line(look.underline),
             strikethrough: line(look.strike),
             background: if look.code { crate::theme::color("background-secondary") } else { Color32::TRANSPARENT },

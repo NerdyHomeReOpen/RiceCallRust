@@ -3899,6 +3899,7 @@ dependencies = [
  "tray-icon",
  "tungstenite",
  "ureq",
+ "vello_cpu",
  "windows",
  "wry",
 ]

@@ -23,32 +23,43 @@ const LATIN: &[&str] = &["Arial", "Liberation Sans", "Arimo", "Helvetica"];
 const MONOSPACE: &[&str] = &["SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Liberation Mono"];
 const CHINESE: &[&str] = &["PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", "Heiti TC"];
 
+/// Whether characters are drawn as [`strikes`] does it.
+pub const LIKE_WINDOWS: bool = cfg!(windows);
+
 /// The family for a look. Its name says what [`SystemFonts`] has to search.
-pub fn family(is_mono: bool, choice: Option<u8>, is_bold: bool) -> FontFamily {
-    static NAMES: LazyLock<Vec<[Arc<str>; 2]>> = LazyLock::new(|| (0..FONTS.len()).map(|index| [format!("choice-{index}").into(), format!("choice-{index}-bold").into()]).collect());
-    static BOLD: LazyLock<[Arc<str>; 2]> = LazyLock::new(|| ["bold".into(), "mono-bold".into()]);
-    match choice.and_then(|index| NAMES.get(usize::from(index))) {
-        Some(names) => FontFamily::Name(names[usize::from(is_bold)].clone()),
-        None if is_bold => FontFamily::Name(BOLD[usize::from(is_mono)].clone()),
-        None if is_mono => FontFamily::Monospace,
-        None => FontFamily::Proportional,
+pub fn family(is_mono: bool, choice: Option<u8>, is_bold: bool, is_slanted: bool) -> FontFamily {
+    static NAMES: LazyLock<Vec<[Arc<str>; 4]>> = LazyLock::new(|| {
+        let names = [String::new(), "mono".to_owned()].into_iter().chain((0..FONTS.len()).map(|index| format!("choice-{index}")));
+        names.map(|name| ["", "+bold", "+slanted", "+bold+slanted"].map(|look| format!("{name}{look}").into())).collect()
+    });
+    let place = choice.map(|index| usize::from(index) + 2).filter(|place| *place < NAMES.len()).unwrap_or(usize::from(is_mono));
+    match (place, usize::from(is_bold) + 2 * usize::from(is_slanted)) {
+        (0, 0) => FontFamily::Proportional,
+        (1, 0) => FontFamily::Monospace,
+        (place, look) => FontFamily::Name(NAMES[place][look].clone()),
     }
 }
 
-/// What a family of [`family`] means: whether it is bold, and the fonts that come first.
-fn wishes(family: &FontFamily) -> (bool, Vec<&'static str>) {
+/// What a family of [`family`] means: whether it is bold and slanted, and the fonts that come first.
+fn wishes(family: &FontFamily) -> (bool, bool, Vec<&'static str>) {
     let name = match family {
         FontFamily::Name(name) => name.as_ref(),
         FontFamily::Monospace => "mono",
         FontFamily::Proportional => "",
     };
-    let choice = name.strip_prefix("choice-").and_then(|rest| rest.trim_end_matches("-bold").parse::<usize>().ok());
+    let (name, looks) = name.split_once('+').unwrap_or((name, ""));
+    let choice = name.strip_prefix("choice-").and_then(|index| index.parse::<usize>().ok());
     let fonts = match choice.and_then(|index| FONTS.get(index)) {
         Some((_, list)) => list.split(',').map(|name| name.trim().trim_matches('"')).collect(),
-        None if name.starts_with("mono") => MONOSPACE.to_vec(),
+        None if name == "mono" => MONOSPACE.to_vec(),
         None => Vec::new(),
     };
-    (name.ends_with("bold"), fonts)
+    (looks.contains("bold"), looks.contains("slanted"), fonts)
+}
+
+/// Whether nobody sees the character.
+fn is_empty(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 /// The font that all texts have, empty for the usual ones.
@@ -73,15 +84,16 @@ impl SystemFonts {
     fn query(&self, c: char, family: &FontFamily, names: &[&str], chosen: &str) -> Option<(QueryFont, String)> {
         let mut fonts = self.0.lock().unwrap();
         let (collection, cache) = &mut *fonts;
-        let (is_bold, first) = wishes(family);
+        let (is_bold, is_slanted, first) = wishes(family);
         let weight = if is_bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+        let style = if is_slanted { FontStyle::Italic } else { FontStyle::Normal };
 
         let mut found = None;
         let mut query = collection.query(cache);
         let generic = [GenericFamily::SansSerif, GenericFamily::SystemUi, GenericFamily::Emoji, GenericFamily::Serif];
         let chosen = Some(chosen).filter(|name| !name.is_empty() && first.is_empty());
         query.set_families(chosen.iter().chain(&first).chain(names).map(|n| QueryFamily::Named(n)).chain(generic.map(QueryFamily::Generic)));
-        query.set_attributes(Attributes::new(FontWidth::NORMAL, FontStyle::Normal, weight));
+        query.set_attributes(Attributes::new(FontWidth::NORMAL, style, weight));
         query.set_fallbacks(FallbackKey::new(Script::from_bytes(*b"Hani"), Language::parse("zh-TW").ok().as_ref()));
         query.matches_with(|font| {
             if !can_render(font, c) {
@@ -108,12 +120,16 @@ impl SystemFonts {
         })
     }
 
-    /// Draws a Chinese character with the picture in its font, if that has one for this size.
-    fn draw_strike(&self, cluster: &str, family: &FontFamily, size: f32, chosen: &str) -> Option<RasterizedGlyph> {
+    /// Draws a character like Windows, or nothing when egui does that, too.
+    fn draw(&self, cluster: &str, family: &FontFamily, size: f32, chosen: &str) -> Option<RasterizedGlyph> {
         let mut chars = cluster.chars();
-        let c = chars.next().filter(|c| chars.next().is_none() && strikes::is_chinese(*c))?;
-        let (font, _) = self.query(c, family, CHINESE, chosen)?;
-        strikes::draw(font.blob.as_ref(), font.index, c, size, font.synthesis.embolden())
+        // egui knows the width of special spaces and the characters without any.
+        let c = chars.next().filter(|c| (matches!(c, ' ' | '\u{3000}') || !is_empty(*c)) && chars.next().is_none())?;
+        // The same font that egui takes: one of the two that a family starts with, or another one.
+        let usual = [('a', LATIN), ('語', CHINESE)].into_iter().filter_map(|(c, names)| self.query(c, family, names, chosen));
+        let (font, _) = usual.into_iter().find(|(font, _)| can_render(font, c)).or_else(|| self.query(c, family, CHINESE, chosen))?;
+        let missing = strikes::Missing { bold: font.synthesis.embolden(), slant: font.synthesis.skew().is_some() };
+        strikes::draw(font.blob.as_ref(), font.index, c, size, missing)
     }
 
     /// The heights of the fonts for Latin and for Chinese texts.
@@ -145,10 +161,10 @@ pub fn install(ctx: &Context) {
     crate::dom::set_metrics(fonts.heights(&CHOSEN.lock().unwrap()));
     ctx.set_font_providers(vec![fonts.clone()]);
     let mut rasterizers = vec![GlyphRasterizer::new("ricecall::emoji", |request| draw_emoji(request.cluster).or_else(|| draw_picture(request.cluster)))];
-    if cfg!(windows) {
+    if LIKE_WINDOWS {
         rasterizers.push(GlyphRasterizer::new("ricecall::strikes", move |request| {
             let chosen = CHOSEN.lock().unwrap().clone();
-            fonts.draw_strike(request.cluster, request.family, request.font_size_px, &chosen)
+            fonts.draw(request.cluster, request.family, request.font_size_px, &chosen)
         }));
     }
     ctx.set_glyph_rasterizers(rasterizers.into_iter().map(|rasterizer| rasterizer.with_priority(FontPriority::Highest)).collect());
@@ -243,30 +259,59 @@ mod tests {
         assert_eq!(default_font("zh-TW", false), "");
     }
 
+    #[test]
+    fn a_family_says_how_its_characters_look() {
+        let looks = |is_mono, choice, is_bold, is_slanted| {
+            let (bold, slanted, fonts) = wishes(&family(is_mono, choice, is_bold, is_slanted));
+            (bold, slanted, fonts.first().copied().unwrap_or_default())
+        };
+        assert_eq!(family(false, None, false, false), FontFamily::Proportional);
+        assert_eq!(looks(false, None, true, true), (true, true, ""));
+        assert_eq!(looks(true, None, false, true), (false, true, MONOSPACE[0]));
+        assert_eq!(looks(true, None, true, false), (true, false, MONOSPACE[0]));
+        let first = FONTS[1].1.split(',').next().unwrap().trim_matches('"');
+        assert_eq!(looks(false, Some(1), false, false), (false, false, first));
+        assert_eq!(looks(false, Some(1), true, true), (true, true, first));
+    }
+
+    #[test]
+    fn colors_and_characters_that_nobody_sees_are_left_to_egui() {
+        let (fonts, family) = (SystemFonts::new(), family(false, None, true, true));
+        for text in ["😀", "\t", "\u{ad}", "\u{200b}", "\u{2009}", "\u{202f}", "\u{feff}", "語\u{fe00}"] {
+            assert!(fonts.draw(text, &family, 12.0, "PMingLiU").is_none(), "{text:?}");
+        }
+    }
+
     /// With the fonts of Windows that this computer has. The size is 12 or 15 pixels, for a scale of 100% and 125%.
     #[test]
-    fn chinese_in_the_fonts_of_windows_has_no_gray_and_its_old_width() {
+    fn texts_in_the_fonts_of_windows_have_no_gray_and_whole_widths() {
         let fonts = SystemFonts::new();
         for name in ["PMingLiU", "MingLiU", "SimSun"] {
-            for (size, is_bold) in [(12.0, false), (12.0, true), (15.0, false), (15.0, true)] {
-                let family = family(false, None, is_bold);
+            for (size, is_bold, is_slanted) in [12.0, 15.0].into_iter().flat_map(|size| [(false, false), (true, false), (false, true), (true, true)].map(|(bold, slanted)| (size, bold, slanted))) {
+                let family = family(false, None, is_bold, is_slanted);
                 let is_here = fonts.query('語', &family, &[], name).is_some_and(|(_, found)| found.starts_with(&format!("{name}:")));
                 if !is_here {
                     println!("{name} is not here");
                     continue;
                 }
+                let is_clear = |glyph: &RasterizedGlyph| glyph.bitmap.image.pixels().iter().all(|pixel| [0, 255].contains(&pixel.a()));
                 let mut count = 0;
                 for c in ('\u{4e00}'..='\u{9fff}').step_by(7) {
-                    let Some(glyph) = fonts.draw_strike(&c.to_string(), &family, size, name) else { continue };
+                    let Some(glyph) = fonts.draw(&c.to_string(), &family, size, name).filter(is_clear) else { continue };
                     count += 1;
-                    assert!(glyph.bitmap.image.pixels().iter().all(|pixel| [0, 255].contains(&pixel.a())), "{name} {size} {c}");
-                    assert_eq!(glyph.advance_px, size, "{name} {c}");
+                    assert_eq!(glyph.advance_px, size + f32::from(is_bold), "{name} {c}");
                 }
-                println!("{name} {size} {is_bold}: {count} characters");
+                let letters: Vec<RasterizedGlyph> = (' '..='~').filter_map(|c| fonts.draw(&c.to_string(), &family, size, name)).filter(is_clear).collect();
+                println!("{name} {size} {is_bold} {is_slanted}: {count} Chinese characters, {} letters and signs", letters.len());
                 assert!(count > 2900, "{name} {size}: only {count}");
-                assert!(fonts.draw_strike("語", &family, 18.0, name).is_none());
-                assert!(fonts.draw_strike("a", &family, size, name).is_none());
-                assert!(fonts.draw_strike("語\u{fe00}", &family, size, name).is_none());
+                // Some versions of SimSun have no pictures of letters.
+                if letters.len() == 95 {
+                    assert!(letters.iter().all(|glyph| glyph.advance_px.fract() == 0.0), "{name} {size}");
+                } else {
+                    assert_eq!(name, "SimSun", "{size}: only {}", letters.len());
+                }
+                // For this size there is no picture. The usual outlines are left to egui.
+                assert_eq!(fonts.draw("語", &family, 18.0, name).is_some(), is_bold || is_slanted);
             }
         }
     }
